@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">RailRadar</string>
+    <string name="nav_radar">Radar</string>
+    <string name="nav_stations">Stations</string>
+    <string name="nav_passport">Passport</string>
+    <string name="nav_explore">Explore</string>
+    <string name="search_placeholder">Search train no., name, or station code</string>
+    <string name="action_lock_cab_view">Lock 3D cab view</string>
+    <string name="action_exit_cab_view">Exit 3D cab view</string>
+    <string name="action_follow_train">Follow train</string>
+    <string name="action_free_explore">Free explore</string>
+    <string name="action_set_arrival_alarm">Set arrival alarm</string>
+    <string name="action_verify_gps">Verify via GPS</string>
+    <string name="action_check_pnr">Check PNR status</string>
+    <string name="action_plan_trip">Find connections</string>
+    <string name="action_sync_cache">Sync offline cache</string>
+    <string name="alarm_channel_name">Destination Arrival Alarms</string>
+    <string name="alarm_channel_desc">Wake-up alerts before your train reaches the selected destination station.</string>
+</resources>

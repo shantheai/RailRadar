@@ -1,0 +1,6 @@
+{
+  "name": "RailRadar",
+  "description": "Live 3D Indian Railways tracker with offline Room timetable, 60fps MapLibre corridors, GPS speedometer, and Rail Passport.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

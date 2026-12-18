@@ -1,0 +1,477 @@
+package com.example.feature.passport
+
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.GpsFixed
+import androidx.compose.material.icons.outlined.Verified
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.designsystem.LocalRailRadarColors
+import com.example.core.designsystem.StationCodeChip
+import com.example.core.designsystem.TelemetryHeroStyle
+import com.example.core.designsystem.TelemetryNumericStyle
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private val DistanceBadges = listOf(
+  100 to "100 km Commuter",
+  500 to "500 km Corridor Explorer",
+  1500 to "1,500 km Trunk Voyager",
+  5000 to "5,000 km Bharat Railfan",
+)
+
+@Composable
+fun PassportScreen(
+  viewModel: JourneyLogViewModel,
+  modifier: Modifier = Modifier,
+) {
+  val state by viewModel.uiState.collectAsStateWithLifecycle()
+  val ext = LocalRailRadarColors.current
+
+  val locationLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestMultiplePermissions(),
+  ) { grants ->
+    val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+      grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+    viewModel.onLocationPermissionResult(granted)
+  }
+
+  val notificationLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission(),
+  ) { _ ->
+    viewModel.createQuickAlarm("22436", "BSB", 15)
+  }
+
+  LaunchedEffect(state.feedbackMessage) {
+    if (state.feedbackMessage != null) {
+      kotlinx.coroutines.delay(3000L)
+      viewModel.dismissFeedback()
+    }
+  }
+
+  Box(modifier = modifier.fillMaxSize()) {
+    LazyColumn(
+      modifier = Modifier
+        .fillMaxSize()
+        .statusBarsPadding(),
+      contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      item(key = "header") {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          Text(
+            text = "Rail Passport & Telemetry",
+            style = MaterialTheme.typography.headlineLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+          Text(
+            text = "Offline journey logbook, on-board GPS speedometer & wake-up alarms",
+            style = MaterialTheme.typography.bodySmall,
+            color = ext.onSurfaceMuted,
+          )
+        }
+      }
+
+      item(key = "gps_speedometer") {
+        val gps = state.gpsTelemetry
+        Surface(
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("gps_speedometer_card"),
+          shape = MaterialTheme.shapes.medium,
+          color = ext.surfaceElevated,
+          border = BorderStroke(1.dp, ext.glassStroke),
+        ) {
+          Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column {
+                Text("ON-BOARD SPEEDOMETER", style = MaterialTheme.typography.labelSmall, color = ext.onSurfaceMuted)
+                Text(
+                  text = "${gps.speedKmh} km/h",
+                  style = TelemetryHeroStyle,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+              }
+              Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (gps.isTracking) ext.statusOnTime.copy(alpha = 0.14f) else ext.surfaceSubtle,
+              ) {
+                Text(
+                  text = gps.sourceLabel,
+                  style = TelemetryNumericStyle,
+                  color = if (gps.isTracking) ext.statusOnTime else ext.onSurfaceMuted,
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+              }
+            }
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Column {
+                Text("NEAREST STATION", style = MaterialTheme.typography.labelSmall, color = ext.onSurfaceMuted)
+                Text(
+                  text = gps.nearestStationCode?.let { code ->
+                    val km = gps.nearestStationDistanceKm?.let { String.format(Locale.US, "%.1f km", it) } ?: ""
+                    "$code $km"
+                  } ?: "Searching...",
+                  style = TelemetryNumericStyle,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+              }
+              Column(horizontalAlignment = Alignment.End) {
+                Text("CELL FALLBACK", style = MaterialTheme.typography.labelSmall, color = ext.onSurfaceMuted)
+                Text(
+                  text = gps.cellTowerSummary,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = ext.onSurfaceMuted,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              if (!gps.hasPermission) {
+                Button(
+                  onClick = {
+                    locationLauncher.launch(
+                      arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                      ),
+                    )
+                  },
+                  modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("enable_gps_button"),
+                ) {
+                  Icon(Icons.Outlined.GpsFixed, contentDescription = null, modifier = Modifier.size(18.dp))
+                  Spacer(Modifier.size(6.dp))
+                  Text("Enable GPS lock")
+                }
+              } else {
+                Button(
+                  onClick = viewModel::verifyNearestStationAndLogTrip,
+                  modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("verify_gps_button"),
+                ) {
+                  Icon(Icons.Outlined.Verified, contentDescription = null, modifier = Modifier.size(18.dp))
+                  Spacer(Modifier.size(6.dp))
+                  Text("Verify via GPS")
+                }
+              }
+
+              OutlinedButton(
+                onClick = {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                  } else {
+                    viewModel.createQuickAlarm("22436", "BSB", 15)
+                  }
+                },
+                modifier = Modifier
+                  .heightIn(min = 48.dp)
+                  .testTag("quick_alarm_button"),
+              ) {
+                Icon(Icons.Outlined.Alarm, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(6.dp))
+                Text("Quick alarm")
+              }
+            }
+          }
+        }
+      }
+
+      item(key = "passport_summary") {
+        Surface(
+          modifier = Modifier.fillMaxWidth(),
+          shape = MaterialTheme.shapes.medium,
+          color = ext.surfaceElevated,
+          border = BorderStroke(1.dp, ext.glassStroke),
+        ) {
+          Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Column {
+                Text("DISTANCE LOGGED", style = MaterialTheme.typography.labelSmall, color = ext.onSurfaceMuted)
+                Text("${state.totalDistanceKm} km", style = TelemetryHeroStyle, color = MaterialTheme.colorScheme.onSurface)
+              }
+              Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("GPS VERIFIED", style = MaterialTheme.typography.labelSmall, color = ext.onSurfaceMuted)
+                Text("${state.gpsVerifiedCount}", style = TelemetryHeroStyle, color = ext.statusOnTime)
+              }
+              Column(horizontalAlignment = Alignment.End) {
+                Text("SPOTTED", style = MaterialTheme.typography.labelSmall, color = ext.onSurfaceMuted)
+                Text("${state.spottedStations.size}", style = TelemetryHeroStyle, color = MaterialTheme.colorScheme.primary)
+              }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              DistanceBadges.forEach { (threshold, title) ->
+                val progress = (state.totalDistanceKm.toFloat() / threshold.toFloat()).coerceIn(0f, 1f)
+                val unlocked = state.totalDistanceKm >= threshold
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                  ) {
+                    Text(
+                      text = title,
+                      style = MaterialTheme.typography.labelLarge,
+                      color = if (unlocked) ext.statusOnTime else MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                      text = if (unlocked) "Unlocked" else "${state.totalDistanceKm} / $threshold km",
+                      style = TelemetryNumericStyle,
+                      color = if (unlocked) ext.statusOnTime else ext.onSurfaceMuted,
+                    )
+                  }
+                  LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .height(6.dp)
+                      .clip(RoundedCornerShape(3.dp)),
+                    color = if (unlocked) ext.statusOnTime else MaterialTheme.colorScheme.primary,
+                    trackColor = ext.surfaceSubtle,
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
+
+      item(key = "alarms_header") {
+        Text(
+          text = "Offline wake-up alarms (${state.alarms.size})",
+          style = MaterialTheme.typography.titleMedium,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+      }
+
+      if (state.alarms.isEmpty()) {
+        item(key = "alarms_empty") {
+          Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.medium,
+            color = ext.surfaceElevated,
+            border = BorderStroke(1.dp, ext.glassStroke),
+          ) {
+            Text(
+              text = "No destination wake-up alarms scheduled. Open any train on Radar or tap Quick alarm above.",
+              style = MaterialTheme.typography.bodySmall,
+              color = ext.onSurfaceMuted,
+              modifier = Modifier.padding(14.dp),
+            )
+          }
+        }
+      } else {
+        items(state.alarms, key = { "alarm_${it.id}" }) { alarm ->
+          Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.medium,
+            color = ext.surfaceElevated,
+            border = BorderStroke(1.dp, ext.glassStroke),
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                StationCodeChip(code = alarm.targetStationCode, highlighted = alarm.isActive)
+                Column {
+                  Text(
+                    text = "${alarm.trainNumber} · ${alarm.targetStationName}",
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  Text(
+                    text = "${alarm.leadMinutes} min prior to arrival",
+                    style = TelemetryNumericStyle,
+                    color = ext.onSurfaceMuted,
+                  )
+                }
+              }
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(
+                  checked = alarm.isActive,
+                  onCheckedChange = { viewModel.toggleAlarm(alarm) },
+                )
+                IconButton(onClick = { viewModel.deleteAlarm(alarm.id) }) {
+                  Icon(
+                    imageVector = Icons.Outlined.DeleteOutline,
+                    contentDescription = "Delete alarm",
+                    modifier = Modifier.size(20.dp),
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
+
+      item(key = "journeys_header") {
+        Text(
+          text = "Journey logbook (${state.journeys.size})",
+          style = MaterialTheme.typography.titleMedium,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+      }
+
+      if (state.journeys.isEmpty()) {
+        item(key = "journeys_empty") {
+          Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.medium,
+            color = ext.surfaceElevated,
+            border = BorderStroke(1.dp, ext.glassStroke),
+          ) {
+            Text(
+              text = "Your journey logbook is empty. Tap Verify via GPS or log a train from the Radar Inspector.",
+              style = MaterialTheme.typography.bodySmall,
+              color = ext.onSurfaceMuted,
+              modifier = Modifier.padding(14.dp),
+            )
+          }
+        }
+      } else {
+        items(state.journeys, key = { "journey_${it.id}" }) { entry ->
+          val dateStr = SimpleDateFormat("dd MMM · HH:mm", Locale.US).format(Date(entry.loggedAtMillis))
+          Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.medium,
+            color = ext.surfaceElevated,
+            border = BorderStroke(1.dp, ext.glassStroke),
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  Text(
+                    text = entry.trainNumber,
+                    style = TelemetryNumericStyle.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary,
+                  )
+                  Text("${entry.fromCode} -> ${entry.toCode}", style = TelemetryNumericStyle)
+                  if (entry.isGpsVerified) {
+                    Text(
+                      text = "GPS VERIFIED",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = ext.statusOnTime,
+                      modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(ext.statusOnTime.copy(alpha = 0.14f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                  }
+                }
+                Text(
+                  text = entry.trainName,
+                  style = MaterialTheme.typography.bodyMedium,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Text(dateStr, style = MaterialTheme.typography.labelSmall, color = ext.onSurfaceMuted)
+              }
+              Text(
+                text = "${entry.distanceKm} km",
+                style = TelemetryNumericStyle.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+            }
+          }
+        }
+      }
+    }
+
+    state.feedbackMessage?.let { msg ->
+      Snackbar(
+        modifier = Modifier
+          .align(Alignment.BottomCenter)
+          .padding(16.dp),
+      ) {
+        Text(msg)
+      }
+    }
+  }
+}
