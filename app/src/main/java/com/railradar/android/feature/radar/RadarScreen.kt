@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.railradar.android.core.designsystem.DelaySignalBadge
+import com.railradar.android.core.designsystem.ExceptionSignalBadge
 import com.railradar.android.core.designsystem.IstAtmosphere
 import com.railradar.android.core.designsystem.LightingMode
 import com.railradar.android.core.designsystem.LiquidGlassSurface
@@ -86,6 +87,7 @@ import com.railradar.android.core.designsystem.TelemetryNumericStyle
 import com.railradar.android.domain.model.CameraMode
 import com.railradar.android.domain.model.GeoPoint
 import com.railradar.android.domain.model.RadarFilter
+import com.railradar.android.domain.model.TrainExceptionType
 import com.railradar.android.feature.explore.ExploreSection
 import com.railradar.android.feature.train3d.Train3DSceneView
 import com.railradar.android.feature.traindetail.TrainDetailSheet
@@ -432,6 +434,21 @@ fun RadarScreen(
               modifier = Modifier.size(20.dp),
             )
           }
+
+          HorizontalDivider(color = ext.glassStroke, modifier = Modifier.width(28.dp))
+
+          IconButton(
+            onClick = {
+              mapController.toggleGoogle3DPerspective(reducedMotion)
+            },
+            modifier = Modifier.testTag("toggle_3d_buildings_perspective_button"),
+          ) {
+            Text(
+              text = "3D",
+              style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+              color = MaterialTheme.colorScheme.primary,
+            )
+          }
         }
       }
 
@@ -691,14 +708,7 @@ fun RadarScreen(
                   Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                       items(
-                        listOf(
-                          RadarFilter.ALL,
-                          RadarFilter.RAJDHANI_SHATABDI,
-                          RadarFilter.VANDE_BHARAT,
-                          RadarFilter.EXPRESS,
-                          RadarFilter.DELAYED,
-                          RadarFilter.EXCEPTIONS,
-                        ),
+                        RadarFilter.entries,
                         key = { it.name },
                       ) { filter ->
                         TactileFilterPill(
@@ -713,7 +723,7 @@ fun RadarScreen(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                       item(key = "all_live_trains_trigger") {
                         TactileFilterPill(
-                          label = String.format(Locale.US, "All %,d", state.trains.size),
+                          label = String.format(Locale.US, "Live Chart (%,d)", state.allTrains.size),
                           selected = true,
                           onClick = { showAllLiveTrainsSheet = true },
                           leadingContent = {
@@ -729,7 +739,11 @@ fun RadarScreen(
                       }
                       items(state.trains, key = { it.trainNumber }) { train ->
                         TactileFilterPill(
-                          label = "${train.trainNumber} · ${train.speedKmh} km/h",
+                          label = if (train.isNotRunning) {
+                            "${train.trainNumber} · Stopped"
+                          } else {
+                            "${train.trainNumber} · ${train.speedKmh} km/h"
+                          },
                           selected = false,
                           onClick = { viewModel.selectTrain(train.trainNumber, lockFollow = true, enter3D = true) },
                           leadingContent = {
@@ -737,7 +751,7 @@ fun RadarScreen(
                               imageVector = Icons.Outlined.Train,
                               contentDescription = null,
                               modifier = Modifier.size(16.dp),
-                              tint = MaterialTheme.colorScheme.primary,
+                              tint = if (train.isNotRunning) ext.onSurfaceMuted else MaterialTheme.colorScheme.primary,
                             )
                           },
                           modifier = Modifier.testTag("live_train_pill_${train.trainNumber}"),
@@ -771,7 +785,7 @@ fun RadarScreen(
                             verticalAlignment = Alignment.CenterVertically,
                           ) {
                             Text(
-                              text = String.format(Locale.US, "All live trains (%,d)", state.trains.size),
+                              text = String.format(Locale.US, "Live Chart (%,d)", state.trains.size),
                               style = MaterialTheme.typography.titleSmall,
                               color = MaterialTheme.colorScheme.onSurface,
                             )
@@ -801,14 +815,25 @@ fun RadarScreen(
                                   overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                  text = "${train.originCode} → ${train.destinationCode} · ${train.speedKmh} km/h · Next ${train.nextStationCode}",
+                                  text = if (train.isNotRunning) {
+                                    "${train.originCode} → ${train.destinationCode} · Not running · Stabled at ${train.nextStationCode}"
+                                  } else {
+                                    "${train.originCode} → ${train.destinationCode} · ${train.speedKmh} km/h · Next ${train.nextStationCode}"
+                                  },
                                   style = TelemetryNumericStyle,
                                   color = ext.onSurfaceMuted,
                                   maxLines = 1,
                                   overflow = TextOverflow.Ellipsis,
                                 )
                               }
-                              DelaySignalBadge(delayMinutes = train.delayMinutes)
+                              if (train.isNotRunning) {
+                                ExceptionSignalBadge(
+                                  label = if (train.exceptionType == TrainExceptionType.CANCELLED) "Cancelled" else "Not Running",
+                                  isCritical = true,
+                                )
+                              } else {
+                                DelaySignalBadge(delayMinutes = train.delayMinutes)
+                              }
                             }
                           }
                         }
@@ -959,6 +984,7 @@ fun RadarScreen(
         isNight = ext.isDark,
         onBack = { viewModel.exit3DScene(keepSelectedOnMap = false) },
         onSwitchToMap = { viewModel.exit3DScene(keepSelectedOnMap = true) },
+        onMapModeChanged = viewModel::setTrain3DMapMode,
         onOpenAlongTheWay = { viewModel.openAlongTheWay(true) },
         onToggleLighting = viewModel::setLightingMode,
         modifier = Modifier.fillMaxSize(),

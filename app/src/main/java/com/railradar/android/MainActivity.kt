@@ -244,7 +244,7 @@ private fun RailRadarRoot(
             hasLocationPermission = radarState.hasLocationPermission,
             showRegionalNames = radarState.showRegionalNames,
             batterySaver30Fps = radarState.batterySaver30Fps,
-            isActiveSurface = isRadarActive && !radarState.is3DSceneActive,
+            isActiveSurface = isRadarActive && (!radarState.is3DSceneActive || radarState.isTrain3DMapMode),
             controller = mapController,
             onTrainSelected = { trainNo ->
               radarViewModel.selectTrain(trainNo, lockFollow = true, enter3D = true)
@@ -254,7 +254,11 @@ private fun RailRadarRoot(
               navigateTab(StationsRoute)
             },
             onGeoFeatureSelected = { info -> radarViewModel.showStatusBanner(info) },
-            onUserPanStarted = { radarViewModel.setFreeExplore() },
+            onUserPanStarted = {
+              if (!radarState.is3DSceneActive) {
+                radarViewModel.setFreeExplore()
+              }
+            },
             modifier = Modifier
               .fillMaxSize()
               .testTag("radar_map_canvas"),

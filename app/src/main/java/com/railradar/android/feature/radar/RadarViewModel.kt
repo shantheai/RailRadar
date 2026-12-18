@@ -26,7 +26,7 @@ import com.railradar.android.domain.model.RadarFilter
 import com.railradar.android.domain.model.RakeType
 import com.railradar.android.domain.model.StationHalt
 import com.railradar.android.domain.model.StationInfo
-import com.railradar.android.domain.model.TrainExceptionType
+import com.railradar.android.domain.model.filteredBy
 import com.railradar.android.domain.repository.SyncOutcome
 import com.railradar.android.map3d.CorridorTrackLine
 import kotlin.math.abs
@@ -167,21 +167,7 @@ class RadarViewModel(
   private fun applyRadarFilter(
     allTrains: List<LiveTrainTelemetry>,
     filter: RadarFilter,
-  ): List<LiveTrainTelemetry> {
-    return when (filter) {
-      RadarFilter.ALL -> allTrains
-      RadarFilter.VANDE_BHARAT -> allTrains.filter { it.rakeType == RakeType.VANDE_BHARAT }
-      RadarFilter.RAJDHANI_SHATABDI -> allTrains.filter {
-        it.rakeType == RakeType.RAJDHANI_LHB || it.rakeType == RakeType.SHATABDI_LHB
-      }
-      RadarFilter.EXPRESS -> allTrains.filter {
-        it.rakeType == RakeType.EXPRESS_LHB || it.rakeType == RakeType.EXPRESS_ICF
-      }
-      RadarFilter.DELAYED -> allTrains.filter { it.delayMinutes > 4 }.sortedByDescending { it.delayMinutes }
-      RadarFilter.EXCEPTIONS -> allTrains.filter { it.exceptionType != TrainExceptionType.NONE }
-      RadarFilter.FASTEST_NOW -> allTrains.sortedByDescending { it.speedKmh }
-    }
-  }
+  ): List<LiveTrainTelemetry> = allTrains.filteredBy(filter)
 
   private fun recomputeDynamicHalts(
     detail: com.railradar.android.domain.model.TrainDetail,
@@ -205,11 +191,11 @@ class RadarViewModel(
     allTrains: List<LiveTrainTelemetry>,
   ): CrossingAlert? {
     val self = allTrains.firstOrNull { it.trainNumber == selectedTrainNo } ?: return null
-    if (self.speedKmh <= 5 || self.exceptionType == TrainExceptionType.CANCELLED) return null
+    if (self.isNotRunning || self.speedKmh <= 5) return null
 
     return allTrains
       .asSequence()
-      .filter { it.trainNumber != selectedTrainNo && it.exceptionType != TrainExceptionType.CANCELLED }
+      .filter { it.trainNumber != selectedTrainNo && !it.isNotRunning }
       .mapNotNull { other ->
         val bearingDiff = abs(((self.bearingDegrees - other.bearingDegrees + 540f) % 360f) - 180f)
         if (bearingDiff < 115f) return@mapNotNull null
@@ -376,8 +362,9 @@ class RadarViewModel(
         highlightedPnrBerth = pnrBerthNumber,
         showNearMeSheet = false,
         showAlongTheWaySheet = false,
+        isTrain3DMapMode = false,
         cameraMode = when {
-          openIn3D -> CameraMode.ScenicCabRide(trainNumber, pitch = 68.0)
+          openIn3D -> CameraMode.ScenicCabRide(trainNumber, pitch = 62.0, isGoogle3DMap = false)
           lockFollow -> CameraMode.LockedFollow(trainNumber)
           else -> it.cameraMode
         },
@@ -415,6 +402,7 @@ class RadarViewModel(
         highlightedPnrBerth = null,
         crossingAlert = null,
         showAlongTheWaySheet = false,
+        isTrain3DMapMode = false,
         cameraMode = CameraMode.FreeExplore,
       )
     }
@@ -426,11 +414,22 @@ class RadarViewModel(
       _uiState.update {
         it.copy(
           showAlongTheWaySheet = false,
+          isTrain3DMapMode = false,
           cameraMode = CameraMode.LockedFollow(trainNo),
         )
       }
     } else {
       dismissTrainInspector()
+    }
+  }
+
+  fun setTrain3DMapMode(enabled: Boolean) {
+    _uiState.update { current ->
+      val nextCam = when (val cam = current.cameraMode) {
+        is CameraMode.ScenicCabRide -> cam.copy(isGoogle3DMap = enabled)
+        else -> cam
+      }
+      current.copy(isTrain3DMapMode = enabled, cameraMode = nextCam)
     }
   }
 
@@ -457,19 +456,19 @@ class RadarViewModel(
     val trainNo = _uiState.value.selectedTrainNumber ?: return
     val nextMode = when (_uiState.value.cameraMode) {
       is CameraMode.ScenicCabRide -> CameraMode.LockedFollow(trainNo)
-      else -> CameraMode.ScenicCabRide(trainNo, pitch = 68.0)
+      else -> CameraMode.ScenicCabRide(trainNo, pitch = 62.0, isGoogle3DMap = false)
     }
-    _uiState.update { it.copy(cameraMode = nextMode) }
+    _uiState.update { it.copy(isTrain3DMapMode = false, cameraMode = nextMode) }
   }
 
   fun setLockedFollow() {
     val trainNo = _uiState.value.selectedTrainNumber ?: return
-    _uiState.update { it.copy(cameraMode = CameraMode.LockedFollow(trainNo)) }
+    _uiState.update { it.copy(isTrain3DMapMode = false, cameraMode = CameraMode.LockedFollow(trainNo)) }
   }
 
   fun setFreeExplore() {
     if (_uiState.value.cameraMode != CameraMode.FreeExplore) {
-      _uiState.update { it.copy(cameraMode = CameraMode.FreeExplore) }
+      _uiState.update { it.copy(isTrain3DMapMode = false, cameraMode = CameraMode.FreeExplore) }
     }
   }
 

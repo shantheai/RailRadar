@@ -73,10 +73,12 @@ class MapRadarController {
         val target = trains.firstOrNull { it.trainNumber == mode.trainNumber } ?: return
         val firstTransition = lastAppliedMode != mode
         lastAppliedMode = mode
+        val targetZoom = if (mode.isGoogle3DMap) 16.3 else 14.8
+        val targetTilt = if (mode.isGoogle3DMap) 62.0 else 48.0
         val pos = CameraPosition.Builder()
           .target(LatLng(target.latitude, target.longitude))
-          .zoom(12.2)
-          .tilt(38.0)
+          .zoom(targetZoom)
+          .tilt(targetTilt)
           .bearing(target.bearingDegrees.toDouble())
           .build()
         if (firstTransition) {
@@ -92,12 +94,35 @@ class MapRadarController {
           val pos = CameraPosition.Builder()
             .target(LatLng(mode.center.latitude, mode.center.longitude))
             .zoom(mode.zoom)
-            .tilt(52.0)
+            .tilt(56.0)
             .bearing(mode.bearing.toDouble())
             .build()
           map.animateCamera(CameraUpdateFactory.newCameraPosition(pos), duration)
         }
       }
+    }
+  }
+
+  fun toggleGoogle3DPerspective(reducedMotion: Boolean) {
+    dispatchOrQueue { map ->
+      val current = map.cameraPosition
+      val enterDeep3D = current.tilt < 42.0 || current.zoom < 14.5
+      val nextPos = if (enterDeep3D) {
+        CameraPosition.Builder(current)
+          .zoom(maxOf(current.zoom, 15.8))
+          .tilt(60.0)
+          .build()
+      } else {
+        CameraPosition.Builder(current)
+          .zoom(minOf(current.zoom, 12.2))
+          .tilt(14.0)
+          .bearing(0.0)
+          .build()
+      }
+      map.animateCamera(
+        CameraUpdateFactory.newCameraPosition(nextPos),
+        if (reducedMotion) 0 else MotionTokens.CAB_CAMERA_MS,
+      )
     }
   }
 
@@ -127,8 +152,8 @@ class MapRadarController {
       }
       val pos = CameraPosition.Builder()
         .target(LatLng(point.latitude, point.longitude))
-        .zoom(12.5)
-        .tilt(45.0)
+        .zoom(15.2)
+        .tilt(55.0)
         .bearing(0.0)
         .build()
       map.animateCamera(
@@ -140,8 +165,8 @@ class MapRadarController {
 
   fun flyToPoint(
     point: GeoPoint,
-    zoom: Double = 13.0,
-    tilt: Double = 55.0,
+    zoom: Double = 15.2,
+    tilt: Double = 58.0,
     bearing: Float = 0f,
     reducedMotion: Boolean = false,
   ) {

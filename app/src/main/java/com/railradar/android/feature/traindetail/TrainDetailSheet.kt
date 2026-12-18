@@ -208,11 +208,18 @@ fun TrainDetailSheet(
                 style = MaterialTheme.typography.labelMedium,
                 color = ext.onSurfaceMuted,
               )
-              DelaySignalBadge(delayMinutes = train.delayMinutes)
+              if (!train.isNotRunning) {
+                DelaySignalBadge(delayMinutes = train.delayMinutes)
+              }
               if (train.exceptionType != TrainExceptionType.NONE) {
                 ExceptionSignalBadge(
                   label = train.exceptionType.label,
                   isCritical = train.exceptionType.isSevere,
+                )
+              } else if (train.isNotRunning) {
+                ExceptionSignalBadge(
+                  label = "Not Running",
+                  isCritical = true,
                 )
               }
             }
@@ -299,15 +306,23 @@ fun TrainDetailSheet(
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Column {
-            Text("LIVE SPEED", style = MaterialTheme.typography.labelSmall, color = ext.onSurfaceMuted)
             Text(
-              text = "${train.speedKmh} km/h",
+              text = if (train.isNotRunning) "STATUS" else "LIVE SPEED",
+              style = MaterialTheme.typography.labelSmall,
+              color = ext.onSurfaceMuted,
+            )
+            Text(
+              text = if (train.isNotRunning) "Not Running" else "${train.speedKmh} km/h",
               style = TelemetryHeroStyle,
-              color = MaterialTheme.colorScheme.onSurface,
+              color = if (train.isNotRunning) ext.statusDelayed else MaterialTheme.colorScheme.onSurface,
             )
           }
           Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("NEXT HALT", style = MaterialTheme.typography.labelSmall, color = ext.onSurfaceMuted)
+            Text(
+              text = if (train.isNotRunning) "STABLED AT" else "NEXT HALT",
+              style = MaterialTheme.typography.labelSmall,
+              color = ext.onSurfaceMuted,
+            )
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
               StationCodeChip(code = train.nextStationCode, highlighted = true)
@@ -319,15 +334,19 @@ fun TrainDetailSheet(
             }
           }
           Column(horizontalAlignment = Alignment.End) {
-            Text("ETA", style = MaterialTheme.typography.labelSmall, color = ext.onSurfaceMuted)
+            Text(
+              text = if (train.isNotRunning) "SCHEDULE" else "ETA",
+              style = MaterialTheme.typography.labelSmall,
+              color = ext.onSurfaceMuted,
+            )
             Spacer(Modifier.height(4.dp))
             Text(
-              text = etaFormatter.formatEtaIst(train.nextStationEtaMillis),
+              text = if (train.isNotRunning) "Stationary" else etaFormatter.formatEtaIst(train.nextStationEtaMillis),
               style = TelemetryNumericStyle.copy(fontWeight = FontWeight.Bold),
-              color = MaterialTheme.colorScheme.primary,
+              color = if (train.isNotRunning) ext.onSurfaceMuted else MaterialTheme.colorScheme.primary,
             )
             Text(
-              text = "IST",
+              text = if (train.isNotRunning) "0 km/h" else "IST",
               style = MaterialTheme.typography.labelSmall,
               color = ext.onSurfaceMuted,
             )

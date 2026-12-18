@@ -38,7 +38,11 @@ class Train3DRenderer {
 
     trains.forEach { train ->
       val isSelected = train.trainNumber == selectedTrainNumber
-      val iconId = RailStyleBuilder.iconIdFor(train.rakeType, isSelected)
+      val iconId = RailStyleBuilder.iconIdFor(
+        rakeType = train.rakeType,
+        isSelected = isSelected,
+        isNotRunning = train.isNotRunning,
+      )
 
       if (train.reroutePolyline.size >= 2) {
         val lineCoords = train.reroutePolyline.map { Point.fromLngLat(it.longitude, it.latitude) }
@@ -49,16 +53,19 @@ class Train3DRenderer {
         )
       }
 
-      if (train.exceptionType != TrainExceptionType.CANCELLED) {
-        markerFeatures.add(
-          Feature.fromGeometry(Point.fromLngLat(train.longitude, train.latitude)).apply {
-            addStringProperty("trainNumber", train.trainNumber)
-            addStringProperty("label", "${train.trainNumber} · ${train.speedKmh} km/h")
-            addStringProperty("iconId", iconId)
-            addNumberProperty("bearing", train.bearingDegrees)
-          },
-        )
+      val label = if (train.isNotRunning) {
+        "${train.trainNumber} · Not Running"
+      } else {
+        "${train.trainNumber} · ${train.speedKmh} km/h"
       }
+      markerFeatures.add(
+        Feature.fromGeometry(Point.fromLngLat(train.longitude, train.latitude)).apply {
+          addStringProperty("trainNumber", train.trainNumber)
+          addStringProperty("label", label)
+          addStringProperty("iconId", iconId)
+          addNumberProperty("bearing", train.bearingDegrees)
+        },
+      )
     }
 
     PreparedFrameGeoJson(

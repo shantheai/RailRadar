@@ -42,9 +42,9 @@ import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Flight
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Route
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Train
@@ -94,6 +94,8 @@ import com.railradar.android.core.designsystem.TelemetryNumericStyle
 import com.railradar.android.core.geo.Haversine
 import com.railradar.android.core.geo.IndiaRailGeography
 import com.railradar.android.core.geo.RailGeoFeatureType
+import com.railradar.android.core.geo.RealMapContextProvider
+import com.railradar.android.core.geo.RealMapContextSnapshot
 import com.railradar.android.core.geo.TrackInterpolator
 import com.railradar.android.domain.model.ElectrificationType
 import com.railradar.android.domain.model.LiveTrainTelemetry
@@ -102,6 +104,7 @@ import com.railradar.android.domain.usecase.ComputeEtaUseCase
 import java.util.Locale
 import kotlin.math.abs
 import kotlinx.coroutines.delay
+import org.json.JSONArray
 import org.json.JSONObject
 
 private const val VIRTUAL_ASSET_HOST = "appassets.androidplatform.net"
@@ -118,7 +121,7 @@ enum class Train3DCameraAngle(
   TRACKSIDE("TRACKSIDE", "Trackside", Icons.Outlined.ViewCarousel),
   ORBIT360("ORBIT360", "360°", Icons.Outlined.Autorenew),
   DRONE("DRONE", "Drone", Icons.Outlined.Flight),
-  RADAR("RADAR", "Radar", Icons.Outlined.Public),
+  MAP3D("MAP3D", "3D Map", Icons.Outlined.Map),
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -129,6 +132,7 @@ fun Train3DSceneView(
   isNight: Boolean,
   onBack: () -> Unit,
   onSwitchToMap: () -> Unit,
+  onMapModeChanged: (Boolean) -> Unit = {},
   onOpenAlongTheWay: () -> Unit,
   onToggleLighting: (LightingMode) -> Unit,
   modifier: Modifier = Modifier,
@@ -139,6 +143,7 @@ fun Train3DSceneView(
   val etaUseCase = remember { ComputeEtaUseCase() }
 
   var activeCamera by remember { mutableStateOf(Train3DCameraAngle.TAIL) }
+  val isMapMode = activeCamera == Train3DCameraAngle.MAP3D
   var isPlaying by remember { mutableStateOf(true) }
   var speedMultiplier by remember { mutableIntStateOf(1) }
   var isFullscreen by remember { mutableStateOf(false) }
@@ -148,6 +153,15 @@ fun Train3DSceneView(
   var useNative3DFallback by remember { mutableStateOf(false) }
   var scrubRatio by remember(train.trainNumber) { mutableFloatStateOf(train.routeProgressRatio) }
   var isUserPreviewing by remember(train.trainNumber) { mutableStateOf(false) }
+  var realMapSnapshot by remember { mutableStateOf<RealMapContextSnapshot?>(null) }
+  var lastSentTileUri by remember { mutableStateOf<String?>(null) }
+
+  DisposableEffect(onMapModeChanged) {
+    onDispose { onMapModeChanged(false) }
+  }
+  LaunchedEffect(isMapMode) {
+    onMapModeChanged(isMapMode)
+  }
 
   val routePoly = detail?.polyline.orEmpty()
   val cumMeters = remember(detail?.trainNumber, routePoly) {
@@ -186,17 +200,23 @@ fun Train3DSceneView(
     }
   }
 
-  LaunchedEffect(useNative3DFallback, sceneReady) {
-    if (!useNative3DFallback && !sceneReady && !isInspection) {
+  LaunchedEffect(useNative3DFallback, sceneReady, isMapMode) {
+    if (!isMapMode && !useNative3DFallback && !sceneReady && !isInspection) {
       delay(2_800L)
-      if (!sceneReady) {
+      if (!sceneReady && !isMapMode) {
         Log.w("Rail3DWebView", "WebGL 3D scene timed out initializing; switching to native 3D renderer")
         useNative3DFallback = true
       }
     }
   }
 
-  BackHandler(onBack = onBack)
+  BackHandler(onBack = {
+    if (isMapMode) {
+      activeCamera = Train3DCameraAngle.TAIL
+    } else {
+      onBack()
+    }
+  })
 
   val electrified = detail?.electrification != ElectrificationType.DIESEL_BG &&
     detail?.electrification != ElectrificationType.NARROW_GAUGE
@@ -233,7 +253,7 @@ fun Train3DSceneView(
             fun onCameraModeChanged(modeKey: String) {
               post {
                 val matched = Train3DCameraAngle.entries.firstOrNull { it.jsKey == modeKey }
-                if (matched != null && matched != Train3DCameraAngle.RADAR) {
+                if (matched != null && matched != Train3DCameraAngle.MAP3D) {
                   activeCamera = matched
                 }
               }
@@ -424,6 +444,89 @@ fun Train3DSceneView(
     wv.evaluateJavascript("window.Rail3D && window.Rail3D.updateState($payload);", null)
   }
 
+  val liveLat = liveSample?.latitude ?: train.latitude
+  val liveLon = liveSample?.longitude ?: train.longitude
+  val liveBearing = liveSample?.bearingDegrees ?: train.bearingDegrees
+
+  LaunchedEffect(
+    isMapMode,
+    isInspection,
+    (liveLat * 350.0).toInt(),
+    (liveLon * 350.0).toInt(),
+    isNight,
+  ) {
+    if (!isMapMode && !isInspection) {
+      realMapSnapshot = RealMapContextProvider.fetchMapContext(
+        lat = liveLat,
+        lon = liveLon,
+        bearingDegrees = liveBearing,
+        isNight = isNight,
+      )
+    }
+  }
+
+  val projectedBuildings = remember(realMapSnapshot, liveLat, liveLon, liveBearing) {
+    val snap = realMapSnapshot ?: return@remember emptyList()
+    snap.buildings.mapNotNull { b ->
+      val (xR, zA) = RealMapContextProvider.projectLatLonToTrainLocal(
+        trainLat = liveLat,
+        trainLon = liveLon,
+        bearingDegrees = liveBearing,
+        targetLat = b.centerLat,
+        targetLon = b.centerLon,
+      )
+      if (abs(xR) < 12.5f || xR !in -240f..240f || zA !in -200f..340f) {
+        null
+      } else {
+        ProjectedBuildingBox(
+          xRight = xR,
+          zAhead = zA,
+          width = b.widthMeters,
+          depth = b.depthMeters,
+          height = b.heightMeters,
+        )
+      }
+    }.take(72)
+  }
+
+  LaunchedEffect(sceneReady, isMapMode, realMapSnapshot, projectedBuildings, liveLat, liveLon, liveBearing) {
+    val wv = webView ?: return@LaunchedEffect
+    val snap = realMapSnapshot ?: return@LaunchedEffect
+    if (!sceneReady || isMapMode) return@LaunchedEffect
+
+    val (centerR, centerA) = RealMapContextProvider.projectLatLonToTrainLocal(
+      trainLat = liveLat,
+      trainLon = liveLon,
+      bearingDegrees = liveBearing,
+      targetLat = snap.tileCenterLat,
+      targetLon = snap.tileCenterLon,
+    )
+    val bArr = JSONArray()
+    projectedBuildings.forEach { b ->
+      bArr.put(
+        JSONObject().apply {
+          put("x", b.xRight.toDouble())
+          put("z", b.zAhead.toDouble())
+          put("w", b.width.toDouble())
+          put("d", b.depth.toDouble())
+          put("h", b.height.toDouble())
+        },
+      )
+    }
+    val json = JSONObject().apply {
+      put("mapSpanMeters", snap.mapSpanMeters.toDouble())
+      put("centerRightMeters", centerR.toDouble())
+      put("centerAheadMeters", centerA.toDouble())
+      put("bearingDegrees", liveBearing.toDouble())
+      put("buildings", bArr)
+      if (snap.tileDataUri != null && snap.tileDataUri != lastSentTileUri) {
+        lastSentTileUri = snap.tileDataUri
+        put("tileDataUri", snap.tileDataUri)
+      }
+    }.toString()
+    wv.evaluateJavascript("window.Rail3D && window.Rail3D.updateRealMapContext($json);", null)
+  }
+
   LaunchedEffect(
     sceneReady,
     train.trainNumber,
@@ -447,8 +550,24 @@ fun Train3DSceneView(
   LaunchedEffect(sceneReady, activeCamera) {
     val wv = webView ?: return@LaunchedEffect
     if (!sceneReady) return@LaunchedEffect
-    if (activeCamera != Train3DCameraAngle.RADAR) {
+    if (activeCamera != Train3DCameraAngle.MAP3D) {
       wv.evaluateJavascript("window.Rail3D && window.Rail3D.setCameraMode('${activeCamera.jsKey}');", null)
+    }
+  }
+
+  LaunchedEffect(isMapMode, webView, useNative3DFallback) {
+    val wv = webView ?: return@LaunchedEffect
+    if (isMapMode || useNative3DFallback) {
+      runCatching {
+        wv.visibility = View.INVISIBLE
+        wv.onPause()
+      }
+    } else {
+      runCatching {
+        wv.visibility = View.VISIBLE
+        wv.onResume()
+        wv.resumeTimers()
+      }
     }
   }
 
@@ -460,10 +579,10 @@ fun Train3DSceneView(
   Box(
     modifier = modifier
       .fillMaxSize()
-      .background(RailRadarColors.DarkSurface)
+      .background(if (isMapMode) Color.Transparent else RailRadarColors.DarkSurface)
       .testTag("train_3d_scene_view"),
   ) {
-    if (useNative3DFallback) {
+    if (!isMapMode && useNative3DFallback) {
       NativeTrain3DFallbackCanvas(
         rakeType = train.rakeType,
         electrified = electrified,
@@ -481,6 +600,7 @@ fun Train3DSceneView(
         robVisible = robVisible,
         robDeltaMeters = robDeltaMeters,
         hillIntensity = terrainProfile.hillIntensity,
+        nearbyBuildings = projectedBuildings,
         onOrbitGesture = {
           if (activeCamera != Train3DCameraAngle.ORBIT360) {
             activeCamera = Train3DCameraAngle.ORBIT360
@@ -503,15 +623,23 @@ fun Train3DSceneView(
 
       AndroidView(
         factory = { webView },
+        update = { view ->
+          val targetVis = if (isMapMode || useNative3DFallback) View.INVISIBLE else View.VISIBLE
+          if (view.visibility != targetVis) {
+            view.visibility = targetVis
+          }
+        },
         modifier = Modifier.fillMaxSize(),
       )
 
       DisposableEffect(lifecycleOwner, webView) {
         val observer = LifecycleEventObserver { _, event ->
           when (event) {
-            Lifecycle.Event.ON_RESUME -> runCatching {
-              webView.onResume()
-              webView.resumeTimers()
+            Lifecycle.Event.ON_RESUME -> if (!isMapMode && !useNative3DFallback) {
+              runCatching {
+                webView.onResume()
+                webView.resumeTimers()
+              }
             }
             Lifecycle.Event.ON_PAUSE -> runCatching { webView.onPause() }
             else -> Unit
@@ -871,11 +999,7 @@ fun Train3DSceneView(
                   .clip(RoundedCornerShape(12.dp))
                   .background(if (selected) Color(0xFF1B2538) else Color.Transparent)
                   .clickable {
-                    if (cam == Train3DCameraAngle.RADAR) {
-                      onSwitchToMap()
-                    } else {
-                      activeCamera = cam
-                    }
+                    activeCamera = cam
                   }
                   .padding(horizontal = 6.dp, vertical = 6.dp)
                   .testTag("3d_cam_${cam.name.lowercase()}"),
@@ -973,12 +1097,12 @@ fun Train3DSceneView(
               Column {
                 Row(verticalAlignment = Alignment.Bottom) {
                   Text(
-                    text = "${train.speedKmh}",
+                    text = if (train.isNotRunning) "0" else "${train.speedKmh}",
                     style = TelemetryNumericStyle.copy(
                       fontSize = 22.sp,
                       fontWeight = FontWeight.Bold,
                     ),
-                    color = amberAccent,
+                    color = if (train.isNotRunning) RailRadarColors.DarkStatusDelayed else amberAccent,
                   )
                   Spacer(Modifier.width(3.dp))
                   Text(
@@ -989,9 +1113,9 @@ fun Train3DSceneView(
                   )
                 }
                 Text(
-                  text = IstAtmosphere.formattedIstClock(),
+                  text = if (train.isNotRunning) "Not Running" else IstAtmosphere.formattedIstClock(),
                   style = TelemetryNumericStyle.copy(fontSize = 11.sp),
-                  color = Color(0xFF94A3B8),
+                  color = if (train.isNotRunning) RailRadarColors.DarkStatusDelayed else Color(0xFF94A3B8),
                 )
               }
 
@@ -1011,7 +1135,11 @@ fun Train3DSceneView(
                   overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                  text = "ETA $etaClock · ${(scrubRatio * 100).toInt()}%",
+                  text = if (train.isNotRunning) {
+                    "Stabled · $displayStationCode (PF $displayPlatform)"
+                  } else {
+                    "ETA $etaClock · ${(scrubRatio * 100).toInt()}%"
+                  },
                   style = TelemetryNumericStyle.copy(fontSize = 11.sp),
                   color = Color(0xFF94A3B8),
                 )

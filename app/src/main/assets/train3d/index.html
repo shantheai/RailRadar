@@ -168,10 +168,43 @@
 
   // Ground plane slightly below terrain river surface
   var groundMat = new THREE.MeshLambertMaterial({ color: 0x3b5441 });
-  var groundPlane = new THREE.Mesh(new THREE.PlaneGeometry(820, 820), groundMat);
+  var groundPlane = new THREE.Mesh(new THREE.PlaneGeometry(1400, 1400), groundMat);
   groundPlane.rotation.x = -Math.PI / 2;
   groundPlane.position.y = -0.06;
   scene.add(groundPlane);
+
+  // Real streamed OSM / Carto map ground mosaic (aligned to live GPS + train heading)
+  var realMapHolder = new THREE.Group();
+  var realMapMat = new THREE.MeshLambertMaterial({
+    color: 0xffffff,
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 1
+  });
+  var realMapPlane = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), realMapMat);
+  realMapPlane.rotation.x = -Math.PI / 2;
+  realMapHolder.add(realMapPlane);
+  realMapHolder.position.y = -0.02;
+  realMapHolder.visible = false;
+  scene.add(realMapHolder);
+  var loadedTileUri = "";
+
+  // Real Overpass API 3D Buildings (InstancedMesh: single GPU draw call)
+  var MAX_REAL_BLDGS = 72;
+  var realBldgGeo = new THREE.BoxGeometry(1, 1, 1);
+  var realBldgMat = new THREE.MeshLambertMaterial({ color: 0x9eb0c7 });
+  var realBldgInst = new THREE.InstancedMesh(realBldgGeo, realBldgMat, MAX_REAL_BLDGS);
+  realBldgInst.count = 0;
+  realBldgInst.frustumCulled = false;
+  scene.add(realBldgInst);
+  var bldgDummy = new THREE.Object3D();
+  var realMapMeta = {
+    span: 1400,
+    centerRight: 0,
+    centerAhead: 0,
+    bearingDeg: 0,
+    buildings: []
+  };
 
   // Distant low-poly horizon hills / ghat ridge ring
   var hillsGroup = new THREE.Group();
@@ -942,6 +975,9 @@
       fog.color.setHex(0x36435e);
       fog.density = 0.0031;
       groundMat.color.setHex(isMountain ? 0x2f4b3e : 0x3b5441);
+      realBldgMat.color.setHex(0x3a4d6b);
+      realBldgMat.emissive.setHex(0x182336);
+      realMapMat.color.setHex(0xd4e2f7);
       hillMat.color.setHex(0x23343b);
       waterMat.color.setHex(0x13456b);
       rippleMat.opacity = 0.24;
@@ -957,6 +993,9 @@
       fog.color.setHex(0x9fc5ea);
       fog.density = 0.0022;
       groundMat.color.setHex(isMountain ? 0x3f6b40 : 0x4e7445);
+      realBldgMat.color.setHex(0xcbd5e1);
+      realBldgMat.emissive.setHex(0x000000);
+      realMapMat.color.setHex(0xffffff);
       hillMat.color.setHex(0x385747);
       waterMat.color.setHex(0x1e76ab);
       rippleMat.opacity = 0.38;
@@ -1181,6 +1220,31 @@
     new ResizeObserver(syncRendererSize).observe(document.body);
   }
 
+  function syncRealMapAndBuildings() {
+    if (realMapHolder.visible) {
+      var span = Math.max(100, Number(realMapMeta.span || 1400));
+      realMapPlane.scale.set(span, span, 1);
+      realMapHolder.rotation.y = Math.PI + (Number(realMapMeta.bearingDeg || 0) * Math.PI / 180.0);
+      realMapHolder.position.set(-Number(realMapMeta.centerRight || 0), -0.02, Number(realMapMeta.centerAhead || 0));
+    }
+    var list = realMapMeta.buildings || [];
+    var count = Math.min(MAX_REAL_BLDGS, list.length);
+    for (var i = 0; i < count; i++) {
+      var b = list[i];
+      var h = Math.max(4, Number(b.h || 10));
+      var w = Math.max(5, Number(b.w || 12));
+      var d = Math.max(5, Number(b.d || 12));
+      bldgDummy.position.set(-Number(b.x || 0), h * 0.5, Number(b.z || 0));
+      bldgDummy.scale.set(w, h, d);
+      bldgDummy.updateMatrix();
+      realBldgInst.setMatrixAt(i, bldgDummy.matrix);
+    }
+    realBldgInst.count = count;
+    if (count > 0) {
+      realBldgInst.instanceMatrix.needsUpdate = true;
+    }
+  }
+
   var lastScrubRatio = state.routeProgressRatio;
   window.Rail3D = {
     updateState: function (jsonStr) {
@@ -1199,6 +1263,37 @@
         updateStationNameboard();
       } catch (err) {
         reportError("Rail3D.updateState error: " + (err && err.message ? err.message : err));
+      }
+    },
+    updateRealMapContext: function (jsonStr) {
+      try {
+        var ctx = typeof jsonStr === "string" ? JSON.parse(jsonStr) : jsonStr;
+        if (typeof ctx.mapSpanMeters === "number") realMapMeta.span = ctx.mapSpanMeters;
+        if (typeof ctx.centerRightMeters === "number") realMapMeta.centerRight = ctx.centerRightMeters;
+        if (typeof ctx.centerAheadMeters === "number") realMapMeta.centerAhead = ctx.centerAheadMeters;
+        if (typeof ctx.bearingDegrees === "number") realMapMeta.bearingDeg = ctx.bearingDegrees;
+        if (Array.isArray(ctx.buildings)) realMapMeta.buildings = ctx.buildings;
+        if (ctx.tileDataUri && ctx.tileDataUri !== loadedTileUri) {
+          loadedTileUri = ctx.tileDataUri;
+          var img = new Image();
+          img.onload = function () {
+            var tex = new THREE.Texture(img);
+            if (typeof THREE.SRGBColorSpace !== "undefined") {
+              tex.colorSpace = THREE.SRGBColorSpace;
+            }
+            tex.minFilter = THREE.LinearFilter;
+            tex.needsUpdate = true;
+            if (realMapMat.map) realMapMat.map.dispose();
+            realMapMat.map = tex;
+            realMapMat.needsUpdate = true;
+            realMapHolder.visible = true;
+            syncRealMapAndBuildings();
+          };
+          img.src = ctx.tileDataUri;
+        }
+        syncRealMapAndBuildings();
+      } catch (err) {
+        // Non-fatal: keep base terrain if map context tile parse fails
       }
     },
     setCameraMode: function (mode) {

@@ -32,6 +32,11 @@ enum class TrainExceptionType(val label: String, val isSevere: Boolean) {
   PART_CANCELLED("Part-Cancelled", true),
   DIVERTED("Diverted", false),
   RESCHEDULED("Rescheduled", false),
+  NOT_RUNNING("Not Running", true),
+  ;
+
+  val stopsTrain: Boolean
+    get() = this == CANCELLED || this == NOT_RUNNING
 }
 
 @Immutable
@@ -58,7 +63,10 @@ data class LiveTrainTelemetry(
   val isLiveApiFeed: Boolean = false,
   val elevationMeters: Int = 0,
   val gradientLabel: String = "",
-)
+) {
+  val isNotRunning: Boolean
+    get() = exceptionType.stopsTrain || speedKmh <= 0
+}
 
 @Immutable
 data class StationHalt(
@@ -306,7 +314,11 @@ data class NearMeSummary(
 sealed interface CameraMode {
   data object FreeExplore : CameraMode
   data class LockedFollow(val trainNumber: String) : CameraMode
-  data class ScenicCabRide(val trainNumber: String, val pitch: Double = 68.0) : CameraMode
+  data class ScenicCabRide(
+    val trainNumber: String,
+    val pitch: Double = 62.0,
+    val isGoogle3DMap: Boolean = false,
+  ) : CameraMode
   data class CityOverview(val code: String, val center: GeoPoint, val zoom: Double = 12.2, val bearing: Float = 0f) : CameraMode
 }
 
@@ -317,7 +329,26 @@ enum class RadarFilter(val label: String) {
   EXPRESS("Express"),
   DELAYED("Delayed"),
   EXCEPTIONS("Exceptions"),
+  NOT_RUNNING("Not Running"),
   FASTEST_NOW("Fastest Now"),
+}
+
+fun List<LiveTrainTelemetry>.filteredBy(filter: RadarFilter): List<LiveTrainTelemetry> {
+  return when (filter) {
+    RadarFilter.ALL -> this
+    RadarFilter.VANDE_BHARAT -> filter { it.rakeType == RakeType.VANDE_BHARAT }
+    RadarFilter.RAJDHANI_SHATABDI -> filter {
+      it.rakeType == RakeType.RAJDHANI_LHB || it.rakeType == RakeType.SHATABDI_LHB
+    }
+    RadarFilter.EXPRESS -> filter {
+      it.rakeType == RakeType.EXPRESS_LHB || it.rakeType == RakeType.EXPRESS_ICF
+    }
+    RadarFilter.DELAYED -> filter { !it.isNotRunning && it.delayMinutes > 4 }
+      .sortedByDescending { it.delayMinutes }
+    RadarFilter.EXCEPTIONS -> filter { it.exceptionType != TrainExceptionType.NONE }
+    RadarFilter.NOT_RUNNING -> filter { it.isNotRunning }
+    RadarFilter.FASTEST_NOW -> filter { !it.isNotRunning }.sortedByDescending { it.speedKmh }
+  }
 }
 
 enum class DataSourceMode(val label: String) {

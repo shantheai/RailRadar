@@ -52,6 +52,7 @@ data class RadarUiState(
   val showSettingsSheet: Boolean = false,
   val showFilterSheet: Boolean = false,
   val showAlongTheWaySheet: Boolean = false,
+  val isTrain3DMapMode: Boolean = false,
   val statusBannerMessage: String? = null,
 ) {
   val selectedTrain: LiveTrainTelemetry?

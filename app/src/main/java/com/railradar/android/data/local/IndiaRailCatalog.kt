@@ -130,12 +130,12 @@ object IndiaRailCatalog {
       null
     }
     if (rawLoaded != null) {
-      val expanded = expandPanIndiaFleet(rawLoaded, targetTrainCount = 3240)
+      val expanded = expandPanIndiaFleet(rawLoaded, targetTrainCount = 3480)
       cachedFromAssets = true
       cachedPayload = expanded
       return expanded
     }
-    return existing ?: expandPanIndiaFleet(buildFallbackPayload(), targetTrainCount = 3240).also {
+    return existing ?: expandPanIndiaFleet(buildFallbackPayload(), targetTrainCount = 3480).also {
       cachedPayload = it
     }
   }
@@ -331,13 +331,31 @@ object IndiaRailCatalog {
         RakeType.EXPRESS_LHB -> 130
       }
 
-      // Golden-ratio spacing ensures trains spread smoothly across all routes without bunching
-      val spreadProgress = (((slot * 0.6180339887f) + template.initialProgressRatio) % 0.94f + 0.03f)
+      val spreadProgressRaw = (((slot * 0.6180339887f) + template.initialProgressRatio) % 0.94f + 0.03f)
         .coerceIn(0.03f, 0.97f)
 
       val legDistKm = legHalts.lastOrNull()?.distanceKm?.coerceAtLeast(45) ?: template.distanceKm
-      val excType = if (slot % 73 == 0 && template.reroutePolyline.size >= 2) "DIVERTED" else "NONE"
-      val excSummary = if (excType == "DIVERTED") "Track maintenance block · Running via chord diversion" else ""
+      val excType = when {
+        slot % 19 == 4 -> "NOT_RUNNING"
+        slot % 79 == 13 -> "CANCELLED"
+        slot % 73 == 0 && template.reroutePolyline.size >= 2 -> "DIVERTED"
+        else -> "NONE"
+      }
+      val excSummary = when (excType) {
+        "NOT_RUNNING" -> when (slot % 3) {
+          0 -> "Scheduled off-day · Next departure tomorrow ${legHalts.firstOrNull()?.scheduledDeparture ?: "06:15"}"
+          1 -> "Stabled at ${legOrigin.stationCode} coaching yard · Turnaround maintenance"
+          else -> "Trip terminated at ${legDest.stationCode} · Chart awaiting next cycle"
+        }
+        "CANCELLED" -> "Service cancelled today · Engineering mega-block corridor advisory"
+        "DIVERTED" -> "Track maintenance block · Running via chord diversion"
+        else -> ""
+      }
+      val spreadProgress = if (excType == "NOT_RUNNING" || excType == "CANCELLED") {
+        if (slot % 3 == 2) 1.0f else 0.0f
+      } else {
+        spreadProgressRaw
+      }
 
       expanded.add(
         BundledTrainDto(
@@ -353,7 +371,7 @@ object IndiaRailCatalog {
           maxSpeedKmh = maxSpeed,
           distanceKm = legDistKm,
           initialProgressRatio = spreadProgress,
-          defaultDelayMinutes = delayMin,
+          defaultDelayMinutes = if (excType == "NOT_RUNNING" || excType == "CANCELLED") 0 else delayMin,
           waypoints = legWaypoints,
           halts = legHalts,
           exceptionType = excType,
@@ -384,6 +402,7 @@ object IndiaRailCatalog {
             RakeType.EXPRESS_ICF -> "MEMU Express"
             else -> "Intercity Exp"
           }
+          val regStopped = (slot % 20 == 0)
           expanded.add(
             BundledTrainDto(
               trainNumber = regNo,
@@ -397,13 +416,15 @@ object IndiaRailCatalog {
               averageSpeedKmh = if (regRake == RakeType.VANDE_BHARAT) 92 else 66,
               maxSpeedKmh = if (regRake == RakeType.VANDE_BHARAT) 160 else 110,
               distanceKm = rawKm,
-              initialProgressRatio = (((slot * 0.381966f) + 0.17f) % 0.92f + 0.04f).coerceIn(0.04f, 0.96f),
-              defaultDelayMinutes = if (slot % 12 == 0) 8 else 0,
+              initialProgressRatio = if (regStopped) 0.0f else (((slot * 0.381966f) + 0.17f) % 0.92f + 0.04f).coerceIn(0.04f, 0.96f),
+              defaultDelayMinutes = if (regStopped) 0 else if (slot % 12 == 0) 8 else 0,
               waypoints = listOf(GeoPoint(stA.latitude, stA.longitude), GeoPoint(stB.latitude, stB.longitude)),
               halts = listOf(
                 SerializedHalt(stA.code, stA.name, stA.regionalName, "--", depTime, 0, "1", 0, 0, stA.latitude, stA.longitude),
                 SerializedHalt(stB.code, stB.name, stB.regionalName, arrTime, "--", 0, "2", rawKm, rawKm / 900, stB.latitude, stB.longitude),
               ),
+              exceptionType = if (regStopped) "NOT_RUNNING" else "NONE",
+              exceptionSummary = if (regStopped) "Scheduled off-day · Departs ${stA.code} at $depTime next operational day" else "",
             ),
           )
         }

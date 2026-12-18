@@ -62,6 +62,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.railradar.android.core.designsystem.DelaySignalBadge
+import com.railradar.android.core.designsystem.ExceptionSignalBadge
 import com.railradar.android.core.designsystem.LightingMode
 import com.railradar.android.core.designsystem.LocalRailRadarColors
 import com.railradar.android.core.designsystem.StationCodeChip
@@ -70,8 +71,8 @@ import com.railradar.android.core.designsystem.TelemetryNumericStyle
 import com.railradar.android.domain.model.LiveTrainTelemetry
 import com.railradar.android.domain.model.NearMeSummary
 import com.railradar.android.domain.model.RadarFilter
-import com.railradar.android.domain.model.RakeType
 import com.railradar.android.domain.model.TrainExceptionType
+import com.railradar.android.domain.model.filteredBy
 import java.util.Locale
 
 @Composable
@@ -144,19 +145,7 @@ fun RadarFilterBottomSheet(
         }
       }
       RadarFilter.entries.forEach { filter ->
-        val count = when (filter) {
-          RadarFilter.ALL -> allTrains.size
-          RadarFilter.VANDE_BHARAT -> allTrains.count { it.rakeType == RakeType.VANDE_BHARAT }
-          RadarFilter.RAJDHANI_SHATABDI -> allTrains.count {
-            it.rakeType == RakeType.RAJDHANI_LHB || it.rakeType == RakeType.SHATABDI_LHB
-          }
-          RadarFilter.EXPRESS -> allTrains.count {
-            it.rakeType == RakeType.EXPRESS_LHB || it.rakeType == RakeType.EXPRESS_ICF
-          }
-          RadarFilter.DELAYED -> allTrains.count { it.delayMinutes > 4 }
-          RadarFilter.EXCEPTIONS -> allTrains.count { it.exceptionType != TrainExceptionType.NONE }
-          RadarFilter.FASTEST_NOW -> allTrains.size
-        }
+        val count = allTrains.filteredBy(filter).size
         val active = selectedFilter == filter
         Surface(
           onClick = {
@@ -524,19 +513,7 @@ fun AllLiveTrainsBottomSheet(
   var query by remember { mutableStateOf("") }
 
   val filteredTrains = remember(allTrains, selectedFilter, query) {
-    val byFilter = when (selectedFilter) {
-      RadarFilter.ALL -> allTrains
-      RadarFilter.VANDE_BHARAT -> allTrains.filter { it.rakeType == RakeType.VANDE_BHARAT }
-      RadarFilter.RAJDHANI_SHATABDI -> allTrains.filter {
-        it.rakeType == RakeType.RAJDHANI_LHB || it.rakeType == RakeType.SHATABDI_LHB
-      }
-      RadarFilter.EXPRESS -> allTrains.filter {
-        it.rakeType == RakeType.EXPRESS_LHB || it.rakeType == RakeType.EXPRESS_ICF
-      }
-      RadarFilter.DELAYED -> allTrains.filter { it.delayMinutes > 4 }.sortedByDescending { it.delayMinutes }
-      RadarFilter.EXCEPTIONS -> allTrains.filter { it.exceptionType != TrainExceptionType.NONE }
-      RadarFilter.FASTEST_NOW -> allTrains.sortedByDescending { it.speedKmh }
-    }
+    val byFilter = allTrains.filteredBy(selectedFilter)
     val q = query.trim()
     if (q.isBlank()) {
       byFilter
@@ -546,10 +523,14 @@ fun AllLiveTrainsBottomSheet(
           tr.trainName.contains(q, ignoreCase = true) ||
           tr.originCode.contains(q, ignoreCase = true) ||
           tr.destinationCode.contains(q, ignoreCase = true) ||
-          tr.nextStationCode.contains(q, ignoreCase = true)
+          tr.nextStationCode.contains(q, ignoreCase = true) ||
+          tr.exceptionType.label.contains(q, ignoreCase = true)
       }
     }
   }
+
+  val runningTotal = remember(allTrains) { allTrains.count { !it.isNotRunning } }
+  val notRunningTotal = remember(allTrains) { allTrains.count { it.isNotRunning } }
 
   ModalBottomSheet(
     onDismissRequest = onDismiss,
@@ -570,17 +551,21 @@ fun AllLiveTrainsBottomSheet(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Column {
-          Text("Complete Live Train Directory", style = MaterialTheme.typography.titleLarge)
+        Column(modifier = Modifier.weight(1f)) {
+          Text("Live Train Chart & Directory", style = MaterialTheme.typography.titleLarge)
           Text(
             text = String.format(
               Locale.US,
-              "Showing %,d of %,d active pan-India trains",
+              "%,d shown · %,d running · %,d not running (%,d total)",
               filteredTrains.size,
+              runningTotal,
+              notRunningTotal,
               allTrains.size,
             ),
             style = TelemetryNumericStyle,
             color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
           )
         }
         IconButton(onClick = onDismiss) {
@@ -653,7 +638,7 @@ fun AllLiveTrainsBottomSheet(
               Icon(
                 imageVector = Icons.Outlined.Train,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                tint = if (train.isNotRunning) ext.onSurfaceMuted else MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(18.dp),
               )
               Column(modifier = Modifier.weight(1f)) {
@@ -664,14 +649,25 @@ fun AllLiveTrainsBottomSheet(
                   overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                  text = "${train.originCode} → ${train.destinationCode} · ${train.speedKmh} km/h · Next ${train.nextStationCode}",
+                  text = if (train.isNotRunning) {
+                    "${train.originCode} → ${train.destinationCode} · Not running · Stabled at ${train.nextStationCode}"
+                  } else {
+                    "${train.originCode} → ${train.destinationCode} · ${train.speedKmh} km/h · Next ${train.nextStationCode}"
+                  },
                   style = TelemetryNumericStyle,
                   color = ext.onSurfaceMuted,
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
                 )
               }
-              DelaySignalBadge(delayMinutes = train.delayMinutes)
+              if (train.isNotRunning) {
+                ExceptionSignalBadge(
+                  label = if (train.exceptionType == TrainExceptionType.CANCELLED) "Cancelled" else "Not Running",
+                  isCritical = true,
+                )
+              } else {
+                DelaySignalBadge(delayMinutes = train.delayMinutes)
+              }
             }
           }
         }

@@ -26,6 +26,14 @@ private data class Vec3(val x: Float, val y: Float, val z: Float)
 
 private data class ProjectedPt(val x: Float, val y: Float, val depth: Float)
 
+data class ProjectedBuildingBox(
+  val xRight: Float,
+  val zAhead: Float,
+  val width: Float,
+  val depth: Float,
+  val height: Float,
+)
+
 private data class LiveryPalette(
   val body: Color,
   val stripe: Color,
@@ -57,6 +65,7 @@ fun NativeTrain3DFallbackCanvas(
   robVisible: Boolean = false,
   robDeltaMeters: Float = 9999f,
   hillIntensity: Float = 0f,
+  nearbyBuildings: List<ProjectedBuildingBox> = emptyList(),
   onOrbitGesture: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -231,6 +240,32 @@ fun NativeTrain3DFallbackCanvas(
     val showStation = stationVisible && stationZ in -220f..440f
     val showRiver = riverVisible && riverZ in -220f..440f
     val showRob = robVisible && robZ in -200f..440f
+
+    // Nearby real-world OSM 3D architectural buildings flanking the corridor
+    if (nearbyBuildings.isNotEmpty()) {
+      val bWall = if (isNight) Color(0xFF28374E) else Color(0xFFC2CDDB)
+      val bRoof = if (isNight) Color(0xFF394D6B) else Color(0xFFE2E8F0)
+      nearbyBuildings
+        .sortedByDescending { b ->
+          val dx = (-b.xRight) - camPos.x
+          val dz = b.zAhead - camPos.z
+          dx * f.x + dz * f.z
+        }
+        .take(36)
+        .forEach { b ->
+          val cx = -b.xRight
+          val cz = b.zAhead
+          val hw = b.width * 0.5f
+          val hd = b.depth * 0.5f
+          val hTop = b.height
+          if (camPos.x > cx) {
+            drawQuad(Vec3(cx + hw, 0f, cz - hd), Vec3(cx + hw, 0f, cz + hd), Vec3(cx + hw, hTop, cz + hd), Vec3(cx + hw, hTop, cz - hd), bWall)
+          } else {
+            drawQuad(Vec3(cx - hw, 0f, cz - hd), Vec3(cx - hw, 0f, cz + hd), Vec3(cx - hw, hTop, cz + hd), Vec3(cx - hw, hTop, cz - hd), bWall)
+          }
+          drawQuad(Vec3(cx - hw, hTop, cz - hd), Vec3(cx + hw, hTop, cz - hd), Vec3(cx + hw, hTop, cz + hd), Vec3(cx - hw, hTop, cz + hd), bRoof)
+        }
+    }
 
     // Flowing River Channel & Concrete Bridge Piers
     val waterColor = if (isNight) Color(0xFF14456C) else Color(0xFF1E76AB)

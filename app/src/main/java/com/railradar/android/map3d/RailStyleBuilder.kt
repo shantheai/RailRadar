@@ -15,6 +15,7 @@ import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.BackgroundLayer
 import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.FillExtrusionLayer
 import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.HillshadeLayer
 import org.maplibre.android.style.layers.LineLayer
@@ -24,6 +25,7 @@ import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.android.style.sources.RasterDemSource
 import org.maplibre.android.style.sources.TileSet
+import org.maplibre.android.style.sources.VectorSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
@@ -51,6 +53,7 @@ object RailStyleBuilder {
   const val SOURCE_TRAIN_MARKERS = "railradar-train-markers-src"
 
   const val LAYER_TERRAIN_HILLSHADE = "railradar-terrain-hillshade"
+  const val LAYER_3D_BUILDINGS = "railradar-3d-buildings"
   const val LAYER_INDIA_BORDER_GLOW = "railradar-india-border-glow"
   const val LAYER_INDIA_BORDER_CORE = "railradar-india-border-core"
   const val LAYER_CORRIDOR_CASING = "railradar-corridors-casing"
@@ -69,6 +72,7 @@ object RailStyleBuilder {
   const val ICON_EXPRESS = "train_icon_express"
   const val ICON_COASTAL = "train_icon_coastal"
   const val ICON_FREIGHT = "train_icon_freight"
+  const val ICON_NOT_RUNNING = "train_icon_not_running"
   const val ICON_SELECTED = "train_icon_selected"
   const val ICON_RIVER_BRIDGE = "infra_river_bridge"
   const val ICON_ROAD_OVERBRIDGE = "infra_road_overbridge"
@@ -249,6 +253,39 @@ object RailStyleBuilder {
           minZoom = 3.5f
         },
       )
+    }
+
+    // Real Google Maps-style 3D extruded buildings from OpenFreeMap vector tiles
+    if (isOnline && style.getLayer(LAYER_3D_BUILDINGS) == null) {
+      val vectorSourceId = style.sources.firstOrNull { it is VectorSource }?.id ?: "openmaptiles"
+      if (style.getSource(vectorSourceId) != null) {
+        val buildingLayer = FillExtrusionLayer(LAYER_3D_BUILDINGS, vectorSourceId).apply {
+          sourceLayer = "building"
+          minZoom = 13.0f
+          setProperties(
+            PropertyFactory.fillExtrusionColor(if (isNight) "#22344E" else "#D8E2EE"),
+            PropertyFactory.fillExtrusionOpacity(if (isNight) 0.88f else 0.86f),
+            PropertyFactory.fillExtrusionVerticalGradient(true),
+            PropertyFactory.fillExtrusionHeight(
+              Expression.interpolate(
+                Expression.linear(),
+                Expression.zoom(),
+                Expression.stop(13.0, 0.0f),
+                Expression.stop(13.6, Expression.coalesce(Expression.get("render_height"), Expression.literal(7.5f))),
+              ),
+            ),
+            PropertyFactory.fillExtrusionBase(
+              Expression.coalesce(Expression.get("render_min_height"), Expression.literal(0.0f)),
+            ),
+          )
+        }
+        val firstSymbolLayerId = style.layers.firstOrNull { it is SymbolLayer }?.id
+        if (firstSymbolLayerId != null) {
+          style.addLayerBelow(buildingLayer, firstSymbolLayerId)
+        } else {
+          style.addLayer(buildingLayer)
+        }
+      }
     }
 
     // Glowing indigo India border outline (#8B7CF6 outer glow + #A5B4FC crisp line)
@@ -496,6 +533,7 @@ object RailStyleBuilder {
     ensureImage(style, ICON_EXPRESS, buildIsometricTrainBitmap(0xFFF59E0B.toInt(), 0xFFFEF3C7.toInt(), aero = false))
     ensureImage(style, ICON_COASTAL, buildIsometricTrainBitmap(0xFF10B981.toInt(), 0xFFD1FAE5.toInt(), aero = false))
     ensureImage(style, ICON_FREIGHT, buildIsometricTrainBitmap(0xFF64748B.toInt(), 0xFFCBD5E1.toInt(), aero = false))
+    ensureImage(style, ICON_NOT_RUNNING, buildIsometricTrainBitmap(0xFF475569.toInt(), 0xFFFCA5A5.toInt(), aero = false))
     ensureImage(style, ICON_SELECTED, buildIsometricTrainBitmap(0xFF3B82F6.toInt(), 0xFFFDE68A.toInt(), aero = true, selectedHalo = true))
   }
 
@@ -681,8 +719,13 @@ object RailStyleBuilder {
     return Color.rgb(r, g, b)
   }
 
-  fun iconIdFor(rakeType: RakeType, isSelected: Boolean): String {
+  fun iconIdFor(
+    rakeType: RakeType,
+    isSelected: Boolean,
+    isNotRunning: Boolean = false,
+  ): String {
     if (isSelected) return ICON_SELECTED
+    if (isNotRunning) return ICON_NOT_RUNNING
     return when (rakeType) {
       RakeType.VANDE_BHARAT, RakeType.SHATABDI_LHB -> ICON_VANDE_BHARAT
       RakeType.RAJDHANI_LHB -> ICON_RAJDHANI

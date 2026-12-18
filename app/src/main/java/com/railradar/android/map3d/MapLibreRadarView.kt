@@ -154,7 +154,9 @@ fun MapLibreRadarView(
       controller.attach(map)
 
       map.addOnCameraMoveStartedListener { reason ->
-        if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
+        if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE &&
+          latestCameraMode !is CameraMode.ScenicCabRide
+        ) {
           latestOnUserPanStarted()
         }
       }
@@ -326,6 +328,17 @@ fun MapLibreRadarView(
       includeTextLabels = latestIsOnline && !fallbackLoaded,
       isOnline = latestIsOnline && !fallbackLoaded,
     )
+  }
+
+  LaunchedEffect(mapInstance, cameraMode) {
+    val map = mapInstance ?: return@LaunchedEffect
+    val bottomDp = if (cameraMode is CameraMode.ScenicCabRide) 168.dp else 270.dp
+    val bottomClearancePx = with(density) { bottomDp.roundToPx() }
+    val sidePaddingPx = with(density) { 12.dp.roundToPx() }
+    map.uiSettings.apply {
+      setLogoMargins(sidePaddingPx, 0, 0, bottomClearancePx)
+      setAttributionMargins(sidePaddingPx + 180, 0, 0, bottomClearancePx)
+    }
   }
 
   LaunchedEffect(activeStyle, isActiveSurface, batterySaver30Fps) {

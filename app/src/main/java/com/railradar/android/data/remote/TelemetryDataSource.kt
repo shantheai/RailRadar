@@ -260,7 +260,7 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
 
         val currentRatio = progressByTrain[corridor.train.trainNumber] ?: corridor.train.initialProgressRatio
         val speedVariation = ((now / 9000L + corridor.train.trainNumber.hashCode()) % 7).toInt() - 3
-        val liveSpeed = if (exceptionType == TrainExceptionType.CANCELLED) {
+        val liveSpeed = if (exceptionType.stopsTrain) {
           0
         } else {
           (remote?.speedKmh?.takeIf { it > 0 } ?: (corridor.train.averageSpeedKmh + speedVariation))
@@ -268,7 +268,7 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
         }
 
         // Strict 1x real-time pace for both live feeds and calibrated simulator dead-reckoning
-        val nextRatio = if (exceptionType == TrainExceptionType.CANCELLED) {
+        val nextRatio = if (exceptionType.stopsTrain) {
           currentRatio
         } else {
           TrackInterpolator.advanceProgress(
