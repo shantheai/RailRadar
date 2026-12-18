@@ -21,13 +21,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
 data class UserPreferencesState(
-  val lightingMode: LightingMode = LightingMode.AUTO_IST,
+  val lightingMode: LightingMode = LightingMode.NIGHT_CAB,
   val batterySaver30Fps: Boolean = false,
   val customApiEndpoint: String = "",
   val customApiKey: String = "",
   val mysteryStreak: Int = 0,
   val lastSyncMillis: Long = 0L,
-  val hasRequestedInitialLocation: Boolean = false,
+  val hasRequestedInitialLocation: Boolean? = null,
   val showRegionalNames: Boolean = true,
   val activeJourneyTrainNumber: String = "",
   val activeJourneyDestinationCode: String = "",

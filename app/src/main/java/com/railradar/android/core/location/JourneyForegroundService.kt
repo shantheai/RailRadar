@@ -14,19 +14,24 @@ import androidx.core.content.ContextCompat
 import com.railradar.android.MainActivity
 import com.railradar.android.R
 import com.railradar.android.RailRadarApp
+import com.railradar.android.core.geo.Haversine
 import com.railradar.android.widget.RailJourneyWidgetUpdater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
 
 class JourneyForegroundService : Service() {
 
   private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var trackingJob: Job? = null
+  private var geofenceMonitorJob: Job? = null
+  private val triggeredAlarmIds = HashSet<Long>()
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -34,6 +39,7 @@ class JourneyForegroundService : Service() {
     when (intent?.action) {
       ACTION_STOP -> {
         trackingJob?.cancel()
+        geofenceMonitorJob?.cancel()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
         return START_NOT_STICKY
@@ -47,6 +53,7 @@ class JourneyForegroundService : Service() {
     return START_STICKY
   }
 
+  @OptIn(FlowPreview::class)
   private fun startOngoingJourneyTracking(trainNumber: String, destCode: String) {
     val scheduler = DestinationAlarmScheduler(this)
     scheduler.ensureChannel()
@@ -59,42 +66,93 @@ class JourneyForegroundService : Service() {
       platform = "1",
     )
 
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      startForeground(
-        NOTIFICATION_ID,
-        notification,
-        ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION,
-      )
-    } else {
-      startForeground(NOTIFICATION_ID, notification)
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        startForeground(
+          NOTIFICATION_ID,
+          notification,
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION,
+        )
+      } else {
+        startForeground(NOTIFICATION_ID, notification)
+      }
+    } catch (_: SecurityException) {
+      stopSelf()
+      return
     }
 
     val app = applicationContext as? RailRadarApp ?: return
     trackingJob?.cancel()
     trackingJob = serviceScope.launch {
-      app.container.trainRepository.observeLiveTrains().collectLatest { trains ->
-        val match = trains.firstOrNull { it.trainNumber == trainNumber } ?: return@collectLatest
-        val nextStation = destCode.ifBlank { match.nextStationCode }
-        val updated = buildNotification(
-          trainNo = match.trainNumber,
-          speedKmh = match.speedKmh,
-          delayMin = match.delayMinutes,
-          nextStation = nextStation,
-          platform = match.platformNumber ?: "-",
-        )
-        val nm = ContextCompat.getSystemService(this@JourneyForegroundService, android.app.NotificationManager::class.java)
-        nm?.notify(NOTIFICATION_ID, updated)
+      app.container.trainRepository.observeLiveTrains()
+        .sample(5_000L)
+        .collectLatest { trains ->
+          val match = trains.firstOrNull { it.trainNumber == trainNumber } ?: return@collectLatest
+          val nextStation = destCode.ifBlank { match.nextStationCode }
+          if (scheduler.hasNotificationPermission()) {
+            val updated = buildNotification(
+              trainNo = match.trainNumber,
+              speedKmh = match.speedKmh,
+              delayMin = match.delayMinutes,
+              nextStation = nextStation,
+              platform = match.platformNumber ?: "-",
+            )
+            val nm = ContextCompat.getSystemService(
+              this@JourneyForegroundService,
+              android.app.NotificationManager::class.java,
+            )
+            nm?.notify(NOTIFICATION_ID, updated)
+          }
 
-        RailJourneyWidgetUpdater.updateSnapshot(
-          context = this@JourneyForegroundService,
-          trainNumber = match.trainNumber,
-          trainName = match.trainName,
-          speedKmh = match.speedKmh,
-          delayMinutes = match.delayMinutes,
-          nextStation = match.nextStationCode,
-          platformNumber = match.platformNumber ?: "-",
-        )
-      }
+          RailJourneyWidgetUpdater.updateSnapshot(
+            context = this@JourneyForegroundService,
+            trainNumber = match.trainNumber,
+            trainName = match.trainName,
+            speedKmh = match.speedKmh,
+            delayMinutes = match.delayMinutes,
+            nextStation = match.nextStationCode,
+            platformNumber = match.platformNumber ?: "-",
+          )
+        }
+    }
+
+    geofenceMonitorJob?.cancel()
+    geofenceMonitorJob = serviceScope.launch(Dispatchers.IO) {
+      if (!app.container.gpsTracker.hasLocationPermission()) return@launch
+      app.container.gpsTracker.observeLocationTelemetry(emptyList())
+        .sample(5_000L)
+        .collectLatest { sample ->
+          val lat = sample.latitude ?: return@collectLatest
+          val lon = sample.longitude ?: return@collectLatest
+          val activeAlarms = app.container.passportRepository.getActiveAlarms()
+          activeAlarms.forEach { alarm ->
+            if (alarm.id in triggeredAlarmIds) return@forEach
+            if (alarm.geofenceLatitude == 0.0 && alarm.geofenceLongitude == 0.0) return@forEach
+            val distMeters = Haversine.distanceMeters(
+              lat,
+              lon,
+              alarm.geofenceLatitude,
+              alarm.geofenceLongitude,
+            )
+            if (distMeters <= alarm.geofenceRadiusMeters.toDouble()) {
+              triggeredAlarmIds.add(alarm.id)
+              val distKm = distMeters / 1000.0
+              postArrivalWakeNotification(
+                context = this@JourneyForegroundService,
+                alarmId = alarm.id,
+                trainNo = alarm.trainNumber,
+                stationCode = alarm.targetStationCode,
+                stationName = alarm.targetStationName,
+                subtitle = String.format(
+                  java.util.Locale.US,
+                  "Entered %.1f km approach zone for %s. Prepare to alight.",
+                  distKm,
+                  alarm.targetStationCode,
+                ),
+              )
+            }
+          }
+        }
     }
   }
 
@@ -133,6 +191,7 @@ class JourneyForegroundService : Service() {
 
   override fun onDestroy() {
     trackingJob?.cancel()
+    geofenceMonitorJob?.cancel()
     serviceScope.cancel()
     super.onDestroy()
   }

@@ -1,0 +1,746 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>RailRadar 3D</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #0b1324;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+</style>
+<script src="three.min.js"></script>
+</head>
+<body>
+<script>
+(function () {
+  "use strict";
+
+  var state = {
+    trainNumber: "22436",
+    trainName: "Vande Bharat Express",
+    rakeType: "VANDE_BHARAT",
+    electrified: true,
+    corridorId: "ndls_bsb",
+    speedKmh: 96,
+    isNight: true,
+    isPlaying: true,
+    playbackMultiplier: 1,
+    cameraMode: "CHASE"
+  };
+
+  var renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.shadowMap.enabled = false;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  document.body.appendChild(renderer.domElement);
+
+  var scene = new THREE.Scene();
+  var fog = new THREE.FogExp2(0x28324e, 0.0044);
+  scene.fog = fog;
+
+  var camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.3, 600);
+  camera.position.set(1.2, 6.4, 21.5);
+  var camLookAt = new THREE.Vector3(0, 1.8, -22);
+  var targetCamPos = new THREE.Vector3(1.2, 6.4, 21.5);
+  var targetLookAt = new THREE.Vector3(0, 1.8, -22);
+
+  var orbitTheta = -0.62;
+  var orbitPhi = 1.18;
+  var orbitRadius = 36;
+  var orbitCenter = new THREE.Vector3(0, 2.0, -34);
+
+  // Lighting
+  var hemiLight = new THREE.HemisphereLight(0xa3b9e8, 0x263226, 1.1);
+  scene.add(hemiLight);
+
+  var sunLight = new THREE.DirectionalLight(0xffe6cc, 1.45);
+  sunLight.position.set(42, 64, 30);
+  scene.add(sunLight);
+
+  var rimLight = new THREE.DirectionalLight(0x6c90e0, 0.55);
+  rimLight.position.set(-38, 26, -40);
+  scene.add(rimLight);
+
+  // Procedural gradient sky dome
+  var skyUniforms = {
+    topColor: { value: new THREE.Color(0x1f2847) },
+    bottomColor: { value: new THREE.Color(0x414d68) }
+  };
+  var skyMat = new THREE.ShaderMaterial({
+    uniforms: skyUniforms,
+    side: THREE.BackSide,
+    depthWrite: false,
+    vertexShader: [
+      "varying vec3 vWorldPos;",
+      "void main() {",
+      "  vec4 wp = modelMatrix * vec4(position, 1.0);",
+      "  vWorldPos = wp.xyz;",
+      "  gl_Position = projectionMatrix * viewMatrix * wp;",
+      "}"
+    ].join("\n"),
+    fragmentShader: [
+      "uniform vec3 topColor;",
+      "uniform vec3 bottomColor;",
+      "varying vec3 vWorldPos;",
+      "void main() {",
+      "  float h = clamp(normalize(vWorldPos).y * 1.45, 0.0, 1.0);",
+      "  gl_FragColor = vec4(mix(bottomColor, topColor, pow(h, 0.65)), 1.0);",
+      "}"
+    ].join("\n")
+  });
+  var skyDome = new THREE.Mesh(new THREE.SphereGeometry(420, 24, 16), skyMat);
+  scene.add(skyDome);
+
+  // Ground terrain & road
+  var groundMat = new THREE.MeshLambertMaterial({ color: 0x3b4d3f });
+  var groundPlane = new THREE.Mesh(new THREE.PlaneGeometry(760, 760), groundMat);
+  groundPlane.rotation.x = -Math.PI / 2;
+  groundPlane.position.y = -0.04;
+  scene.add(groundPlane);
+
+  // Procedural ballast texture
+  function createBallastTexture() {
+    var canvas = document.createElement("canvas");
+    canvas.width = 128;
+    canvas.height = 128;
+    var ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#5c6066";
+    ctx.fillRect(0, 0, 128, 128);
+    for (var i = 0; i < 420; i++) {
+      var x = (i * 53) % 128;
+      var y = (i * 97) % 128;
+      var tone = 74 + ((i * 29) % 44);
+      ctx.fillStyle = "rgb(" + tone + "," + tone + "," + (tone + 4) + ")";
+      ctx.fillRect(x, y, 2, 2);
+    }
+    var tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(1, 56);
+    return tex;
+  }
+
+  var ballastTex = createBallastTexture();
+
+  // Raised trapezoidal ballast embankment
+  var ballastShape = new THREE.Shape();
+  ballastShape.moveTo(-3.4, 0);
+  ballastShape.lineTo(3.4, 0);
+  ballastShape.lineTo(2.15, 0.56);
+  ballastShape.lineTo(-2.15, 0.56);
+  ballastShape.closePath();
+
+  var ballastGeo = new THREE.ExtrudeGeometry(ballastShape, {
+    depth: 520,
+    bevelEnabled: false,
+    steps: 1
+  });
+  var ballastMat = new THREE.MeshLambertMaterial({ color: 0x676b72, map: ballastTex });
+  var ballastMesh = new THREE.Mesh(ballastGeo, ballastMat);
+  ballastMesh.position.set(0, 0, -260);
+  scene.add(ballastMesh);
+
+  // Subtle embankment side shoulders + parallel rural service lane
+  var shoulderMat = new THREE.MeshLambertMaterial({ color: 0x4b5158 });
+  var leftShoulder = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.08, 520), shoulderMat);
+  leftShoulder.position.set(-3.7, 0.02, -40);
+  scene.add(leftShoulder);
+
+  var roadMat = new THREE.MeshLambertMaterial({ color: 0x3b444f });
+  var serviceRoad = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.03, 520), roadMat);
+  serviceRoad.position.set(9.4, 0.01, -40);
+  serviceRoad.rotation.y = 0.03;
+  scene.add(serviceRoad);
+
+  // Dual steel rails
+  var railMat = new THREE.MeshStandardMaterial({ color: 0xd0d7e2, metalness: 0.72, roughness: 0.28 });
+  var railGeo = new THREE.BoxGeometry(0.11, 0.14, 520);
+  var leftRail = new THREE.Mesh(railGeo, railMat);
+  leftRail.position.set(-0.84, 0.70, -40);
+  scene.add(leftRail);
+  var rightRail = new THREE.Mesh(railGeo, railMat);
+  rightRail.position.set(0.84, 0.70, -40);
+  scene.add(rightRail);
+
+  // Scrolling sleepers
+  var sleeperSpacing = 0.85;
+  var sleeperCount = 260;
+  var sleeperSpan = sleeperCount * sleeperSpacing;
+  var sleeperGeo = new THREE.BoxGeometry(2.65, 0.14, 0.26);
+  var sleeperMat = new THREE.MeshLambertMaterial({ color: 0x8e8d89 });
+  var sleepers = [];
+  var sleeperGroup = new THREE.Group();
+  for (var si = 0; si < sleeperCount; si++) {
+    var sm = new THREE.Mesh(sleeperGeo, sleeperMat);
+    sm.position.set(0, 0.59, 60 - si * sleeperSpacing);
+    sleeperGroup.add(sm);
+    sleepers.push(sm);
+  }
+  scene.add(sleeperGroup);
+
+  // 25kV OHE masts + cantilevers + wires
+  var oheGroup = new THREE.Group();
+  var mastMat = new THREE.MeshStandardMaterial({ color: 0x5f6878, metalness: 0.5, roughness: 0.45 });
+  var wireMat = new THREE.MeshBasicMaterial({ color: 0x1b2230 });
+  var mastGeo = new THREE.BoxGeometry(0.16, 6.4, 0.16);
+  var armGeo = new THREE.BoxGeometry(2.9, 0.09, 0.09);
+  var stayGeo = new THREE.BoxGeometry(3.15, 0.07, 0.07);
+  var mastSpacing = 36;
+  var mastCount = 12;
+  var mastSpan = mastSpacing * mastCount;
+  var oheMasts = [];
+  for (var mi = 0; mi < mastCount; mi++) {
+    var unit = new THREE.Group();
+    var side = (mi % 2 === 0) ? -1 : -1;
+    var post = new THREE.Mesh(mastGeo, mastMat);
+    post.position.set(side * 2.85, 3.2, 0);
+    unit.add(post);
+
+    var arm = new THREE.Mesh(armGeo, mastMat);
+    arm.position.set(side * 1.4, 5.15, 0);
+    unit.add(arm);
+
+    var stay = new THREE.Mesh(stayGeo, mastMat);
+    stay.position.set(side * 1.45, 5.65, 0);
+    stay.rotation.z = side * -0.26;
+    unit.add(stay);
+
+    unit.position.z = 80 - mi * mastSpacing;
+    oheGroup.add(unit);
+    oheMasts.push(unit);
+  }
+
+  var contactWire = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.035, 520), wireMat);
+  contactWire.position.set(0, 5.08, -40);
+  oheGroup.add(contactWire);
+
+  var catenaryWire = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.03, 520), wireMat);
+  catenaryWire.position.set(0, 5.75, -40);
+  oheGroup.add(catenaryWire);
+  scene.add(oheGroup);
+
+  // Scenery low-poly trees & shrubs
+  var foliageGroup = new THREE.Group();
+  var trunkMat = new THREE.MeshLambertMaterial({ color: 0x4b382a });
+  var leafMat1 = new THREE.MeshLambertMaterial({ color: 0x2d5e2e, flatShading: true });
+  var leafMat2 = new THREE.MeshLambertMaterial({ color: 0x3b7236, flatShading: true });
+  var bushGeo = new THREE.DodecahedronGeometry(0.85, 0);
+  var trunkGeo = new THREE.CylinderGeometry(0.18, 0.28, 1.8, 6);
+  var canopyGeo = new THREE.IcosahedronGeometry(1.75, 0);
+
+  var foliageItems = [];
+  var foliageSpan = 340;
+  for (var ti = 0; ti < 72; ti++) {
+    var fItem = new THREE.Group();
+    var isLeft = ti % 2 === 0;
+    var lane = (ti % 3);
+    var xBase = (isLeft ? -1 : 1) * (8.5 + lane * 8.5 + ((ti * 13) % 7));
+    var zBase = 85 - (ti / 72) * foliageSpan;
+    if (ti % 3 !== 0) {
+      var trunk = new THREE.Mesh(trunkGeo, trunkMat);
+      trunk.position.y = 0.9;
+      fItem.add(trunk);
+
+      var c1 = new THREE.Mesh(canopyGeo, ti % 2 === 0 ? leafMat1 : leafMat2);
+      c1.position.y = 2.5;
+      c1.scale.set(1.15, 0.9, 1.15);
+      fItem.add(c1);
+
+      var c2 = new THREE.Mesh(canopyGeo, leafMat2);
+      c2.position.set(0.55, 2.0, -0.35);
+      c2.scale.set(0.75, 0.72, 0.75);
+      fItem.add(c2);
+    } else {
+      var b1 = new THREE.Mesh(bushGeo, ti % 2 === 0 ? leafMat2 : leafMat1);
+      b1.position.y = 0.45;
+      b1.scale.set(1.2, 0.75, 1.1);
+      fItem.add(b1);
+    }
+    var sc = 0.75 + ((ti * 17) % 10) * 0.06;
+    fItem.scale.set(sc, sc, sc);
+    fItem.position.set(xBase, 0, zBase);
+    foliageGroup.add(fItem);
+    foliageItems.push(fItem);
+  }
+  scene.add(foliageGroup);
+
+  // Articulated Train Group
+  var trainGroup = new THREE.Group();
+  scene.add(trainGroup);
+
+  var windowMat = new THREE.MeshStandardMaterial({
+    color: 0xffd27d,
+    emissive: 0xffb946,
+    emissiveIntensity: 0.95,
+    roughness: 0.25
+  });
+  var headlightGlowMat = new THREE.MeshBasicMaterial({ color: 0xfff3c4 });
+  var beamMat = new THREE.MeshBasicMaterial({
+    color: 0xffe49e,
+    transparent: true,
+    opacity: 0.22,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+  var beamMesh = null;
+
+  function liveryColors(rakeType) {
+    switch (rakeType) {
+      case "VANDE_BHARAT":
+        return { body: 0xe6edf6, stripe: 0x1e56c9, skirt: 0x1f3668, roof: 0xc2cbd6, loco: 0xe6edf6 };
+      case "RAJDHANI_LHB":
+        return { body: 0xbe262a, stripe: 0xd9dce2, skirt: 0x2a313c, roof: 0xa4acb7, loco: 0xedeff4 };
+      case "SHATABDI_LHB":
+        return { body: 0x1e60c7, stripe: 0xe2e8f0, skirt: 0x1b2738, roof: 0xc5cdd8, loco: 0x1e60c7 };
+      case "FREIGHT":
+        return { body: 0x5c3e32, stripe: 0x9c7b56, skirt: 0x242a34, roof: 0x454d59, loco: 0x4a6b48 };
+      case "EXPRESS_ICF":
+        return { body: 0x1f4ca8, stripe: 0xcad5e4, skirt: 0x222933, roof: 0x9da6b3, loco: 0xc44820 };
+      default:
+        return { body: 0xc1382e, stripe: 0xcad2dd, skirt: 0x252c36, roof: 0xa4acb7, loco: 0xc1382e };
+    }
+  }
+
+  function addBogie(parent, zPos) {
+    var bogieMat = new THREE.MeshLambertMaterial({ color: 0x1a2029 });
+    var wheelMat = new THREE.MeshStandardMaterial({ color: 0x4a525e, metalness: 0.6, roughness: 0.35 });
+    var frame = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.38, 2.7), bogieMat);
+    frame.position.set(0, 0.96, zPos);
+    parent.add(frame);
+
+    var wGeo = new THREE.CylinderGeometry(0.38, 0.38, 2.15, 10);
+    wGeo.rotateZ(Math.PI / 2);
+    [-0.95, 0.95].forEach(function (dz) {
+      var w = new THREE.Mesh(wGeo, wheelMat);
+      w.position.set(0, 0.88, zPos + dz);
+      parent.add(w);
+    });
+  }
+
+  function addPantograph(parent, yRoof, zPos) {
+    var pMat = new THREE.MeshStandardMaterial({ color: 0x8e98a6, metalness: 0.6, roughness: 0.3 });
+    var p = new THREE.Group();
+    p.position.set(0, yRoof, zPos);
+    var base = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.1, 1.35), pMat);
+    p.add(base);
+
+    var lowerArm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.85, 0.08), pMat);
+    lowerArm.position.set(0, 0.4, 0.28);
+    lowerArm.rotation.x = 0.65;
+    p.add(lowerArm);
+
+    var upperArm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.85, 0.08), pMat);
+    upperArm.position.set(0, 0.92, -0.05);
+    upperArm.rotation.x = -0.68;
+    p.add(upperArm);
+
+    var bow = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.06, 0.16), pMat);
+    bow.position.set(0, 1.25, 0.25);
+    p.add(bow);
+    parent.add(p);
+  }
+
+  function addRoofHvac(parent, yRoof, zOffset) {
+    var podMat = new THREE.MeshLambertMaterial({ color: 0xaab4c2 });
+    var grilleMat = new THREE.MeshLambertMaterial({ color: 0x3b434f });
+    var pod = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.26, 2.35), podMat);
+    pod.position.set(0, yRoof + 0.13, zOffset);
+    parent.add(pod);
+    var grille = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.05, 1.65), grilleMat);
+    grille.position.set(0, yRoof + 0.27, zOffset);
+    parent.add(grille);
+  }
+
+  function buildCoachMesh(index, totalCoaches, rakeType, electrified, colors) {
+    var coach = new THREE.Group();
+    var isLead = index === 0;
+    var isTail = index === totalCoaches - 1 && rakeType === "VANDE_BHARAT";
+    var isAero = rakeType === "VANDE_BHARAT";
+    var isFreight = rakeType === "FREIGHT";
+
+    var length = 15.2;
+    var width = 2.95;
+    var bodyH = 2.75;
+    var yBase = 1.15;
+
+    var shellMat = new THREE.MeshLambertMaterial({ color: isLead && !isAero ? colors.loco : colors.body });
+    var stripeMat = new THREE.MeshLambertMaterial({ color: colors.stripe });
+    var skirtMat = new THREE.MeshLambertMaterial({ color: colors.skirt });
+    var roofMat = new THREE.MeshLambertMaterial({ color: colors.roof });
+    var darkGlassMat = new THREE.MeshStandardMaterial({ color: 0x101828, roughness: 0.18, metalness: 0.2 });
+
+    addBogie(coach, -5.0);
+    addBogie(coach, 5.0);
+
+    if (isFreight && !isLead) {
+      var wagonMat = new THREE.MeshLambertMaterial({ color: index % 2 === 0 ? 0x5c3e32 : 0x3f4c59 });
+      var wagon = new THREE.Mesh(new THREE.BoxGeometry(2.85, 2.15, 13.8), wagonMat);
+      wagon.position.set(0, yBase + 1.08, 0);
+      coach.add(wagon);
+
+      var cargo = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.45, 13.0), new THREE.MeshLambertMaterial({ color: 0x22262b }));
+      cargo.position.set(0, yBase + 2.15, 0);
+      coach.add(cargo);
+      return coach;
+    }
+
+    var mainLen = (isLead && isAero) ? 12.2 : (isTail ? 12.2 : length);
+    var zShift = (isLead && isAero) ? -1.4 : (isTail ? 1.4 : 0);
+
+    // Lower underbody skirt
+    var skirt = new THREE.Mesh(new THREE.BoxGeometry(width - 0.12, 0.42, mainLen), skirtMat);
+    skirt.position.set(0, yBase + 0.18, zShift);
+    coach.add(skirt);
+
+    // Main coach shell
+    var body = new THREE.Mesh(new THREE.BoxGeometry(width, bodyH, mainLen), shellMat);
+    body.position.set(0, yBase + bodyH * 0.5 + 0.15, zShift);
+    coach.add(body);
+
+    // Livery stripe along lower sides
+    var stripe = new THREE.Mesh(new THREE.BoxGeometry(width + 0.03, 0.52, mainLen), stripeMat);
+    stripe.position.set(0, yBase + 0.68, zShift);
+    coach.add(stripe);
+
+    // Upper window trim band + glowing amber windows
+    var band = new THREE.Mesh(new THREE.BoxGeometry(width + 0.025, 0.88, mainLen - 0.4), darkGlassMat);
+    band.position.set(0, yBase + 1.98, zShift);
+    coach.add(band);
+
+    if (!(isLead && !isAero)) {
+      var winCount = (isLead && isAero) ? 6 : 8;
+      var wSpan = mainLen - 2.2;
+      for (var wi = 0; wi < winCount; wi++) {
+        var wz = zShift + wSpan * 0.5 - (wi + 0.5) * (wSpan / winCount);
+        var winL = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.62, 1.05), windowMat);
+        winL.position.set(-width * 0.5 - 0.005, yBase + 1.98, wz);
+        coach.add(winL);
+
+        var winR = winL.clone();
+        winR.position.x = width * 0.5 + 0.005;
+        coach.add(winR);
+      }
+    }
+
+    // Roof crown + HVAC pods
+    var roof = new THREE.Mesh(new THREE.BoxGeometry(width - 0.25, 0.28, mainLen), roofMat);
+    roof.position.set(0, yBase + bodyH + 0.26, zShift);
+    coach.add(roof);
+
+    if (!(isLead && !isAero)) {
+      addRoofHvac(coach, yBase + bodyH + 0.38, zShift + 3.2);
+      addRoofHvac(coach, yBase + bodyH + 0.38, zShift - 3.2);
+    }
+
+    // Pantograph on lead electric loco or alternating Vande Bharat cars
+    if (electrified && ((isLead && !isAero) || (isAero && (index === 1 || index === 5)))) {
+      addPantograph(coach, yBase + bodyH + 0.42, zShift);
+    }
+
+    // Aerodynamic Vande Bharat Nose Cone (+Z faces camera when heading +Z, wait: track scrolls +Z so train travels toward +Z? Let's orient lead nose toward +Z!)
+    // Actually let's orient lead nose toward +Z (facing the viewer in Chase/Front just like Screenshot 1!)
+    if (isLead) {
+      if (isAero) {
+        var noseGroup = new THREE.Group();
+        noseGroup.position.set(0, yBase + 0.2, 4.7);
+
+        // Sloped aerodynamic fairing
+        var noseHull = new THREE.Mesh(new THREE.BoxGeometry(width - 0.08, 2.25, 3.3), shellMat);
+        noseHull.position.set(0, 1.15, 1.25);
+        noseHull.rotation.x = 0.28;
+        noseGroup.add(noseHull);
+
+        var noseTip = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.44, 2.1, 14), shellMat);
+        noseTip.rotation.x = Math.PI * 0.5;
+        noseTip.scale.set(1.0, 1.0, 0.78);
+        noseTip.position.set(0, 0.92, 2.65);
+        noseGroup.add(noseTip);
+
+        var blueApron = new THREE.Mesh(new THREE.BoxGeometry(width - 0.14, 0.72, 2.85), stripeMat);
+        blueApron.position.set(0, 0.42, 1.9);
+        noseGroup.add(blueApron);
+
+        // Curved dark wrap-around cab windshield
+        var windshield = new THREE.Mesh(new THREE.BoxGeometry(width - 0.34, 0.84, 1.55), darkGlassMat);
+        windshield.position.set(0, 1.72, 1.72);
+        windshield.rotation.x = 0.42;
+        noseGroup.add(windshield);
+
+        // Dual warm LED headlights
+        var hl1 = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.20, 0.15), headlightGlowMat);
+        hl1.position.set(-0.88, 0.78, 3.38);
+        noseGroup.add(hl1);
+
+        var hl2 = hl1.clone();
+        hl2.position.x = 0.88;
+        noseGroup.add(hl2);
+
+        // Center nose headlamp
+        var hlTop = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.22, 0.15), headlightGlowMat);
+        hlTop.position.set(0, 2.35, 1.05);
+        noseGroup.add(hlTop);
+
+        coach.add(noseGroup);
+      } else {
+        // WAP-7 / WAP-5 / WDP-4D / WAG-12B cab face
+        var cabGlass = new THREE.Mesh(new THREE.BoxGeometry(width - 0.45, 0.72, 0.12), darkGlassMat);
+        cabGlass.position.set(0, yBase + 2.08, length * 0.5 + 0.04);
+        coach.add(cabGlass);
+
+        var fStripe = new THREE.Mesh(new THREE.BoxGeometry(width + 0.03, 0.55, 0.12), stripeMat);
+        fStripe.position.set(0, yBase + 0.78, length * 0.5 + 0.03);
+        coach.add(fStripe);
+
+        var l1 = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.22, 0.12), headlightGlowMat);
+        l1.position.set(-0.82, yBase + 1.15, length * 0.5 + 0.05);
+        coach.add(l1);
+        var l2 = l1.clone();
+        l2.position.x = 0.82;
+        coach.add(l2);
+      }
+    }
+
+    return coach;
+  }
+
+  function rebuildTrain() {
+    while (trainGroup.children.length > 0) {
+      trainGroup.remove(trainGroup.children[0]);
+    }
+    var colors = liveryColors(state.rakeType);
+    var coachCount = 9;
+    var pitch = 15.8;
+    var gangwayMat = new THREE.MeshLambertMaterial({ color: 0x161b24 });
+    var gangwayGeo = new THREE.BoxGeometry(1.75, 2.35, 0.9);
+
+    for (var i = 0; i < coachCount; i++) {
+      var c = buildCoachMesh(i, coachCount, state.rakeType, state.electrified, colors);
+      c.position.z = -i * pitch;
+      trainGroup.add(c);
+
+      if (i < coachCount - 1) {
+        var gw = new THREE.Mesh(gangwayGeo, gangwayMat);
+        gw.position.set(0, 2.45, -i * pitch - pitch * 0.5);
+        trainGroup.add(gw);
+      }
+    }
+
+    // Ground-projected forward headlight light cone ahead of lead locomotive (+Z)
+    var beamShape = new THREE.ConeGeometry(4.2, 26, 16, 1, true);
+    beamShape.rotateX(-Math.PI / 2);
+    beamMesh = new THREE.Mesh(beamShape, beamMat);
+    beamMesh.scale.set(1.0, 0.14, 1.0);
+    beamMesh.position.set(0, 0.92, 20.5);
+    trainGroup.add(beamMesh);
+  }
+
+  function applyAtmosphere() {
+    if (state.isNight) {
+      skyUniforms.topColor.value.setHex(0x1b2546);
+      skyUniforms.bottomColor.value.setHex(0x3f4c69);
+      fog.color.setHex(0x36425c);
+      fog.density = 0.0044;
+      groundMat.color.setHex(0x3f5446);
+      hemiLight.intensity = 1.05;
+      sunLight.intensity = 1.1;
+      sunLight.color.setHex(0xdbe8ff);
+      windowMat.emissiveIntensity = 1.05;
+      beamMat.opacity = 0.24;
+    } else {
+      skyUniforms.topColor.value.setHex(0x3a82d6);
+      skyUniforms.bottomColor.value.setHex(0xb8d7f5);
+      fog.color.setHex(0x9fc5ea);
+      fog.density = 0.0028;
+      groundMat.color.setHex(0x4b7042);
+      hemiLight.intensity = 1.4;
+      sunLight.intensity = 1.85;
+      sunLight.color.setHex(0xfff4e0);
+      windowMat.emissiveIntensity = 0.12;
+      beamMat.opacity = 0.03;
+    }
+    oheGroup.visible = !!state.electrified;
+  }
+
+  function setCameraTargetForMode(mode) {
+    switch (mode) {
+      case "FRONT":
+        targetCamPos.set(0.0, 3.6, 19.5);
+        targetLookAt.set(0, 2.0, -25);
+        break;
+      case "WINDOW":
+        targetCamPos.set(1.62, 3.15, -24.5);
+        targetLookAt.set(10.5, 2.4, 20.0);
+        break;
+      case "SIDE":
+        targetCamPos.set(-18.5, 9.2, -5.0);
+        targetLookAt.set(0, 2.0, -28.0);
+        break;
+      case "AERIAL":
+        targetCamPos.set(-24.0, 38.0, 12.0);
+        targetLookAt.set(0, 0.5, -42.0);
+        break;
+      case "ORBIT":
+        var sx = orbitRadius * Math.sin(orbitPhi) * Math.sin(orbitTheta);
+        var sy = orbitRadius * Math.cos(orbitPhi);
+        var sz = orbitRadius * Math.sin(orbitPhi) * Math.cos(orbitTheta);
+        targetCamPos.set(orbitCenter.x + sx, Math.max(1.8, orbitCenter.y + sy), orbitCenter.z + sz);
+        targetLookAt.copy(orbitCenter);
+        break;
+      case "CHASE":
+      default:
+        targetCamPos.set(0.85, 6.2, 22.8);
+        targetLookAt.set(0, 1.9, -24.0);
+        break;
+    }
+  }
+
+  // Touch drag / pinch for 360 Orbit
+  var activePointers = {};
+  var prevPinchDist = 0;
+
+  function onPointerDown(e) {
+    activePointers[e.pointerId] = { x: e.clientX, y: e.clientY };
+  }
+  function onPointerMove(e) {
+    if (!activePointers[e.pointerId]) return;
+    var keys = Object.keys(activePointers);
+    if (keys.length === 1) {
+      var prev = activePointers[e.pointerId];
+      var dx = e.clientX - prev.x;
+      var dy = e.clientY - prev.y;
+      activePointers[e.pointerId] = { x: e.clientX, y: e.clientY };
+      if (Math.abs(dx) + Math.abs(dy) > 1.5) {
+        if (state.cameraMode !== "ORBIT") {
+          state.cameraMode = "ORBIT";
+          if (window.AndroidBridge && window.AndroidBridge.onCameraModeChanged) {
+            window.AndroidBridge.onCameraModeChanged("ORBIT");
+          }
+        }
+        orbitTheta -= dx * 0.0065;
+        orbitPhi = Math.max(0.22, Math.min(1.42, orbitPhi - dy * 0.0055));
+      }
+    } else if (keys.length >= 2) {
+      activePointers[e.pointerId] = { x: e.clientX, y: e.clientY };
+      var p1 = activePointers[keys[0]];
+      var p2 = activePointers[keys[1]];
+      var dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      if (prevPinchDist > 0) {
+        var delta = prevPinchDist - dist;
+        orbitRadius = Math.max(14, Math.min(82, orbitRadius + delta * 0.08));
+      }
+      prevPinchDist = dist;
+    }
+  }
+  function onPointerUp(e) {
+    delete activePointers[e.pointerId];
+    if (Object.keys(activePointers).length < 2) {
+      prevPinchDist = 0;
+    }
+  }
+
+  renderer.domElement.addEventListener("pointerdown", onPointerDown);
+  renderer.domElement.addEventListener("pointermove", onPointerMove);
+  renderer.domElement.addEventListener("pointerup", onPointerUp);
+  renderer.domElement.addEventListener("pointercancel", onPointerUp);
+
+  window.addEventListener("resize", function () {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  window.Rail3D = {
+    updateState: function (jsonStr) {
+      try {
+        var next = typeof jsonStr === "string" ? JSON.parse(jsonStr) : jsonStr;
+        var needRebuild = next.rakeType !== state.rakeType || next.electrified !== state.electrified;
+        var needAtmo = next.isNight !== state.isNight || next.electrified !== state.electrified;
+        Object.assign(state, next);
+        if (needRebuild) rebuildTrain();
+        if (needAtmo) applyAtmosphere();
+      } catch (err) {
+        console.error("Rail3D.updateState error", err);
+      }
+    },
+    setCameraMode: function (mode) {
+      state.cameraMode = mode;
+      setCameraTargetForMode(mode);
+    }
+  };
+
+  rebuildTrain();
+  applyAtmosphere();
+  setCameraTargetForMode(state.cameraMode);
+  camera.position.copy(targetCamPos);
+  camLookAt.copy(targetLookAt);
+  camera.lookAt(camLookAt);
+
+  var lastTime = performance.now();
+  var worldOffset = 0;
+
+  function animate(now) {
+    requestAnimationFrame(animate);
+    var dt = Math.min((now - lastTime) * 0.001, 0.05);
+    lastTime = now;
+
+    if (state.isPlaying && state.speedKmh > 0) {
+      var metersPerSec = (state.speedKmh / 3.6) * (state.playbackMultiplier || 1);
+      var step = metersPerSec * dt;
+      worldOffset += step;
+
+      // Train travels forward along +Z, so world sleepers/OHE/trees scroll toward -Z
+      for (var i = 0; i < sleepers.length; i++) {
+        sleepers[i].position.z -= step;
+        if (sleepers[i].position.z < 60 - sleeperSpan) {
+          sleepers[i].position.z += sleeperSpan;
+        }
+      }
+      for (var mi = 0; mi < oheMasts.length; mi++) {
+        oheMasts[mi].position.z -= step;
+        if (oheMasts[mi].position.z < 80 - mastSpan) {
+          oheMasts[mi].position.z += mastSpan;
+        }
+      }
+      for (var fi = 0; fi < foliageItems.length; fi++) {
+        foliageItems[fi].position.z -= step;
+        if (foliageItems[fi].position.z < 85 - foliageSpan) {
+          foliageItems[fi].position.z += foliageSpan;
+        }
+      }
+
+      ballastTex.offset.y -= step * 0.045;
+      trainGroup.position.y = Math.sin(now * 0.011) * 0.014;
+    }
+
+    setCameraTargetForMode(state.cameraMode);
+    var damp = 1.0 - Math.exp(-7.5 * dt);
+    camera.position.lerp(targetCamPos, damp);
+    camLookAt.lerp(targetLookAt, damp);
+    camera.lookAt(camLookAt);
+
+    renderer.render(scene, camera);
+  }
+
+  requestAnimationFrame(animate);
+  if (window.AndroidBridge && window.AndroidBridge.onSceneReady) {
+    window.AndroidBridge.onSceneReady();
+  }
+})();
+</script>
+</body>
+</html>

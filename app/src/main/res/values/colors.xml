@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="rail_canvas_light">#FFF8FAFC</color>
-    <color name="rail_canvas_dark">#FF090E1A</color>
-    <color name="rail_signal_amber">#FFC2410C</color>
+    <color name="rail_canvas_dark">#FF0B1324</color>
+    <color name="railradar_launch_bg">#FF0B1324</color>
+    <color name="rail_signal_amber">#FF3B82F6</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
 </resources>

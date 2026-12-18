@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -223,20 +224,10 @@ class TrainRepositoryImpl(
     if (!networkMonitor.checkCurrentlyOnline()) {
       return@withContext SyncOutcome.Offline("Device is offline; serving bundled offline Indian Railways catalog")
     }
-    var currentPrefs: com.railradar.android.domain.repository.UserPreferencesState? = null
-    val collectJob = repoScope.launch {
-      preferencesRepository.observePreferences().collect { currentPrefs = it }
-    }
-    // Wait briefly until first DataStore value is available
-    var attempts = 0
-    while (currentPrefs == null && attempts < 10) {
-      kotlinx.coroutines.delay(15L)
-      attempts++
-    }
-    collectJob.cancel()
+    val currentPrefs = preferencesRepository.observePreferences().first()
 
-    val endpoint = currentPrefs?.customApiEndpoint.orEmpty()
-    val apiKey = currentPrefs?.customApiKey.orEmpty()
+    val endpoint = currentPrefs.customApiEndpoint
+    val apiKey = currentPrefs.customApiKey
     val outcome = telemetryDataSource.fetchSyncSnapshot(endpoint, apiKey)
     if (outcome is SyncOutcome.Success || outcome is SyncOutcome.NotModified) {
       preferencesRepository.updateLastSyncMillis(System.currentTimeMillis())

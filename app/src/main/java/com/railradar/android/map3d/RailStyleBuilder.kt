@@ -1,18 +1,24 @@
 package com.railradar.android.map3d
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import com.railradar.android.domain.model.GeoPoint
+import com.railradar.android.domain.model.RakeType
 import com.railradar.android.domain.model.StationInfo
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.BackgroundLayer
 import org.maplibre.android.style.layers.CircleLayer
-import org.maplibre.android.style.layers.FillExtrusionLayer
 import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.HillshadeLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.layers.SymbolLayer
-import org.maplibre.android.style.sources.GeoJsonOptions
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.android.style.sources.RasterDemSource
 import org.maplibre.android.style.sources.TileSet
@@ -34,43 +40,48 @@ object RailStyleBuilder {
     "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
 
   const val SOURCE_TERRAIN_DEM = "railradar-terrain-dem-src"
+  const val SOURCE_INDIA_BORDER = "railradar-india-border-src"
+  const val SOURCE_INDIA_CITIES = "railradar-india-cities-src"
   const val SOURCE_CORRIDORS = "railradar-corridors-src"
   const val SOURCE_REROUTES = "railradar-reroutes-src"
   const val SOURCE_STATIONS = "railradar-stations-src"
-  const val SOURCE_HEADLIGHTS = "railradar-headlights-src"
-  const val SOURCE_HEADLIGHT_LEDS = "railradar-headlight-leds-src"
-  const val SOURCE_TRAINS_SHADOW = "railradar-trains-shadow-src"
-  const val SOURCE_TRAINS_UNDERFRAME = "railradar-trains-underframe-src"
-  const val SOURCE_TRAINS_BODY = "railradar-trains-body-src"
-  const val SOURCE_TRAINS_WINDOW = "railradar-trains-window-src"
-  const val SOURCE_TRAINS_ROOF = "railradar-trains-roof-src"
   const val SOURCE_TRAIN_MARKERS = "railradar-train-markers-src"
-  const val SOURCE_TRAIN_NATIONAL = "railradar-train-national-src"
-  const val SOURCE_NATIONAL_ARROWS = "railradar-national-arrows-src"
 
   const val LAYER_TERRAIN_HILLSHADE = "railradar-terrain-hillshade"
-  const val LAYER_OSM_BUILDINGS_3D = "railradar-osm-buildings-3d"
+  const val LAYER_INDIA_BORDER_GLOW = "railradar-india-border-glow"
+  const val LAYER_INDIA_BORDER_CORE = "railradar-india-border-core"
   const val LAYER_CORRIDOR_CASING = "railradar-corridors-casing"
   const val LAYER_CORRIDOR_CORE = "railradar-corridors-core"
   const val LAYER_REROUTES_LINE = "railradar-reroutes-line"
   const val LAYER_STATIONS_CIRCLE = "railradar-stations-circle"
   const val LAYER_STATIONS_LABEL = "railradar-stations-label"
-  const val LAYER_HEADLIGHTS = "railradar-headlights-ground"
-  const val LAYER_HEADLIGHT_LEDS = "railradar-headlight-leds"
-  const val LAYER_TRAINS_SHADOW = "railradar-trains-shadow"
-  const val LAYER_TRAINS_CORRIDOR_BODY = "railradar-trains-corridor-body"
-  const val LAYER_TRAINS_CORRIDOR_WINDOW = "railradar-trains-corridor-window"
-  const val LAYER_TRAINS_CORRIDOR_ROOF = "railradar-trains-corridor-roof"
-  const val LAYER_TRAINS_3D_UNDERFRAME = "railradar-trains-3d-underframe"
-  const val LAYER_TRAINS_3D_BODY = "railradar-trains-3d-body"
-  const val LAYER_TRAINS_3D_WINDOW = "railradar-trains-3d-window"
-  const val LAYER_TRAINS_3D_ROOF = "railradar-trains-3d-roof"
-  const val LAYER_TRAIN_HIT_CIRCLE = "railradar-train-hit-circle"
+  const val LAYER_INDIA_CITIES_LABEL = "railradar-india-cities-label"
+  const val LAYER_TRAIN_SYMBOLS = "railradar-train-symbols"
   const val LAYER_TRAIN_LABEL = "railradar-train-label"
-  const val LAYER_NATIONAL_CLUSTERS = "railradar-national-clusters"
-  const val LAYER_NATIONAL_CLUSTER_COUNT = "railradar-national-cluster-count"
-  const val LAYER_NATIONAL_TRAINS = "railradar-national-trains"
-  const val LAYER_NATIONAL_ARROWS = "railradar-national-arrows"
+
+  const val ICON_VANDE_BHARAT = "train_icon_vande"
+  const val ICON_RAJDHANI = "train_icon_rajdhani"
+  const val ICON_EXPRESS = "train_icon_express"
+  const val ICON_COASTAL = "train_icon_coastal"
+  const val ICON_FREIGHT = "train_icon_freight"
+  const val ICON_SELECTED = "train_icon_selected"
+
+  private data class MajorCitySeed(val name: String, val lat: Double, val lon: Double)
+
+  private val MajorCities = listOf(
+    MajorCitySeed("Srinagar", 34.0837, 74.7973),
+    MajorCitySeed("New Delhi", 28.6139, 77.2090),
+    MajorCitySeed("Jaipur", 26.9124, 75.7873),
+    MajorCitySeed("Ahmedabad", 23.0225, 72.5714),
+    MajorCitySeed("Mumbai", 19.0760, 72.8777),
+    MajorCitySeed("Hyderabad", 17.3850, 78.4867),
+    MajorCitySeed("Bengaluru", 12.9716, 77.5946),
+    MajorCitySeed("Kochi", 9.9312, 76.2673),
+    MajorCitySeed("Kolkata", 22.5726, 88.3639),
+    MajorCitySeed("Guwahati", 26.1445, 91.7362),
+    MajorCitySeed("Chennai", 13.0827, 80.2707),
+    MajorCitySeed("Lucknow", 26.8467, 80.9462),
+  )
 
   fun styleBuilder(isNight: Boolean, isOnline: Boolean): Style.Builder {
     return if (isOnline) {
@@ -82,17 +93,23 @@ object RailStyleBuilder {
   }
 
   fun offlineFallbackStyleBuilder(isNight: Boolean): Style.Builder {
-    val bg = if (isNight) "#090E1A" else "#F8FAFC"
-    val gridColor = if (isNight) "#162238" else "#E2E8F0"
-    val outlineFeatures = buildIndiaSubcontinentGridFeatures()
+    val bg = if (isNight) "#0E2239" else "#E2E8F0"
+    val landFill = if (isNight) "#1E3246" else "#F8FAFC"
+    val gridColor = if (isNight) "#263B52" else "#CBD5E1"
+    val gridFeatures = buildIndiaSubcontinentGridFeatures()
+    val indiaPolygon = buildIndiaBorderLineFeatureCollection()
     val json = """
       {
         "version": 8,
-        "name": "RailRadar Offline Atlas",
+        "name": "RailRadar Offline Atmospheric Atlas",
         "sources": {
           "india-grid": {
             "type": "geojson",
-            "data": ${outlineFeatures.toJson()}
+            "data": ${gridFeatures.toJson()}
+          },
+          "india-land": {
+            "type": "geojson",
+            "data": ${indiaPolygon.toJson()}
           }
         },
         "layers": [
@@ -107,8 +124,18 @@ object RailStyleBuilder {
             "source": "india-grid",
             "paint": {
               "line-color": "$gridColor",
-              "line-width": 1.0,
-              "line-opacity": 0.65
+              "line-width": 0.9,
+              "line-opacity": 0.45
+            }
+          },
+          {
+            "id": "india-land-fill",
+            "type": "line",
+            "source": "india-land",
+            "paint": {
+              "line-color": "$landFill",
+              "line-width": 2.4,
+              "line-opacity": 0.85
             }
           }
         ]
@@ -126,6 +153,11 @@ object RailStyleBuilder {
     includeTextLabels: Boolean = true,
     isOnline: Boolean = true,
   ) {
+    if (isNight) {
+      applyDarkAtmosphericBaseTint(style)
+    }
+    registerTrainBitmaps(style)
+
     val corridorCollection = FeatureCollection.fromFeatures(
       corridors.mapNotNull { line ->
         if (line.points.size < 2) return@mapNotNull null
@@ -153,84 +185,87 @@ object RailStyleBuilder {
       },
     )
 
+    val cityCollection = FeatureCollection.fromFeatures(
+      MajorCities.map { city ->
+        Feature.fromGeometry(Point.fromLngLat(city.lon, city.lat)).apply {
+          addStringProperty("name", city.name)
+        }
+      },
+    )
+
     if (isOnline && style.getSource(SOURCE_TERRAIN_DEM) == null) {
       runCatching {
         val demTileSet = TileSet("2.2.0", AWS_TERRARIUM_DEM_URL).apply {
           encoding = "terrarium"
           minZoom = 3f
-          maxZoom = 15f
+          maxZoom = 14f
         }
-        val demSource = RasterDemSource(SOURCE_TERRAIN_DEM, demTileSet, 256)
-        style.addSource(demSource)
+        style.addSource(RasterDemSource(SOURCE_TERRAIN_DEM, demTileSet, 256))
       }
     }
 
+    upsertGeoJsonSource(style, SOURCE_INDIA_BORDER, buildIndiaBorderLineFeatureCollection())
+    upsertGeoJsonSource(style, SOURCE_INDIA_CITIES, cityCollection)
     upsertGeoJsonSource(style, SOURCE_CORRIDORS, corridorCollection)
     upsertGeoJsonSource(style, SOURCE_REROUTES, FeatureCollection.fromFeatures(emptyArray()))
     upsertGeoJsonSource(style, SOURCE_STATIONS, stationCollection)
-    upsertGeoJsonSource(style, SOURCE_HEADLIGHTS, FeatureCollection.fromFeatures(emptyArray()))
-    upsertGeoJsonSource(style, SOURCE_HEADLIGHT_LEDS, FeatureCollection.fromFeatures(emptyArray()))
-    upsertGeoJsonSource(style, SOURCE_TRAINS_SHADOW, FeatureCollection.fromFeatures(emptyArray()))
-    upsertGeoJsonSource(style, SOURCE_TRAINS_UNDERFRAME, FeatureCollection.fromFeatures(emptyArray()))
-    upsertGeoJsonSource(style, SOURCE_TRAINS_BODY, FeatureCollection.fromFeatures(emptyArray()))
-    upsertGeoJsonSource(style, SOURCE_TRAINS_WINDOW, FeatureCollection.fromFeatures(emptyArray()))
-    upsertGeoJsonSource(style, SOURCE_TRAINS_ROOF, FeatureCollection.fromFeatures(emptyArray()))
     upsertGeoJsonSource(style, SOURCE_TRAIN_MARKERS, FeatureCollection.fromFeatures(emptyArray()))
-    upsertGeoJsonSource(style, SOURCE_NATIONAL_ARROWS, FeatureCollection.fromFeatures(emptyArray()))
-
-    if (style.getSource(SOURCE_TRAIN_NATIONAL) == null) {
-      style.addSource(
-        GeoJsonSource(
-          SOURCE_TRAIN_NATIONAL,
-          FeatureCollection.fromFeatures(emptyArray()),
-          GeoJsonOptions()
-            .withCluster(true)
-            .withClusterRadius(28)
-            .withClusterMaxZoom(7),
-        ),
-      )
-    }
 
     if (isOnline && style.getSource(SOURCE_TERRAIN_DEM) != null && style.getLayer(LAYER_TERRAIN_HILLSHADE) == null) {
       style.addLayer(
         HillshadeLayer(LAYER_TERRAIN_HILLSHADE, SOURCE_TERRAIN_DEM).withProperties(
-          PropertyFactory.hillshadeExaggeration(0.55f),
-          PropertyFactory.hillshadeShadowColor(arrayOf(if (isNight) "#020617" else "#475569")),
-          PropertyFactory.hillshadeHighlightColor(arrayOf(if (isNight) "#334155" else "#F8FAFC")),
-          PropertyFactory.hillshadeAccentColor(if (isNight) "#1E293B" else "#94A3B8"),
+          PropertyFactory.hillshadeExaggeration(if (isNight) 0.58f else 0.42f),
+          PropertyFactory.hillshadeShadowColor(arrayOf(if (isNight) "#0B1628" else "#475569")),
+          PropertyFactory.hillshadeHighlightColor(arrayOf(if (isNight) "#2C444D" else "#F8FAFC")),
+          PropertyFactory.hillshadeAccentColor(if (isNight) "#1E3246" else "#94A3B8"),
         ).apply {
-          minZoom = 6.5f
+          minZoom = 3.5f
         },
       )
     }
 
-    if (isOnline && style.getSource("openmaptiles") != null && style.getLayer(LAYER_OSM_BUILDINGS_3D) == null) {
+    // Glowing indigo India border outline (#8B7CF6 outer glow + #A5B4FC crisp line)
+    if (style.getLayer(LAYER_INDIA_BORDER_GLOW) == null) {
       style.addLayer(
-        FillExtrusionLayer(LAYER_OSM_BUILDINGS_3D, "openmaptiles").apply {
-          sourceLayer = "building"
-          minZoom = 14.0f
-          setProperties(
-            PropertyFactory.fillExtrusionColor(if (isNight) "#1E293B" else "#E2E8F0"),
-            PropertyFactory.fillExtrusionHeight(
-              Expression.coalesce(Expression.get("render_height"), Expression.literal(12.0)),
-            ),
-            PropertyFactory.fillExtrusionBase(
-              Expression.coalesce(Expression.get("render_min_height"), Expression.literal(0.0)),
-            ),
-            PropertyFactory.fillExtrusionOpacity(0.55f),
-          )
-        },
+        LineLayer(LAYER_INDIA_BORDER_GLOW, SOURCE_INDIA_BORDER).withProperties(
+          PropertyFactory.lineColor("#8B7CF6"),
+          PropertyFactory.lineWidth(7.5f),
+          PropertyFactory.lineBlur(4.0f),
+          PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+          PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+          PropertyFactory.lineOpacity(if (isNight) 0.42f else 0.25f),
+        ),
       )
     }
 
+    if (style.getLayer(LAYER_INDIA_BORDER_CORE) == null) {
+      style.addLayer(
+        LineLayer(LAYER_INDIA_BORDER_CORE, SOURCE_INDIA_BORDER).withProperties(
+          PropertyFactory.lineColor(if (isNight) "#A5B4FC" else "#6366F1"),
+          PropertyFactory.lineWidth(1.6f),
+          PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+          PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+          PropertyFactory.lineOpacity(if (isNight) 0.88f else 0.65f),
+        ),
+      )
+    }
+
+    // Subtle railway network corridors beneath isometric train markers
     if (style.getLayer(LAYER_CORRIDOR_CASING) == null) {
       style.addLayer(
         LineLayer(LAYER_CORRIDOR_CASING, SOURCE_CORRIDORS).withProperties(
-          PropertyFactory.lineColor(if (isNight) "#0F172A" else "#CBD5E1"),
-          PropertyFactory.lineWidth(4.8f),
+          PropertyFactory.lineColor(if (isNight) "#0B1526" else "#CBD5E1"),
+          PropertyFactory.lineWidth(
+            Expression.interpolate(
+              Expression.linear(),
+              Expression.zoom(),
+              Expression.stop(4.0, 1.8f),
+              Expression.stop(9.0, 3.2f),
+            ),
+          ),
           PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
           PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
-          PropertyFactory.lineOpacity(0.82f),
+          PropertyFactory.lineOpacity(0.50f),
         ),
       )
     }
@@ -241,17 +276,24 @@ object RailStyleBuilder {
           PropertyFactory.lineColor(
             Expression.match(
               Expression.get("electrification"),
-              Expression.literal("AC_25KV"), Expression.color(if (isNight) 0xFFF59E0B.toInt() else 0xFFC2410C.toInt()),
-              Expression.literal("KONKAN_ELECTRIFIED"), Expression.color(0xFF10B981.toInt()),
-              Expression.literal("DIESEL_BG"), Expression.color(0xFF64748B.toInt()),
+              Expression.literal("AC_25KV"), Expression.color(if (isNight) 0xFF475569.toInt() else 0xFF94A3B8.toInt()),
+              Expression.literal("KONKAN_ELECTRIFIED"), Expression.color(0xFF0D9488.toInt()),
+              Expression.literal("DIESEL_BG"), Expression.color(0xFF475569.toInt()),
               Expression.literal("NARROW_GAUGE"), Expression.color(0xFF38BDF8.toInt()),
-              Expression.color(0xFFF59E0B.toInt()),
+              Expression.color(0xFF475569.toInt()),
             ),
           ),
-          PropertyFactory.lineWidth(2.3f),
+          PropertyFactory.lineWidth(
+            Expression.interpolate(
+              Expression.linear(),
+              Expression.zoom(),
+              Expression.stop(4.0, 1.0f),
+              Expression.stop(9.0, 1.8f),
+            ),
+          ),
           PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
           PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
-          PropertyFactory.lineOpacity(0.92f),
+          PropertyFactory.lineOpacity(0.65f),
         ),
       )
     }
@@ -259,11 +301,11 @@ object RailStyleBuilder {
     if (style.getLayer(LAYER_REROUTES_LINE) == null) {
       style.addLayer(
         LineLayer(LAYER_REROUTES_LINE, SOURCE_REROUTES).withProperties(
-          PropertyFactory.lineColor("#D97706"),
-          PropertyFactory.lineWidth(3.2f),
-          PropertyFactory.lineDasharray(arrayOf(2.5f, 1.8f)),
+          PropertyFactory.lineColor("#F59E0B"),
+          PropertyFactory.lineWidth(2.6f),
+          PropertyFactory.lineDasharray(arrayOf(2.4f, 1.8f)),
           PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
-          PropertyFactory.lineOpacity(0.95f),
+          PropertyFactory.lineOpacity(0.92f),
         ),
       )
     }
@@ -272,15 +314,18 @@ object RailStyleBuilder {
       style.addLayer(
         CircleLayer(LAYER_STATIONS_CIRCLE, SOURCE_STATIONS).withProperties(
           PropertyFactory.circleColor(if (isNight) "#0F172A" else "#FFFFFF"),
-          PropertyFactory.circleStrokeColor(if (isNight) "#F59E0B" else "#C2410C"),
-          PropertyFactory.circleStrokeWidth(1.8f),
+          PropertyFactory.circleStrokeColor(if (isNight) "#64748B" else "#475569"),
+          PropertyFactory.circleStrokeWidth(1.2f),
           PropertyFactory.circleRadius(
             Expression.switchCase(
-              Expression.get("major"), Expression.literal(5.0f),
-              Expression.literal(3.4f),
+              Expression.get("major"), Expression.literal(3.4f),
+              Expression.literal(2.2f),
             ),
           ),
-        ),
+          PropertyFactory.circleOpacity(0.85f),
+        ).apply {
+          minZoom = 5.4f
+        },
       )
     }
 
@@ -289,228 +334,56 @@ object RailStyleBuilder {
         SymbolLayer(LAYER_STATIONS_LABEL, SOURCE_STATIONS).withProperties(
           PropertyFactory.textField(Expression.get("label")),
           PropertyFactory.textFont(arrayOf("Noto Sans Regular")),
-          PropertyFactory.textSize(10.5f),
-          PropertyFactory.textOffset(arrayOf(0f, 1.35f)),
-          PropertyFactory.textColor(if (isNight) "#F1F5F9" else "#0F172A"),
-          PropertyFactory.textHaloColor(if (isNight) "#090E1A" else "#F8FAFC"),
+          PropertyFactory.textSize(10.0f),
+          PropertyFactory.textOffset(arrayOf(0f, 1.25f)),
+          PropertyFactory.textColor(if (isNight) "#CBD5E1" else "#1E293B"),
+          PropertyFactory.textHaloColor(if (isNight) "#0B1324" else "#F8FAFC"),
           PropertyFactory.textHaloWidth(1.4f),
           PropertyFactory.textAllowOverlap(false),
         ).apply {
-          minZoom = 5.5f
+          minZoom = 6.8f
         },
       )
     }
 
-    // Ground-projected night headlight glow + dual LED dots (never extruded 24m)
-    if (style.getLayer(LAYER_HEADLIGHTS) == null) {
+    if (includeTextLabels && style.getLayer(LAYER_INDIA_CITIES_LABEL) == null) {
       style.addLayer(
-        FillLayer(LAYER_HEADLIGHTS, SOURCE_HEADLIGHTS).withProperties(
-          PropertyFactory.fillColor("#FDE68A"),
-          PropertyFactory.fillOpacity(if (isNight) 0.26f else 0.0f),
+        SymbolLayer(LAYER_INDIA_CITIES_LABEL, SOURCE_INDIA_CITIES).withProperties(
+          PropertyFactory.textField(Expression.get("name")),
+          PropertyFactory.textFont(arrayOf("Noto Sans Regular")),
+          PropertyFactory.textSize(11.5f),
+          PropertyFactory.textColor(if (isNight) "#F1F5F9" else "#0F172A"),
+          PropertyFactory.textHaloColor(if (isNight) "#0B1324" else "#FFFFFF"),
+          PropertyFactory.textHaloWidth(1.8f),
+          PropertyFactory.textAllowOverlap(false),
+          PropertyFactory.textPadding(4f),
         ).apply {
-          minZoom = 8.0f
+          maxZoom = 8.5f
         },
       )
     }
 
-    if (style.getLayer(LAYER_HEADLIGHT_LEDS) == null) {
+    // Custom Isometric Mini-Train Bitmap Icons (rotated by bearingDegrees along tracks)
+    if (style.getLayer(LAYER_TRAIN_SYMBOLS) == null) {
       style.addLayer(
-        CircleLayer(LAYER_HEADLIGHT_LEDS, SOURCE_HEADLIGHT_LEDS).withProperties(
-          PropertyFactory.circleColor("#FEF08A"),
-          PropertyFactory.circleRadius(2.6f),
-          PropertyFactory.circleBlur(0.45f),
-          PropertyFactory.circleOpacity(if (isNight) 0.92f else 0.0f),
-        ).apply {
-          minZoom = 12.0f
-        },
-      )
-    }
-
-    // LOD Tier 1 (< 8.0): National Radar directional icons + clustered bubbles
-    if (style.getLayer(LAYER_NATIONAL_CLUSTERS) == null) {
-      style.addLayer(
-        CircleLayer(LAYER_NATIONAL_CLUSTERS, SOURCE_TRAIN_NATIONAL).apply {
-          maxZoom = 8.0f
-          setFilter(Expression.has("point_count"))
-          setProperties(
-            PropertyFactory.circleColor(if (isNight) "#F59E0B" else "#C2410C"),
-            PropertyFactory.circleStrokeColor("#FFFFFF"),
-            PropertyFactory.circleStrokeWidth(1.8f),
-            PropertyFactory.circleRadius(13.0f),
-            PropertyFactory.circleOpacity(0.90f),
-          )
-        },
-      )
-    }
-
-    if (includeTextLabels && style.getLayer(LAYER_NATIONAL_CLUSTER_COUNT) == null) {
-      style.addLayer(
-        SymbolLayer(LAYER_NATIONAL_CLUSTER_COUNT, SOURCE_TRAIN_NATIONAL).apply {
-          maxZoom = 8.0f
-          setFilter(Expression.has("point_count"))
-          setProperties(
-            PropertyFactory.textField(Expression.toString(Expression.get("point_count"))),
-            PropertyFactory.textFont(arrayOf("Noto Sans Regular")),
-            PropertyFactory.textSize(11.0f),
-            PropertyFactory.textColor("#FFFFFF"),
-            PropertyFactory.textAllowOverlap(true),
-          )
-        },
-      )
-    }
-
-    if (style.getLayer(LAYER_NATIONAL_TRAINS) == null) {
-      style.addLayer(
-        CircleLayer(LAYER_NATIONAL_TRAINS, SOURCE_TRAIN_NATIONAL).apply {
-          maxZoom = 8.0f
-          setFilter(Expression.not(Expression.has("point_count")))
-          setProperties(
-            PropertyFactory.circleColor(Expression.get("badgeColor")),
-            PropertyFactory.circleStrokeColor("#FFFFFF"),
-            PropertyFactory.circleStrokeWidth(1.6f),
-            PropertyFactory.circleRadius(6.0f),
-            PropertyFactory.circleOpacity(0.94f),
-          )
-        },
-      )
-    }
-
-    if (style.getLayer(LAYER_NATIONAL_ARROWS) == null) {
-      style.addLayer(
-        FillLayer(LAYER_NATIONAL_ARROWS, SOURCE_NATIONAL_ARROWS).apply {
-          maxZoom = 8.0f
-          setProperties(
-            PropertyFactory.fillColor(Expression.get("badgeColor")),
-            PropertyFactory.fillOutlineColor("#FFFFFF"),
-            PropertyFactory.fillOpacity(0.94f),
-          )
-        },
-      )
-    }
-
-    // Contact shadow beneath coaches for Corridor (8.0-12.4) & 3D Close-up (>= 12.5)
-    if (style.getLayer(LAYER_TRAINS_SHADOW) == null) {
-      style.addLayer(
-        FillLayer(LAYER_TRAINS_SHADOW, SOURCE_TRAINS_SHADOW).apply {
-          minZoom = 8.0f
-          setProperties(
-            PropertyFactory.fillColor("#090E1A"),
-            PropertyFactory.fillOpacity(0.38f),
-          )
-        },
-      )
-    }
-
-    // LOD Tier 2 (8.0 - 12.4): Top-down articulated vector corridor sprites (flat layered polygons)
-    if (style.getLayer(LAYER_TRAINS_CORRIDOR_BODY) == null) {
-      style.addLayer(
-        FillLayer(LAYER_TRAINS_CORRIDOR_BODY, SOURCE_TRAINS_BODY).apply {
-          minZoom = 8.0f
-          maxZoom = 12.5f
-          setProperties(
-            PropertyFactory.fillColor(Expression.get("color")),
-            PropertyFactory.fillOutlineColor("#0F172A"),
-            PropertyFactory.fillOpacity(0.96f),
-          )
-        },
-      )
-    }
-
-    if (style.getLayer(LAYER_TRAINS_CORRIDOR_WINDOW) == null) {
-      style.addLayer(
-        FillLayer(LAYER_TRAINS_CORRIDOR_WINDOW, SOURCE_TRAINS_WINDOW).apply {
-          minZoom = 8.0f
-          maxZoom = 12.5f
-          setProperties(
-            PropertyFactory.fillColor("#0F172A"),
-            PropertyFactory.fillOpacity(0.88f),
-          )
-        },
-      )
-    }
-
-    if (style.getLayer(LAYER_TRAINS_CORRIDOR_ROOF) == null) {
-      style.addLayer(
-        FillLayer(LAYER_TRAINS_CORRIDOR_ROOF, SOURCE_TRAINS_ROOF).apply {
-          minZoom = 8.0f
-          maxZoom = 12.5f
-          setProperties(
-            PropertyFactory.fillColor(Expression.get("roofColor")),
-            PropertyFactory.fillOpacity(0.92f),
-          )
-        },
-      )
-    }
-
-    // LOD Tier 3 (>= 12.5): 4-Layer Stacked 3D Rolling Stock Extrusions at real 23.54m x 3.24m x 4.03m scale
-    if (style.getLayer(LAYER_TRAINS_3D_UNDERFRAME) == null) {
-      style.addLayer(
-        FillExtrusionLayer(LAYER_TRAINS_3D_UNDERFRAME, SOURCE_TRAINS_UNDERFRAME).apply {
-          minZoom = 12.5f
-          setProperties(
-            PropertyFactory.fillExtrusionColor("#1E293B"),
-            PropertyFactory.fillExtrusionBase(0.05f),
-            PropertyFactory.fillExtrusionHeight(Expression.get("underframeTop")),
-            PropertyFactory.fillExtrusionOpacity(0.98f),
-          )
-        },
-      )
-    }
-
-    if (style.getLayer(LAYER_TRAINS_3D_BODY) == null) {
-      style.addLayer(
-        FillExtrusionLayer(LAYER_TRAINS_3D_BODY, SOURCE_TRAINS_BODY).apply {
-          minZoom = 12.5f
-          setProperties(
-            PropertyFactory.fillExtrusionColor(Expression.get("color")),
-            PropertyFactory.fillExtrusionBase(Expression.get("bodyBase")),
-            PropertyFactory.fillExtrusionHeight(Expression.get("bodyTop")),
-            PropertyFactory.fillExtrusionOpacity(0.98f),
-          )
-        },
-      )
-    }
-
-    if (style.getLayer(LAYER_TRAINS_3D_WINDOW) == null) {
-      style.addLayer(
-        FillExtrusionLayer(LAYER_TRAINS_3D_WINDOW, SOURCE_TRAINS_WINDOW).apply {
-          minZoom = 12.5f
-          setProperties(
-            PropertyFactory.fillExtrusionColor("#0F172A"),
-            PropertyFactory.fillExtrusionBase(Expression.get("windowBase")),
-            PropertyFactory.fillExtrusionHeight(Expression.get("windowTop")),
-            PropertyFactory.fillExtrusionOpacity(0.96f),
-          )
-        },
-      )
-    }
-
-    if (style.getLayer(LAYER_TRAINS_3D_ROOF) == null) {
-      style.addLayer(
-        FillExtrusionLayer(LAYER_TRAINS_3D_ROOF, SOURCE_TRAINS_ROOF).apply {
-          minZoom = 12.5f
-          setProperties(
-            PropertyFactory.fillExtrusionColor(Expression.get("roofColor")),
-            PropertyFactory.fillExtrusionBase(Expression.get("roofBase")),
-            PropertyFactory.fillExtrusionHeight(Expression.get("roofTop")),
-            PropertyFactory.fillExtrusionOpacity(0.98f),
-          )
-        },
-      )
-    }
-
-    if (style.getLayer(LAYER_TRAIN_HIT_CIRCLE) == null) {
-      style.addLayer(
-        CircleLayer(LAYER_TRAIN_HIT_CIRCLE, SOURCE_TRAIN_MARKERS).apply {
-          minZoom = 8.0f
-          setProperties(
-            PropertyFactory.circleColor(Expression.get("badgeColor")),
-            PropertyFactory.circleStrokeColor("#FFFFFF"),
-            PropertyFactory.circleStrokeWidth(1.5f),
-            PropertyFactory.circleRadius(5.5f),
-            PropertyFactory.circleOpacity(0.90f),
-          )
-        },
+        SymbolLayer(LAYER_TRAIN_SYMBOLS, SOURCE_TRAIN_MARKERS).withProperties(
+          PropertyFactory.iconImage(Expression.get("iconId")),
+          PropertyFactory.iconRotate(Expression.get("bearing")),
+          PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
+          PropertyFactory.iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP),
+          PropertyFactory.iconAllowOverlap(true),
+          PropertyFactory.iconIgnorePlacement(true),
+          PropertyFactory.iconSize(
+            Expression.interpolate(
+              Expression.linear(),
+              Expression.zoom(),
+              Expression.stop(3.8, 0.44f),
+              Expression.stop(5.5, 0.56f),
+              Expression.stop(8.0, 0.72f),
+              Expression.stop(11.5, 0.90f),
+            ),
+          ),
+        ),
       )
     }
 
@@ -520,25 +393,175 @@ object RailStyleBuilder {
           PropertyFactory.textField(Expression.get("label")),
           PropertyFactory.textFont(arrayOf("Noto Sans Regular")),
           PropertyFactory.textSize(10.0f),
-          PropertyFactory.textOffset(arrayOf(0f, -1.45f)),
+          PropertyFactory.textOffset(arrayOf(0f, 1.55f)),
           PropertyFactory.textColor(if (isNight) "#F8FAFC" else "#0F172A"),
-          PropertyFactory.textHaloColor(if (isNight) "#090E1A" else "#FFFFFF"),
+          PropertyFactory.textHaloColor(if (isNight) "#0B1324" else "#FFFFFF"),
           PropertyFactory.textHaloWidth(1.6f),
           PropertyFactory.textAllowOverlap(false),
         ).apply {
-          minZoom = 6.0f
+          minZoom = 7.4f
         },
       )
     }
   }
 
-  fun updateAtmosphereLighting(style: Style, isNight: Boolean) {
-    style.getLayerAs<FillLayer>(LAYER_HEADLIGHTS)?.setProperties(
-      PropertyFactory.fillOpacity(if (isNight) 0.26f else 0.0f),
-    )
-    style.getLayerAs<CircleLayer>(LAYER_HEADLIGHT_LEDS)?.setProperties(
-      PropertyFactory.circleOpacity(if (isNight) 0.92f else 0.0f),
-    )
+  private fun applyDarkAtmosphericBaseTint(style: Style) {
+    style.layers.forEach { layer ->
+      val idLower = layer.id.lowercase()
+      when {
+        layer is BackgroundLayer -> {
+          layer.setProperties(PropertyFactory.backgroundColor("#1C2F42"))
+        }
+        idLower.contains("water") && layer is FillLayer -> {
+          layer.setProperties(PropertyFactory.fillColor("#0E2239"))
+        }
+        (idLower.contains("landcover") || idLower.contains("park") || idLower.contains("landuse")) && layer is FillLayer -> {
+          layer.setProperties(
+            PropertyFactory.fillColor("#22384C"),
+            PropertyFactory.fillOpacity(0.55f),
+          )
+        }
+      }
+    }
+  }
+
+  private fun registerTrainBitmaps(style: Style) {
+    ensureImage(style, ICON_VANDE_BHARAT, buildIsometricTrainBitmap(0xFF3B82F6.toInt(), 0xFFE6EDF6.toInt(), aero = true))
+    ensureImage(style, ICON_RAJDHANI, buildIsometricTrainBitmap(0xFF8B5CF6.toInt(), 0xFFE9D5FF.toInt(), aero = false))
+    ensureImage(style, ICON_EXPRESS, buildIsometricTrainBitmap(0xFFF59E0B.toInt(), 0xFFFEF3C7.toInt(), aero = false))
+    ensureImage(style, ICON_COASTAL, buildIsometricTrainBitmap(0xFF10B981.toInt(), 0xFFD1FAE5.toInt(), aero = false))
+    ensureImage(style, ICON_FREIGHT, buildIsometricTrainBitmap(0xFF64748B.toInt(), 0xFFCBD5E1.toInt(), aero = false))
+    ensureImage(style, ICON_SELECTED, buildIsometricTrainBitmap(0xFF3B82F6.toInt(), 0xFFFDE68A.toInt(), aero = true, selectedHalo = true))
+  }
+
+  private fun ensureImage(style: Style, id: String, bitmap: Bitmap) {
+    if (style.getImage(id) == null) {
+      style.addImage(id, bitmap)
+    }
+  }
+
+  /**
+   * Draws an isometric 3D-styled top-down railway locomotive+coach sprite pointing North (up = 0°).
+   */
+  private fun buildIsometricTrainBitmap(
+    primaryColor: Int,
+    roofHighlight: Int,
+    aero: Boolean,
+    selectedHalo: Boolean = false,
+  ): Bitmap {
+    val size = 84
+    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    val cx = size / 2f
+
+    if (selectedHalo) {
+      val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(96, 59, 130, 246)
+        style = Paint.Style.FILL
+      }
+      canvas.drawCircle(cx, cx, 36f, haloPaint)
+      val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = 3f
+      }
+      canvas.drawCircle(cx, cx, 34f, ringPaint)
+    }
+
+    // Soft isometric drop shadow slightly offset SE
+    val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.argb(115, 5, 10, 22)
+      style = Paint.Style.FILL
+    }
+    canvas.drawRoundRect(RectF(cx - 10f, 16f, cx + 15f, 74f), 9f, 9f, shadowPaint)
+
+    // Lower chassis side skirt for subtle 3D depth
+    val sidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = darkenColor(primaryColor, 0.58f)
+      style = Paint.Style.FILL
+    }
+    canvas.drawRoundRect(RectF(cx - 12f, 13f, cx + 13f, 71f), 8f, 8f, sidePaint)
+
+    // Crisp outer rim stroke so icons read cleanly on any basemap tone
+    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.argb(230, 15, 23, 42)
+      style = Paint.Style.STROKE
+      strokeWidth = 2.4f
+    }
+
+    // Main locomotive + lead coach body
+    val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = primaryColor
+      style = Paint.Style.FILL
+    }
+    if (aero) {
+      val nosePath = Path().apply {
+        moveTo(cx, 8f)
+        cubicTo(cx + 9f, 10f, cx + 12f, 18f, cx + 12f, 26f)
+        lineTo(cx + 12f, 67f)
+        arcTo(RectF(cx - 12f, 62f, cx + 12f, 71f), 0f, 180f, false)
+        lineTo(cx - 12f, 26f)
+        cubicTo(cx - 12f, 18f, cx - 9f, 10f, cx, 8f)
+        close()
+      }
+      canvas.drawPath(nosePath, bodyPaint)
+      canvas.drawPath(nosePath, borderPaint)
+    } else {
+      val rect = RectF(cx - 12f, 11f, cx + 12f, 70f)
+      canvas.drawRoundRect(rect, 6f, 6f, bodyPaint)
+      canvas.drawRoundRect(rect, 6f, 6f, borderPaint)
+    }
+
+    // Light metallic roof spine
+    val roofPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = roofHighlight
+      style = Paint.Style.FILL
+    }
+    canvas.drawRoundRect(RectF(cx - 7.5f, 19f, cx + 7.5f, 66f), 4f, 4f, roofPaint)
+
+    // Dark cab windshield visor near nose
+    val glassPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(15, 23, 42)
+      style = Paint.Style.FILL
+    }
+    canvas.drawRoundRect(RectF(cx - 8f, 14.5f, cx + 8f, 20.5f), 3f, 3f, glassPaint)
+
+    // Dual warm-white LED headlights at tip
+    val ledPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(254, 240, 138)
+      style = Paint.Style.FILL
+    }
+    canvas.drawCircle(cx - 5f, 12.5f, 2.2f, ledPaint)
+    canvas.drawCircle(cx + 5f, 12.5f, 2.2f, ledPaint)
+
+    // Roof HVAC pods
+    val acPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(148, 163, 184)
+      style = Paint.Style.FILL
+    }
+    canvas.drawRoundRect(RectF(cx - 4.5f, 26f, cx + 4.5f, 34f), 2f, 2f, acPaint)
+    canvas.drawRoundRect(RectF(cx - 4.5f, 42f, cx + 4.5f, 50f), 2f, 2f, acPaint)
+    canvas.drawRoundRect(RectF(cx - 4.5f, 56f, cx + 4.5f, 62f), 2f, 2f, acPaint)
+
+    return bmp
+  }
+
+  private fun darkenColor(color: Int, factor: Float): Int {
+    val r = (Color.red(color) * factor).toInt().coerceIn(0, 255)
+    val g = (Color.green(color) * factor).toInt().coerceIn(0, 255)
+    val b = (Color.blue(color) * factor).toInt().coerceIn(0, 255)
+    return Color.rgb(r, g, b)
+  }
+
+  fun iconIdFor(rakeType: RakeType, isSelected: Boolean): String {
+    if (isSelected) return ICON_SELECTED
+    return when (rakeType) {
+      RakeType.VANDE_BHARAT, RakeType.SHATABDI_LHB -> ICON_VANDE_BHARAT
+      RakeType.RAJDHANI_LHB -> ICON_RAJDHANI
+      RakeType.EXPRESS_LHB -> ICON_EXPRESS
+      RakeType.EXPRESS_ICF -> ICON_COASTAL
+      RakeType.FREIGHT -> ICON_FREIGHT
+    }
   }
 
   private fun upsertGeoJsonSource(style: Style, id: String, data: FeatureCollection) {
@@ -550,13 +573,37 @@ object RailStyleBuilder {
     }
   }
 
+  private fun buildIndiaBorderLineFeatureCollection(): FeatureCollection {
+    val border = listOf(
+      GeoPoint(23.70, 68.50), GeoPoint(24.75, 70.95), GeoPoint(26.95, 69.50),
+      GeoPoint(29.95, 73.15), GeoPoint(31.85, 74.55), GeoPoint(33.40, 74.05),
+      GeoPoint(34.65, 73.85), GeoPoint(35.80, 75.50), GeoPoint(35.40, 77.70),
+      GeoPoint(33.50, 78.90), GeoPoint(32.10, 78.55), GeoPoint(31.10, 78.95),
+      GeoPoint(29.85, 80.35), GeoPoint(28.50, 81.10), GeoPoint(27.55, 83.40),
+      GeoPoint(27.20, 88.10), GeoPoint(27.85, 88.90), GeoPoint(27.15, 91.60),
+      GeoPoint(28.20, 94.30), GeoPoint(28.95, 96.20), GeoPoint(27.85, 97.25),
+      GeoPoint(26.75, 95.30), GeoPoint(24.40, 94.60), GeoPoint(22.10, 93.05),
+      GeoPoint(24.05, 92.20), GeoPoint(25.10, 92.10), GeoPoint(25.25, 89.85),
+      GeoPoint(26.25, 88.80), GeoPoint(24.20, 88.65), GeoPoint(21.65, 88.80),
+      GeoPoint(21.55, 87.10), GeoPoint(19.80, 85.85), GeoPoint(17.65, 83.35),
+      GeoPoint(15.85, 80.80), GeoPoint(13.05, 80.30), GeoPoint(10.30, 79.85),
+      GeoPoint(9.20, 79.30), GeoPoint(8.08, 77.55), GeoPoint(9.95, 76.22),
+      GeoPoint(12.90, 74.82), GeoPoint(15.40, 73.78), GeoPoint(18.95, 72.80),
+      GeoPoint(20.95, 72.75), GeoPoint(21.65, 72.10), GeoPoint(20.70, 70.85),
+      GeoPoint(22.25, 68.95), GeoPoint(23.70, 68.50),
+    ).map { Point.fromLngLat(it.longitude, it.latitude) }
+    return FeatureCollection.fromFeatures(
+      listOf(Feature.fromGeometry(LineString.fromLngLats(border))),
+    )
+  }
+
   private fun buildIndiaSubcontinentGridFeatures(): FeatureCollection {
     val lines = mutableListOf<Feature>()
     val latSteps = listOf(8.0, 12.0, 16.0, 20.0, 24.0, 28.0, 32.0, 36.0)
     latSteps.forEach { lat ->
       lines.add(
         Feature.fromGeometry(
-          LineString.fromLngLats(listOf(Point.fromLngLat(68.0, lat), Point.fromLngLat(97.0, lat))),
+          LineString.fromLngLats(listOf(Point.fromLngLat(68.0, lat), Point.fromLngLat(98.0, lat))),
         ),
       )
     }
@@ -568,15 +615,6 @@ object RailStyleBuilder {
         ),
       )
     }
-    val indiaCoast = listOf(
-      GeoPoint(23.7, 68.7), GeoPoint(21.6, 69.6), GeoPoint(20.7, 70.9), GeoPoint(21.2, 72.8),
-      GeoPoint(18.9, 72.8), GeoPoint(15.3, 73.9), GeoPoint(12.9, 74.8), GeoPoint(8.1, 77.5),
-      GeoPoint(9.3, 79.3), GeoPoint(13.1, 80.3), GeoPoint(16.5, 81.9), GeoPoint(17.7, 83.3),
-      GeoPoint(20.2, 86.5), GeoPoint(21.8, 88.1), GeoPoint(25.2, 89.8), GeoPoint(27.5, 95.3),
-      GeoPoint(27.1, 88.3), GeoPoint(28.5, 81.0), GeoPoint(32.5, 76.5), GeoPoint(34.2, 74.8),
-      GeoPoint(31.0, 74.5), GeoPoint(27.0, 70.0), GeoPoint(23.7, 68.7),
-    ).map { Point.fromLngLat(it.longitude, it.latitude) }
-    lines.add(Feature.fromGeometry(LineString.fromLngLats(indiaCoast)))
     return FeatureCollection.fromFeatures(lines)
   }
 }

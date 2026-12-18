@@ -113,7 +113,13 @@ class DestinationAlarmScheduler(private val context: Context) {
     if (alarm.geofenceLatitude == 0.0 && alarm.geofenceLongitude == 0.0) return
     val fineGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
       PackageManager.PERMISSION_GRANTED
-    if (!fineGranted) return
+    val bgGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED
+    } else {
+      true
+    }
+    if (!fineGranted || !bgGranted) return
 
     val radius = alarm.geofenceRadiusMeters.coerceIn(8_000f, 15_000f)
     val geofence = Geofence.Builder()

@@ -36,13 +36,13 @@ data class RadarUiState(
   val dataSourceMode: DataSourceMode = DataSourceMode.SIMULATOR_ACTIVE,
   val lastTelemetryError: String? = null,
   val isOnline: Boolean = true,
-  val lightingMode: LightingMode = LightingMode.AUTO_IST,
+  val lightingMode: LightingMode = LightingMode.NIGHT_CAB,
   val batterySaver30Fps: Boolean = false,
   val customApiEndpoint: String = "",
   val customApiKey: String = "",
   val apiConfigError: String? = null,
   val lastSyncMillis: Long = 0L,
-  val hasRequestedInitialLocation: Boolean = false,
+  val hasRequestedInitialLocation: Boolean? = null,
   val hasLocationPermission: Boolean = false,
   val showRegionalNames: Boolean = true,
   val activeJourneyTrainNumber: String = "",
@@ -50,8 +50,13 @@ data class RadarUiState(
   val nearMeSummary: NearMeSummary? = null,
   val showNearMeSheet: Boolean = false,
   val showSettingsSheet: Boolean = false,
+  val showFilterSheet: Boolean = false,
+  val showAlongTheWaySheet: Boolean = false,
   val statusBannerMessage: String? = null,
 ) {
   val selectedTrain: LiveTrainTelemetry?
     get() = selectedTrainNumber?.let { no -> allTrains.firstOrNull { it.trainNumber == no } }
+
+  val is3DSceneActive: Boolean
+    get() = cameraMode is CameraMode.ScenicCabRide && selectedTrain != null
 }

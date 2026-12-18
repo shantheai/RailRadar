@@ -58,9 +58,9 @@ class MapRadarController {
         lastAppliedMode = mode
         val pos = CameraPosition.Builder()
           .target(LatLng(target.latitude, target.longitude))
-          .zoom(if (firstTransition) 12.6 else map.cameraPosition.zoom.coerceAtLeast(11.0))
-          .tilt(48.0)
-          .bearing(target.bearingDegrees.toDouble())
+          .zoom(if (firstTransition) 10.6 else map.cameraPosition.zoom.coerceAtLeast(9.5))
+          .tilt(28.0)
+          .bearing(0.0)
           .build()
         if (firstTransition) {
           map.animateCamera(CameraUpdateFactory.newCameraPosition(pos), duration)
@@ -75,8 +75,8 @@ class MapRadarController {
         lastAppliedMode = mode
         val pos = CameraPosition.Builder()
           .target(LatLng(target.latitude, target.longitude))
-          .zoom(14.2)
-          .tilt(mode.pitch)
+          .zoom(12.2)
+          .tilt(38.0)
           .bearing(target.bearingDegrees.toDouble())
           .build()
         if (firstTransition) {
@@ -106,8 +106,8 @@ class MapRadarController {
       lastAppliedMode = CameraMode.FreeExplore
       val pos = CameraPosition.Builder()
         .target(LatLng(21.1458, 79.0882))
-        .zoom(4.65)
-        .tilt(18.0)
+        .zoom(4.35)
+        .tilt(12.0)
         .bearing(0.0)
         .build()
       map.animateCamera(

@@ -38,7 +38,7 @@ class ExampleRobolectricTest {
 
     val payload = IndiaRailCatalog.loadCatalog(context)
     assertTrue("Expected >= 150 bundled stations, got ${payload.stations.size}", payload.stations.size >= 150)
-    assertTrue("Expected >= 30 bundled trains, got ${payload.trains.size}", payload.trains.size >= 30)
+    assertTrue("Expected >= 120 bundled trains, got ${payload.trains.size}", payload.trains.size >= 120)
   }
 
   @Test

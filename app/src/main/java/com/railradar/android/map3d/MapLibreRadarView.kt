@@ -8,7 +8,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -16,7 +15,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -27,7 +28,6 @@ import com.railradar.android.domain.model.CameraMode
 import com.railradar.android.domain.model.GeoPoint
 import com.railradar.android.domain.model.LiveTrainTelemetry
 import com.railradar.android.domain.model.StationInfo
-import kotlin.math.abs
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.location.LocationComponentActivationOptions
@@ -68,13 +68,14 @@ fun MapLibreRadarView(
   }
 
   val context = LocalContext.current
+  val density = LocalDensity.current
   val lifecycleOwner = LocalLifecycleOwner.current
   val renderer = remember { Train3DRenderer() }
   var mapInstance by remember { mutableStateOf<MapLibreMap?>(null) }
   var activeStyle by remember { mutableStateOf<Style?>(null) }
+  var activatedStyleRef by remember { mutableStateOf<Style?>(null) }
   var fallbackLoaded by remember { mutableStateOf(false) }
   var loadedStyleKey by remember { mutableStateOf<Pair<Boolean, Boolean>?>(null) }
-  var zoomLevel by remember { mutableDoubleStateOf(4.65) }
   var lastFramePushMillis by remember { mutableLongStateOf(0L) }
 
   val latestTrains by rememberUpdatedState(trains)
@@ -122,17 +123,21 @@ fun MapLibreRadarView(
   LaunchedEffect(mapView) {
     mapView.getMapAsync { map ->
       mapInstance = map
+      val bottomClearancePx = with(density) { 270.dp.roundToPx() }
+      val sidePaddingPx = with(density) { 12.dp.roundToPx() }
       map.uiSettings.apply {
-        isCompassEnabled = true
+        isCompassEnabled = false
         isAttributionEnabled = true
         isLogoEnabled = true
+        setLogoMargins(sidePaddingPx, 0, 0, bottomClearancePx)
+        setAttributionMargins(sidePaddingPx + 180, 0, 0, bottomClearancePx)
         isTiltGesturesEnabled = true
         isRotateGesturesEnabled = true
       }
       map.cameraPosition = CameraPosition.Builder()
         .target(LatLng(21.1458, 79.0882))
-        .zoom(4.65)
-        .tilt(18.0)
+        .zoom(4.35)
+        .tilt(12.0)
         .build()
 
       controller.attach(map)
@@ -143,23 +148,11 @@ fun MapLibreRadarView(
         }
       }
 
-      map.addOnCameraMoveListener {
-        val nextZoom = map.cameraPosition.zoom
-        if (abs(nextZoom - zoomLevel) >= 0.08) {
-          zoomLevel = nextZoom
-        }
-      }
-
       map.addOnMapClickListener { latLng ->
         val screenPt = map.projection.toScreenLocation(latLng)
         val trainHits = map.queryRenderedFeatures(
           screenPt,
-          RailStyleBuilder.LAYER_TRAIN_HIT_CIRCLE,
-          RailStyleBuilder.LAYER_NATIONAL_TRAINS,
-          RailStyleBuilder.LAYER_NATIONAL_ARROWS,
-          RailStyleBuilder.LAYER_TRAINS_CORRIDOR_BODY,
-          RailStyleBuilder.LAYER_TRAINS_3D_BODY,
-          RailStyleBuilder.LAYER_TRAINS_3D_ROOF,
+          RailStyleBuilder.LAYER_TRAIN_SYMBOLS,
           RailStyleBuilder.LAYER_TRAIN_LABEL,
         )
         val hitTrainNo = trainHits.firstOrNull()?.getStringProperty("trainNumber")
@@ -218,7 +211,6 @@ fun MapLibreRadarView(
         includeTextLabels = isOnline,
         isOnline = isOnline,
       )
-      RailStyleBuilder.updateAtmosphereLighting(style, isNight)
     }
   }
 
@@ -230,10 +222,12 @@ fun MapLibreRadarView(
     if (hasLocationPermission) {
       runCatching {
         val locationComponent = map.locationComponent
-        if (!locationComponent.isLocationComponentActivated) {
+        // Always re-activate when MapLibre swaps styles (e.g. Day/Night toggle).
+        if (activatedStyleRef !== style || !locationComponent.isLocationComponentActivated) {
           locationComponent.activateLocationComponent(
             LocationComponentActivationOptions.builder(context, style).build(),
           )
+          activatedStyleRef = style
         }
         locationComponent.isLocationComponentEnabled = true
         locationComponent.renderMode = RenderMode.COMPASS
@@ -267,7 +261,6 @@ fun MapLibreRadarView(
     selectedTrainNumber,
     isNight,
     cameraMode,
-    zoomLevel,
     isActiveSurface,
     batterySaver30Fps,
   ) {
@@ -281,8 +274,6 @@ fun MapLibreRadarView(
     val prepared = renderer.buildFrameGeoJson(
       trains = latestTrains,
       selectedTrainNumber = latestSelected,
-      zoomLevel = zoomLevel,
-      isNight = isNight,
     )
     renderer.applyPreparedFrame(style, prepared)
     controller.applyCameraMode(latestCameraMode, latestTrains, reducedMotion)

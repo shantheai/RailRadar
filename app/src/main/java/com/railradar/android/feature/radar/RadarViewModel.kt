@@ -353,9 +353,11 @@ class RadarViewModel(
   fun selectTrain(
     trainNumber: String,
     lockFollow: Boolean = true,
+    enter3D: Boolean = true,
     pnrCoachCode: String? = null,
     pnrBerthNumber: Int? = null,
   ) {
+    val openIn3D = enter3D && pnrCoachCode == null
     _uiState.update {
       it.copy(
         selectedTrainNumber = trainNumber,
@@ -364,7 +366,12 @@ class RadarViewModel(
         highlightedPnrCoach = pnrCoachCode,
         highlightedPnrBerth = pnrBerthNumber,
         showNearMeSheet = false,
-        cameraMode = if (lockFollow) CameraMode.LockedFollow(trainNumber) else it.cameraMode,
+        showAlongTheWaySheet = false,
+        cameraMode = when {
+          openIn3D -> CameraMode.ScenicCabRide(trainNumber, pitch = 68.0)
+          lockFollow -> CameraMode.LockedFollow(trainNumber)
+          else -> it.cameraMode
+        },
         searchResults = emptyList(),
       )
     }
@@ -398,9 +405,32 @@ class RadarViewModel(
         highlightedPnrCoach = null,
         highlightedPnrBerth = null,
         crossingAlert = null,
+        showAlongTheWaySheet = false,
         cameraMode = CameraMode.FreeExplore,
       )
     }
+  }
+
+  fun exit3DScene(keepSelectedOnMap: Boolean) {
+    val trainNo = _uiState.value.selectedTrainNumber
+    if (keepSelectedOnMap && trainNo != null) {
+      _uiState.update {
+        it.copy(
+          showAlongTheWaySheet = false,
+          cameraMode = CameraMode.LockedFollow(trainNo),
+        )
+      }
+    } else {
+      dismissTrainInspector()
+    }
+  }
+
+  fun openAlongTheWay(show: Boolean) {
+    _uiState.update { it.copy(showAlongTheWaySheet = show) }
+  }
+
+  fun openFilterSheet(show: Boolean) {
+    _uiState.update { it.copy(showFilterSheet = show) }
   }
 
   fun selectCoach(coach: CoachPosition) {
@@ -518,6 +548,10 @@ class RadarViewModel(
       } else {
         if (!container.gpsTracker.hasLocationPermission()) {
           _uiState.update { it.copy(statusBannerMessage = "Enable location permission first to track live journey") }
+          return@launch
+        }
+        if (!container.alarmScheduler.hasNotificationPermission()) {
+          _uiState.update { it.copy(statusBannerMessage = "Allow notification permission to pin live journey card") }
           return@launch
         }
         val dest = train.destinationCode.ifBlank { train.nextStationCode }

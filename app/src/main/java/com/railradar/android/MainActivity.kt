@@ -1,7 +1,9 @@
 package com.railradar.android
 
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
@@ -15,21 +17,24 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.DepartureBoard
+import androidx.compose.material.icons.filled.DirectionsTransit
 import androidx.compose.material.icons.filled.Explore
-import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.DepartureBoard
+import androidx.compose.material.icons.outlined.DirectionsTransit
 import androidx.compose.material.icons.outlined.Explore
-import androidx.compose.material.icons.outlined.Radar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -44,6 +49,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.railradar.android.core.designsystem.LocalRailRadarColors
 import com.railradar.android.core.designsystem.LocalReducedMotion
 import com.railradar.android.core.designsystem.RailRadarTheme
 import com.railradar.android.domain.model.GeoPoint
@@ -74,7 +80,7 @@ private data class TopLevelDestination(
 )
 
 private val TopDestinations = listOf(
-  TopLevelDestination(RadarRoute, "Radar", Icons.Filled.Radar, Icons.Outlined.Radar, "nav_radar"),
+  TopLevelDestination(RadarRoute, "Radar", Icons.Filled.DirectionsTransit, Icons.Outlined.DirectionsTransit, "nav_radar"),
   TopLevelDestination(StationsRoute, "Stations", Icons.Filled.DepartureBoard, Icons.Outlined.DepartureBoard, "nav_stations"),
   TopLevelDestination(PassportRoute, "Passport", Icons.Filled.Badge, Icons.Outlined.Badge, "nav_passport"),
   TopLevelDestination(ExploreRoute, "Explore", Icons.Filled.Explore, Icons.Outlined.Explore, "nav_explore"),
@@ -83,13 +89,33 @@ private val TopDestinations = listOf(
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    enableEdgeToEdge()
+    enableEdgeToEdge(
+      statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+      navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+    )
     val container = (application as RailRadarApp).container
     setContent {
       val prefs by container.preferencesRepository.observePreferences()
         .collectAsStateWithLifecycle(initialValue = UserPreferencesState())
 
       RailRadarTheme(lightingMode = prefs.lightingMode) {
+        val isNight = LocalRailRadarColors.current.isDark
+        DisposableEffect(isNight) {
+          enableEdgeToEdge(
+            statusBarStyle = if (isNight) {
+              SystemBarStyle.dark(Color.TRANSPARENT)
+            } else {
+              SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+            },
+            navigationBarStyle = if (isNight) {
+              SystemBarStyle.dark(Color.TRANSPARENT)
+            } else {
+              SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+            },
+          )
+          onDispose {}
+        }
+
         RailRadarRoot(application = application, container = container)
       }
     }
@@ -106,6 +132,7 @@ private fun RailRadarRoot(
   val currentDestination = backStackEntry?.destination
   val mapController = remember { MapRadarController() }
   val reducedMotion = LocalReducedMotion.current
+  val ext = LocalRailRadarColors.current
 
   val radarViewModel: RadarViewModel = viewModel(factory = RadarViewModel.factory(application, container))
   val stationViewModel: StationBoardViewModel = viewModel(factory = StationBoardViewModel.factory(container))
@@ -115,6 +142,7 @@ private fun RailRadarRoot(
   val radarState by radarViewModel.uiState.collectAsStateWithLifecycle()
   val mapTrains by radarViewModel.mapTrainsFlow.collectAsStateWithLifecycle()
   val isRadarActive = currentDestination?.hasRoute(RadarRoute::class) ?: true
+  val hideNavChrome = isRadarActive && radarState.is3DSceneActive
 
   fun navigateTab(route: Any) {
     navController.navigate(route) {
@@ -126,22 +154,40 @@ private fun RailRadarRoot(
     }
   }
 
+  val navItemColors = NavigationBarItemDefaults.colors(
+    selectedIconColor = MaterialTheme.colorScheme.primary,
+    selectedTextColor = MaterialTheme.colorScheme.primary,
+    indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
+    unselectedIconColor = ext.onSurfaceMuted,
+    unselectedTextColor = ext.onSurfaceMuted,
+  )
+
+  val railItemColors = NavigationRailItemDefaults.colors(
+    selectedIconColor = MaterialTheme.colorScheme.primary,
+    selectedTextColor = MaterialTheme.colorScheme.primary,
+    indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
+    unselectedIconColor = ext.onSurfaceMuted,
+    unselectedTextColor = ext.onSurfaceMuted,
+  )
+
   BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
     val useRail = maxWidth >= 720.dp
 
     Scaffold(
       contentWindowInsets = WindowInsets(0, 0, 0, 0),
       bottomBar = {
-        if (!useRail) {
+        if (!useRail && !hideNavChrome) {
           NavigationBar(
             windowInsets = WindowInsets.navigationBars,
             containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
           ) {
             TopDestinations.forEach { dest ->
               val selected = currentDestination?.hasRoute(dest.route::class) == true
               NavigationBarItem(
                 selected = selected,
                 onClick = { navigateTab(dest.route) },
+                colors = navItemColors,
                 icon = {
                   Icon(
                     imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
@@ -162,7 +208,7 @@ private fun RailRadarRoot(
           .fillMaxSize()
           .padding(innerPadding),
       ) {
-        if (useRail) {
+        if (useRail && !hideNavChrome) {
           NavigationRail(
             containerColor = MaterialTheme.colorScheme.surface,
           ) {
@@ -171,6 +217,7 @@ private fun RailRadarRoot(
               NavigationRailItem(
                 selected = selected,
                 onClick = { navigateTab(dest.route) },
+                colors = railItemColors,
                 icon = {
                   Icon(
                     imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
@@ -186,7 +233,6 @@ private fun RailRadarRoot(
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
-          // Retain MapView across top-level tabs so tiles, styles, and camera stay live (S8/S9).
           MapLibreRadarView(
             trains = mapTrains,
             corridors = radarState.corridors,
@@ -198,9 +244,11 @@ private fun RailRadarRoot(
             hasLocationPermission = radarState.hasLocationPermission,
             showRegionalNames = radarState.showRegionalNames,
             batterySaver30Fps = radarState.batterySaver30Fps,
-            isActiveSurface = isRadarActive,
+            isActiveSurface = isRadarActive && !radarState.is3DSceneActive,
             controller = mapController,
-            onTrainSelected = { trainNo -> radarViewModel.selectTrain(trainNo, lockFollow = true) },
+            onTrainSelected = { trainNo ->
+              radarViewModel.selectTrain(trainNo, lockFollow = true, enter3D = true)
+            },
             onStationSelected = { stationCode ->
               stationViewModel.selectStation(stationCode)
               navigateTab(StationsRoute)
@@ -223,13 +271,18 @@ private fun RailRadarRoot(
                   stationViewModel.selectStation(stationCode)
                   navigateTab(StationsRoute)
                 },
+                onNavigateToExplore = { section ->
+                  exploreViewModel.selectSection(section)
+                  navigateTab(ExploreRoute)
+                },
+                onOpenPassport = { navigateTab(PassportRoute) },
               )
             }
             composable<StationsRoute> {
               StationBoardScreen(
                 viewModel = stationViewModel,
                 onInspectTrain = { trainNo ->
-                  radarViewModel.selectTrain(trainNo, lockFollow = true)
+                  radarViewModel.selectTrain(trainNo, lockFollow = true, enter3D = true)
                   navigateTab(RadarRoute)
                 },
               )
@@ -244,6 +297,7 @@ private fun RailRadarRoot(
                   radarViewModel.selectTrain(
                     trainNumber = trainNo,
                     lockFollow = true,
+                    enter3D = coachCode == null,
                     pnrCoachCode = coachCode,
                     pnrBerthNumber = berthNumber,
                   )

@@ -384,7 +384,7 @@ fun TrainDetailSheet(
             Icon(Icons.Outlined.ViewInAr, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
             Text(
-              text = if (isCabRide) "Exit 3D cab view" else "Lock 3D cab view",
+              text = if (isCabRide) "Return to 3D view" else "3D View",
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
             )

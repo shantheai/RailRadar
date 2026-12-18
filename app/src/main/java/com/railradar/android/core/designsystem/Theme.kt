@@ -27,9 +27,9 @@ import java.time.ZonedDateTime
 import java.util.Locale
 
 enum class LightingMode {
-  AUTO_IST,
   NIGHT_CAB,
   DAYLIGHT_ATLAS,
+  AUTO_IST,
   SYSTEM,
 }
 
@@ -40,6 +40,7 @@ data class RailRadarExtendedColors(
   val glassFillFallback: Color,
   val glassStroke: Color,
   val glassSpecular: Color,
+  val accentSignal: Color,
   val statusOnTime: Color,
   val statusMinorDelay: Color,
   val statusDelayed: Color,
@@ -54,6 +55,7 @@ private val DaylightExtended = RailRadarExtendedColors(
   glassFillFallback = RailRadarColors.LightGlassFillFallback,
   glassStroke = RailRadarColors.LightGlassStroke,
   glassSpecular = RailRadarColors.LightGlassSpecular,
+  accentSignal = RailRadarColors.LightAccentSignal,
   statusOnTime = RailRadarColors.LightStatusOnTime,
   statusMinorDelay = RailRadarColors.LightStatusMinorDelay,
   statusDelayed = RailRadarColors.LightStatusDelayed,
@@ -68,6 +70,7 @@ private val NightCabExtended = RailRadarExtendedColors(
   glassFillFallback = RailRadarColors.DarkGlassFillFallback,
   glassStroke = RailRadarColors.DarkGlassStroke,
   glassSpecular = RailRadarColors.DarkGlassSpecular,
+  accentSignal = RailRadarColors.DarkAccentSignal,
   statusOnTime = RailRadarColors.DarkStatusOnTime,
   statusMinorDelay = RailRadarColors.DarkStatusMinorDelay,
   statusDelayed = RailRadarColors.DarkStatusDelayed,
@@ -79,12 +82,23 @@ private val NightCabExtended = RailRadarExtendedColors(
 private val DaylightColorScheme = lightColorScheme(
   primary = RailRadarColors.LightPrimary,
   onPrimary = RailRadarColors.LightOnPrimary,
+  primaryContainer = RailRadarColors.LightPrimaryContainer,
+  onPrimaryContainer = RailRadarColors.LightOnPrimaryContainer,
+  secondary = RailRadarColors.LightPrimary,
+  onSecondary = RailRadarColors.LightOnPrimary,
+  secondaryContainer = RailRadarColors.LightPrimaryContainer,
+  onSecondaryContainer = RailRadarColors.LightPrimary,
+  tertiary = RailRadarColors.LightAccentSignal,
+  onTertiary = Color.White,
   background = RailRadarColors.LightSurface,
   onBackground = RailRadarColors.LightOnSurface,
   surface = RailRadarColors.LightSurface,
   onSurface = RailRadarColors.LightOnSurface,
   surfaceVariant = RailRadarColors.LightSurfaceSubtle,
   onSurfaceVariant = RailRadarColors.LightOnSurfaceMuted,
+  surfaceContainerLow = RailRadarColors.LightSurfaceElevated,
+  surfaceContainer = RailRadarColors.LightSurface,
+  surfaceContainerHigh = RailRadarColors.LightSurfaceSubtle,
   outline = RailRadarColors.LightGlassStroke,
   error = RailRadarColors.LightStatusDelayed,
 )
@@ -92,19 +106,30 @@ private val DaylightColorScheme = lightColorScheme(
 private val NightCabColorScheme = darkColorScheme(
   primary = RailRadarColors.DarkPrimary,
   onPrimary = RailRadarColors.DarkOnPrimary,
+  primaryContainer = RailRadarColors.DarkPrimaryContainer,
+  onPrimaryContainer = RailRadarColors.DarkOnPrimaryContainer,
+  secondary = RailRadarColors.DarkPrimary,
+  onSecondary = RailRadarColors.DarkOnPrimary,
+  secondaryContainer = RailRadarColors.DarkSurfaceSubtle,
+  onSecondaryContainer = RailRadarColors.DarkPrimary,
+  tertiary = RailRadarColors.DarkAccentSignal,
+  onTertiary = RailRadarColors.DarkSurface,
   background = RailRadarColors.DarkSurface,
   onBackground = RailRadarColors.DarkOnSurface,
   surface = RailRadarColors.DarkSurface,
   onSurface = RailRadarColors.DarkOnSurface,
   surfaceVariant = RailRadarColors.DarkSurfaceSubtle,
   onSurfaceVariant = RailRadarColors.DarkOnSurfaceMuted,
+  surfaceContainerLow = RailRadarColors.DarkSurfaceElevated,
+  surfaceContainer = RailRadarColors.DarkSurface,
+  surfaceContainerHigh = RailRadarColors.DarkSurfaceSubtle,
   outline = RailRadarColors.DarkGlassStroke,
   error = RailRadarColors.DarkStatusDelayed,
 )
 
 val RailRadarShapes = Shapes(
-  small = RoundedCornerShape(8.dp),
-  medium = RoundedCornerShape(14.dp),
+  small = RoundedCornerShape(10.dp),
+  medium = RoundedCornerShape(16.dp),
   large = RoundedCornerShape(22.dp),
 )
 
@@ -114,7 +139,7 @@ object MotionTokens {
   const val CAB_CAMERA_MS = 420
 }
 
-val LocalRailRadarColors = staticCompositionLocalOf { DaylightExtended }
+val LocalRailRadarColors = staticCompositionLocalOf { NightCabExtended }
 val LocalReducedMotion = staticCompositionLocalOf { false }
 
 object IstAtmosphere {
@@ -130,6 +155,10 @@ object IstAtmosphere {
 
   fun formattedIstClock(now: ZonedDateTime = ZonedDateTime.now(istZone)): String {
     return String.format(Locale.US, "%02d:%02d IST", now.hour, now.minute)
+  }
+
+  fun formattedIstShort(now: ZonedDateTime = ZonedDateTime.now(istZone)): String {
+    return String.format(Locale.US, "%02d:%02d", now.hour, now.minute)
   }
 }
 
@@ -167,16 +196,11 @@ fun rememberAnimatorDurationScale(): Float {
 
 @Composable
 fun RailRadarTheme(
-  lightingMode: LightingMode = LightingMode.AUTO_IST,
+  lightingMode: LightingMode = LightingMode.NIGHT_CAB,
   content: @Composable () -> Unit,
 ) {
   val systemDark = isSystemInDarkTheme()
-  val isNight = when (lightingMode) {
-    LightingMode.AUTO_IST -> IstAtmosphere.isNightInIst()
-    LightingMode.NIGHT_CAB -> true
-    LightingMode.DAYLIGHT_ATLAS -> false
-    LightingMode.SYSTEM -> systemDark
-  }
+  val isNight = resolveIsNight(lightingMode, systemDark)
   val animatorScale = rememberAnimatorDurationScale()
   val reducedMotion = animatorScale == 0f
 
@@ -195,3 +219,11 @@ fun RailRadarTheme(
     )
   }
 }
+
+fun resolveIsNight(lightingMode: LightingMode, systemDark: Boolean): Boolean =
+  when (lightingMode) {
+    LightingMode.NIGHT_CAB -> true
+    LightingMode.DAYLIGHT_ATLAS -> false
+    LightingMode.AUTO_IST -> IstAtmosphere.isNightInIst()
+    LightingMode.SYSTEM -> systemDark
+  }

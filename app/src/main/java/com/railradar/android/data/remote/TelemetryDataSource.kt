@@ -127,6 +127,7 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
     val polyline: List<GeoPoint>,
     val reroutePolyline: List<GeoPoint>,
     val cumulativeMeters: DoubleArray,
+    val rerouteCumulativeMeters: DoubleArray,
     val totalMeters: Double,
     val haltCodes: List<String>,
     val haltDistancesMeters: List<Double>,
@@ -150,6 +151,7 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
       val poly = IndiaRailCatalog.decodePolyline(entity.polylineJson)
       val reroutePoly = IndiaRailCatalog.decodePolyline(entity.reroutePolylineJson)
       val cum = Haversine.cumulativeDistances(poly)
+      val rerouteCum = if (reroutePoly.size >= 2) Haversine.cumulativeDistances(reroutePoly) else DoubleArray(0)
       val halts = IndiaRailCatalog.decodeHalts(entity.haltsJson, entity.initialProgressRatio)
       val totalMeters = cum.lastOrNull()?.coerceAtLeast(1000.0) ?: 1000.0
       val maxKm = halts.lastOrNull()?.distanceKm?.coerceAtLeast(1) ?: 1
@@ -162,6 +164,7 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
         polyline = poly,
         reroutePolyline = reroutePoly,
         cumulativeMeters = cum,
+        rerouteCumulativeMeters = rerouteCum,
         totalMeters = totalMeters,
         haltCodes = halts.map { it.stationCode },
         haltDistancesMeters = halts.map { (it.distanceKm.toDouble() / maxKm.toDouble()) * totalMeters },
@@ -171,6 +174,7 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
     val progressByTrain = corridors.associate { it.train.trainNumber to it.train.initialProgressRatio }.toMutableMap()
     var lastTickMillis = System.currentTimeMillis()
     var lastApiPollMillis = 0L
+    var lastApiSuccessMillis = 0L
     var remoteSnapshot: Map<String, RemoteTrainTelemetryDto> = emptyMap()
     var activeMode = if (isOnline) DataSourceMode.SIMULATOR_ACTIVE else DataSourceMode.OFFLINE_DEAD_RECKONING
 
@@ -199,6 +203,7 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
           fetchResult.onSuccess { fetched ->
             _lastError.value = null
             if (fetched.isNotEmpty()) {
+              lastApiSuccessMillis = now
               remoteSnapshot = fetched.associateBy { it.trainNumber }
               corridors.forEach { corridor ->
                 val dto = remoteSnapshot[corridor.train.trainNumber] ?: return@forEach
@@ -273,7 +278,7 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
         val activeCum = if (activePolyline === corridor.polyline) {
           corridor.cumulativeMeters
         } else {
-          Haversine.cumulativeDistances(activePolyline)
+          corridor.rerouteCumulativeMeters
         }
         val sample = TrackInterpolator.sampleAlongPolyline(
           polyline = activePolyline,
@@ -281,10 +286,12 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
           progressRatio = nextRatio,
         )
 
-        val useDirectRemoteCoords = isLiveConnected && remote != null && (remote.latitude != 0.0 || remote.longitude != 0.0)
-        val outLat = if (useDirectRemoteCoords && elapsed < 1500L && remote != null) remote.latitude else sample.latitude
-        val outLon = if (useDirectRemoteCoords && elapsed < 1500L && remote != null) remote.longitude else sample.longitude
-        val outBearing = if (useDirectRemoteCoords && remote != null && remote.bearingDegrees != 0f) remote.bearingDegrees else sample.bearingDegrees
+        val apiCoordsFresh = isLiveConnected && remote != null &&
+          (now - lastApiSuccessMillis) < 1500L &&
+          (remote.latitude != 0.0 || remote.longitude != 0.0)
+        val outLat = if (apiCoordsFresh) remote!!.latitude else sample.latitude
+        val outLon = if (apiCoordsFresh) remote!!.longitude else sample.longitude
+        val outBearing = if (apiCoordsFresh && remote!!.bearingDegrees != 0f) remote.bearingDegrees else sample.bearingDegrees
 
         val coveredMeters = nextRatio.toDouble() * corridor.totalMeters
         val nextIdx = corridor.haltDistancesMeters.indexOfFirst { it > coveredMeters }
