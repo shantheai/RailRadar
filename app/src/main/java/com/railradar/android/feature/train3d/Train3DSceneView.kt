@@ -7,6 +7,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -137,17 +138,158 @@ fun Train3DSceneView(
   var railExpanded by remember { mutableStateOf(true) }
   var sceneReady by remember { mutableStateOf(false) }
   var sceneError by remember { mutableStateOf<String?>(null) }
+  var useNative3DFallback by remember { mutableStateOf(false) }
   var scrubRatio by remember(train.trainNumber) { mutableFloatStateOf(train.routeProgressRatio) }
-  var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
   LaunchedEffect(train.routeProgressRatio) {
     scrubRatio = train.routeProgressRatio
+  }
+
+  LaunchedEffect(useNative3DFallback, sceneReady) {
+    if (!useNative3DFallback && !sceneReady && !isInspection) {
+      kotlinx.coroutines.delay(2_800L)
+      if (!sceneReady) {
+        Log.w("Rail3DWebView", "WebGL 3D scene timed out initializing; switching to native 3D renderer")
+        useNative3DFallback = true
+      }
+    }
   }
 
   BackHandler(onBack = onBack)
 
   val electrified = detail?.electrification != ElectrificationType.DIESEL_BG &&
     detail?.electrification != ElectrificationType.NARROW_GAUGE
+
+  val webView = remember(context) {
+    if (isInspection) {
+      null
+    } else {
+      WebView(context).apply {
+        layoutParams = ViewGroup.LayoutParams(
+          ViewGroup.LayoutParams.MATCH_PARENT,
+          ViewGroup.LayoutParams.MATCH_PARENT,
+        )
+        // Use LAYER_TYPE_NONE (default hardware-accelerated path) so Chromium composites WebGL directly
+        setLayerType(View.LAYER_TYPE_NONE, null)
+        setBackgroundColor(android.graphics.Color.parseColor("#0A0F1A"))
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = true
+        settings.allowFileAccess = false
+        settings.allowContentAccess = false
+        settings.mediaPlaybackRequiresUserGesture = false
+
+        addJavascriptInterface(
+          object {
+            @JavascriptInterface
+            fun onSceneReady() {
+              post {
+                sceneError = null
+                sceneReady = true
+              }
+            }
+
+            @JavascriptInterface
+            fun onCameraModeChanged(modeKey: String) {
+              post {
+                val matched = Train3DCameraAngle.entries.firstOrNull { it.jsKey == modeKey }
+                if (matched != null && matched != Train3DCameraAngle.RADAR) {
+                  activeCamera = matched
+                }
+              }
+            }
+
+            @JavascriptInterface
+            fun onSceneError(message: String) {
+              post {
+                Log.e("Rail3DWebView", "WebGL 3D error: $message")
+                sceneError = message
+                useNative3DFallback = true
+              }
+            }
+          },
+          "AndroidBridge",
+        )
+
+        webChromeClient = object : WebChromeClient() {
+          override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
+            if (msg.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+              val text = "${msg.message()} (${msg.sourceId()}:${msg.lineNumber()})"
+              Log.e("Rail3DConsole", text)
+              post {
+                if (!sceneReady) {
+                  sceneError = msg.message()
+                  useNative3DFallback = true
+                }
+              }
+            }
+            return true
+          }
+        }
+
+        webViewClient = object : WebViewClient() {
+          override fun shouldInterceptRequest(
+            view: WebView?,
+            request: WebResourceRequest?,
+          ): WebResourceResponse? {
+            val url = request?.url ?: return null
+            if (url.host == VIRTUAL_ASSET_HOST && url.path?.startsWith("/assets/") == true) {
+              val assetPath = url.path!!.removePrefix("/assets/")
+              return runCatching {
+                val mime = when {
+                  assetPath.endsWith(".html") -> "text/html"
+                  assetPath.endsWith(".js") -> "application/javascript"
+                  assetPath.endsWith(".css") -> "text/css"
+                  else -> "application/octet-stream"
+                }
+                WebResourceResponse(
+                  mime,
+                  "UTF-8",
+                  200,
+                  "OK",
+                  mapOf(
+                    "Access-Control-Allow-Origin" to "*",
+                    "Cache-Control" to "no-store",
+                  ),
+                  context.assets.open(assetPath),
+                )
+              }.onFailure { err ->
+                Log.e("Rail3DAssets", "Failed to load asset $assetPath", err)
+              }.getOrNull()
+            }
+            return null
+          }
+
+          override fun onReceivedError(
+            view: WebView?,
+            request: WebResourceRequest?,
+            error: android.webkit.WebResourceError?,
+          ) {
+            if (request?.isForMainFrame == true) {
+              val desc = error?.description?.toString() ?: "Failed to load 3D scene"
+              Log.e("Rail3DWebView", "Main frame load error: $desc")
+              post {
+                sceneError = desc
+                useNative3DFallback = true
+              }
+            }
+          }
+
+          override fun onRenderProcessGone(
+            view: WebView?,
+            detail: RenderProcessGoneDetail?,
+          ): Boolean {
+            Log.e(
+              "Rail3DWebView",
+              "Chromium renderer process gone (didCrash=${detail?.didCrash()}); switching to native 3D renderer",
+            )
+            sceneReady = false
+            useNative3DFallback = true
+            return true
+          }
+        }
+      }
+    }
+  }
 
   fun pushStateToJs(wv: WebView?) {
     if (wv == null || !sceneReady) return
@@ -176,11 +318,11 @@ fun Train3DSceneView(
     isPlaying,
     speedMultiplier,
   ) {
-    pushStateToJs(webViewRef)
+    pushStateToJs(webView)
   }
 
   LaunchedEffect(sceneReady, activeCamera) {
-    val wv = webViewRef ?: return@LaunchedEffect
+    val wv = webView ?: return@LaunchedEffect
     if (!sceneReady) return@LaunchedEffect
     if (activeCamera != Train3DCameraAngle.RADAR) {
       wv.evaluateJavascript("window.Rail3D && window.Rail3D.setCameraMode('${activeCamera.jsKey}');", null)
@@ -204,117 +346,63 @@ fun Train3DSceneView(
       .background(RailRadarColors.DarkSurface)
       .testTag("train_3d_scene_view"),
   ) {
-    if (!isInspection) {
-      AndroidView(
-        factory = { ctx ->
-          WebView(ctx).apply {
-            layoutParams = ViewGroup.LayoutParams(
-              ViewGroup.LayoutParams.MATCH_PARENT,
-              ViewGroup.LayoutParams.MATCH_PARENT,
-            )
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            setBackgroundColor(android.graphics.Color.parseColor("#0A0F1A"))
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.allowFileAccess = false
-            settings.allowContentAccess = false
-            settings.mediaPlaybackRequiresUserGesture = false
-
-            addJavascriptInterface(
-              object {
-                @JavascriptInterface
-                fun onSceneReady() {
-                  post {
-                    sceneError = null
-                    sceneReady = true
-                  }
-                }
-
-                @JavascriptInterface
-                fun onCameraModeChanged(modeKey: String) {
-                  post {
-                    val matched = Train3DCameraAngle.entries.firstOrNull { it.jsKey == modeKey }
-                    if (matched != null && matched != Train3DCameraAngle.RADAR) {
-                      activeCamera = matched
-                    }
-                  }
-                }
-
-                @JavascriptInterface
-                fun onSceneError(message: String) {
-                  post {
-                    Log.e("Rail3DWebView", "WebGL 3D error: $message")
-                    sceneError = message
-                  }
-                }
-              },
-              "AndroidBridge",
-            )
-
-            webChromeClient = object : WebChromeClient() {
-              override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
-                if (msg.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                  Log.e("Rail3DConsole", "${msg.message()} (${msg.sourceId()}:${msg.lineNumber()})")
-                }
-                return true
-              }
-            }
-
-            webViewClient = object : WebViewClient() {
-              override fun shouldInterceptRequest(
-                view: WebView?,
-                request: WebResourceRequest?,
-              ): WebResourceResponse? {
-                val url = request?.url ?: return null
-                if (url.host == VIRTUAL_ASSET_HOST && url.path?.startsWith("/assets/") == true) {
-                  val assetPath = url.path!!.removePrefix("/assets/")
-                  return runCatching {
-                    val mime = when {
-                      assetPath.endsWith(".html") -> "text/html"
-                      assetPath.endsWith(".js") -> "application/javascript"
-                      assetPath.endsWith(".css") -> "text/css"
-                      else -> "application/octet-stream"
-                    }
-                    WebResourceResponse(mime, "UTF-8", ctx.assets.open(assetPath))
-                  }.getOrNull()
-                }
-                return null
-              }
-
-              override fun onPageFinished(view: WebView?, url: String?) {
-                sceneReady = true
-              }
-            }
-
-            // Defer loadUrl until WebView has attached & laid out with non-zero dimensions
-            post { loadUrl(TRAIN_3D_URL) }
-            webViewRef = this
+    if (useNative3DFallback) {
+      NativeTrain3DFallbackCanvas(
+        rakeType = train.rakeType,
+        electrified = electrified,
+        speedKmh = train.speedKmh,
+        isNight = isNight,
+        isPlaying = isPlaying,
+        playbackMultiplier = speedMultiplier,
+        cameraMode = activeCamera,
+        onOrbitGesture = {
+          if (activeCamera != Train3DCameraAngle.ORBIT360) {
+            activeCamera = Train3DCameraAngle.ORBIT360
           }
         },
         modifier = Modifier.fillMaxSize(),
       )
+    } else if (!isInspection && webView != null) {
+      LaunchedEffect(webView) {
+        runCatching {
+          webView.onResume()
+          webView.resumeTimers()
+          webView.post {
+            if (webView.url == null) {
+              webView.loadUrl(TRAIN_3D_URL)
+            }
+          }
+        }
+      }
 
-      DisposableEffect(lifecycleOwner, webViewRef) {
+      AndroidView(
+        factory = { webView },
+        modifier = Modifier.fillMaxSize(),
+      )
+
+      DisposableEffect(lifecycleOwner, webView) {
         val observer = LifecycleEventObserver { _, event ->
           when (event) {
-            Lifecycle.Event.ON_RESUME -> webViewRef?.onResume()
-            Lifecycle.Event.ON_PAUSE -> webViewRef?.onPause()
+            Lifecycle.Event.ON_RESUME -> runCatching {
+              webView.onResume()
+              webView.resumeTimers()
+            }
+            Lifecycle.Event.ON_PAUSE -> runCatching { webView.onPause() }
             else -> Unit
           }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
           lifecycleOwner.lifecycle.removeObserver(observer)
-          webViewRef?.apply {
-            stopLoading()
-            destroy()
+          runCatching {
+            webView.stopLoading()
+            webView.destroy()
           }
-          webViewRef = null
         }
       }
     }
 
-    if (sceneError != null) {
+    if (sceneError != null && !useNative3DFallback) {
       Surface(
         shape = RoundedCornerShape(14.dp),
         color = obsidianFill,
@@ -342,7 +430,8 @@ fun Train3DSceneView(
           Button(
             onClick = {
               sceneError = null
-              webViewRef?.post { webViewRef?.loadUrl(TRAIN_3D_URL) }
+              sceneReady = false
+              webView?.post { webView.loadUrl(TRAIN_3D_URL) }
             },
             colors = ButtonDefaults.buttonColors(
               containerColor = amberAccent,

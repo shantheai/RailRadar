@@ -1,6 +1,7 @@
 package com.railradar.android.map3d
 
 import android.annotation.SuppressLint
+import android.os.Looper
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,6 +23,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.google.android.gms.location.LocationCallback
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationResult
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
 import com.railradar.android.core.designsystem.LocalRailRadarColors
 import com.railradar.android.core.designsystem.LocalReducedMotion
 import com.railradar.android.domain.model.CameraMode
@@ -215,30 +221,77 @@ fun MapLibreRadarView(
   }
 
   @SuppressLint("MissingPermission")
-  LaunchedEffect(hasLocationPermission, activeStyle, mapInstance) {
-    val map = mapInstance ?: return@LaunchedEffect
-    val style = activeStyle ?: return@LaunchedEffect
-    if (!style.isFullyLoaded) return@LaunchedEffect
-    if (hasLocationPermission) {
-      runCatching {
-        val locationComponent = map.locationComponent
-        // Always re-activate when MapLibre swaps styles (e.g. Day/Night toggle).
-        if (activatedStyleRef !== style || !locationComponent.isLocationComponentActivated) {
-          locationComponent.activateLocationComponent(
-            LocationComponentActivationOptions.builder(context, style).build(),
-          )
-          activatedStyleRef = style
-        }
-        locationComponent.isLocationComponentEnabled = true
-        locationComponent.renderMode = RenderMode.COMPASS
-        locationComponent.cameraMode = MapLibreLocationCameraMode.NONE
-      }
-    } else {
+  DisposableEffect(hasLocationPermission, activeStyle, mapInstance, isActiveSurface) {
+    val map = mapInstance
+    val style = activeStyle
+    if (map == null || style == null || !style.isFullyLoaded) {
+      return@DisposableEffect onDispose {}
+    }
+
+    if (!hasLocationPermission) {
       runCatching {
         if (map.locationComponent.isLocationComponentActivated) {
           map.locationComponent.isLocationComponentEnabled = false
         }
       }
+      return@DisposableEffect onDispose {}
+    }
+
+    runCatching {
+      val locationComponent = map.locationComponent
+      // Always re-activate when MapLibre swaps styles; disable MapLibre's legacy LocationManager engine
+      // so missing cached fixes never log Mbgl-LocationComponent errors.
+      if (activatedStyleRef !== style || !locationComponent.isLocationComponentActivated) {
+        locationComponent.activateLocationComponent(
+          LocationComponentActivationOptions.builder(context, style)
+            .useDefaultLocationEngine(false)
+            .build(),
+        )
+        activatedStyleRef = style
+      }
+      locationComponent.isLocationComponentEnabled = true
+      locationComponent.renderMode = RenderMode.COMPASS
+      locationComponent.cameraMode = MapLibreLocationCameraMode.NONE
+    }
+
+    if (!isActiveSurface) {
+      return@DisposableEffect onDispose {}
+    }
+
+    val fusedClient = LocationServices.getFusedLocationProviderClient(context)
+    val locationCallback = object : LocationCallback() {
+      override fun onLocationResult(result: LocationResult) {
+        val loc = result.lastLocation ?: return
+        runCatching {
+          if (map.locationComponent.isLocationComponentActivated &&
+            map.locationComponent.isLocationComponentEnabled
+          ) {
+            map.locationComponent.forceLocationUpdate(loc)
+          }
+        }
+      }
+    }
+
+    runCatching {
+      fusedClient.lastLocation.addOnSuccessListener { lastLoc ->
+        if (lastLoc != null) {
+          runCatching {
+            if (map.locationComponent.isLocationComponentActivated &&
+              map.locationComponent.isLocationComponentEnabled
+            ) {
+              map.locationComponent.forceLocationUpdate(lastLoc)
+            }
+          }
+        }
+      }
+      val req = LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 3_000L)
+        .setMinUpdateIntervalMillis(1_500L)
+        .build()
+      fusedClient.requestLocationUpdates(req, locationCallback, Looper.getMainLooper())
+    }
+
+    onDispose {
+      runCatching { fusedClient.removeLocationUpdates(locationCallback) }
     }
   }
 

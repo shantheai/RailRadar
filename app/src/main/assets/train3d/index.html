@@ -35,6 +35,13 @@
     }
   }
 
+  window.addEventListener("error", function (ev) {
+    reportError("3D JS error: " + (ev && ev.message ? ev.message : "unknown"));
+  });
+  window.addEventListener("unhandledrejection", function (ev) {
+    reportError("3D async error: " + (ev && ev.reason ? ev.reason : "unknown"));
+  });
+
   if (typeof THREE === "undefined") {
     reportError("Three.js runtime failed to load from offline assets.");
     return;
@@ -54,39 +61,48 @@
   };
 
   function viewportSize() {
-    var w = Math.max(window.innerWidth || 0, document.documentElement.clientWidth || 0, 1);
-    var h = Math.max(window.innerHeight || 0, document.documentElement.clientHeight || 0, 1);
+    var domW = renderer && renderer.domElement ? (renderer.domElement.clientWidth || 0) : 0;
+    var domH = renderer && renderer.domElement ? (renderer.domElement.clientHeight || 0) : 0;
+    var w = Math.max(window.innerWidth || 0, document.documentElement.clientWidth || 0, domW, 1);
+    var h = Math.max(window.innerHeight || 0, document.documentElement.clientHeight || 0, domH, 1);
     return { w: w, h: h };
   }
 
+  // Use antialias: false by default to avoid MSAA FBO crashes on Android emulator / SwiftShader WebGL2
   var renderer;
   try {
-    renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance", alpha: false });
+    renderer = new THREE.WebGLRenderer({
+      antialias: false,
+      powerPreference: "default",
+      alpha: false,
+      preserveDrawingBuffer: true,
+      failIfMajorPerformanceCaveat: false
+    });
   } catch (err1) {
-    try {
-      renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false });
-    } catch (err2) {
-      reportError("WebGL2 context unavailable: " + (err2 && err2.message ? err2.message : err1));
-      return;
-    }
+    reportError("WebGL context unavailable: " + (err1 && err1.message ? err1.message : err1));
+    return;
   }
 
   var initDims = viewportSize();
   var lastW = initDims.w;
   var lastH = initDims.h;
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.0));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
   renderer.setSize(lastW, lastH, false);
   renderer.shadowMap.enabled = false;
   if (typeof THREE.SRGBColorSpace !== "undefined") {
     renderer.outputColorSpace = THREE.SRGBColorSpace;
   }
+  renderer.domElement.addEventListener("webglcontextlost", function (e) {
+    e.preventDefault();
+    reportError("WebGL context lost on GPU surface.");
+  }, false);
   document.body.appendChild(renderer.domElement);
 
   var scene = new THREE.Scene();
-  var fog = new THREE.FogExp2(0x28324e, 0.0040);
+  var fog = new THREE.FogExp2(0x28324e, 0.0038);
   scene.fog = fog;
 
-  var camera = new THREE.PerspectiveCamera(46, lastW / lastH, 0.3, 620);
+  var camera = new THREE.PerspectiveCamera(46, lastW / lastH, 0.4, 520);
   camera.position.set(4.5, 11.5, -142.0);
   var camLookAt = new THREE.Vector3(0, 2.2, 26);
   var targetCamPos = new THREE.Vector3(4.5, 11.5, -142.0);
@@ -135,69 +151,36 @@
       "}"
     ].join("\n")
   });
-  var skyDome = new THREE.Mesh(new THREE.SphereGeometry(420, 24, 16), skyMat);
+  var skyDome = new THREE.Mesh(new THREE.SphereGeometry(380, 16, 12), skyMat);
   scene.add(skyDome);
 
   // Ground plane
   var groundMat = new THREE.MeshLambertMaterial({ color: 0x415946 });
-  var groundPlane = new THREE.Mesh(new THREE.PlaneGeometry(820, 820), groundMat);
+  var groundPlane = new THREE.Mesh(new THREE.PlaneGeometry(720, 720), groundMat);
   groundPlane.rotation.x = -Math.PI / 2;
   groundPlane.position.y = -0.04;
   scene.add(groundPlane);
 
-  function createBallastTexture() {
-    var canvas = document.createElement("canvas");
-    canvas.width = 128;
-    canvas.height = 128;
-    var ctx = canvas.getContext("2d");
-    ctx.fillStyle = "#62676f";
-    ctx.fillRect(0, 0, 128, 128);
-    for (var i = 0; i < 420; i++) {
-      var x = (i * 53) % 128;
-      var y = (i * 97) % 128;
-      var tone = 82 + ((i * 29) % 44);
-      ctx.fillStyle = "rgb(" + tone + "," + tone + "," + (tone + 5) + ")";
-      ctx.fillRect(x, y, 2, 2);
-    }
-    var tex = new THREE.CanvasTexture(canvas);
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(1, 56);
-    return tex;
-  }
+  // Lightweight trapezoidal ballast embankment without ExtrudeGeometry overhead
+  var ballastTopMat = new THREE.MeshLambertMaterial({ color: 0x6f757e });
+  var ballastTop = new THREE.Mesh(new THREE.BoxGeometry(4.3, 0.56, 520), ballastTopMat);
+  ballastTop.position.set(0, 0.28, -40);
+  scene.add(ballastTop);
 
-  var ballastTex = createBallastTexture();
-
-  var ballastShape = new THREE.Shape();
-  ballastShape.moveTo(-3.4, 0);
-  ballastShape.lineTo(3.4, 0);
-  ballastShape.lineTo(2.15, 0.56);
-  ballastShape.lineTo(-2.15, 0.56);
-  ballastShape.closePath();
-
-  var ballastGeo = new THREE.ExtrudeGeometry(ballastShape, {
-    depth: 560,
-    bevelEnabled: false,
-    steps: 1
-  });
-  var ballastMat = new THREE.MeshLambertMaterial({ color: 0x70757d, map: ballastTex });
-  var ballastMesh = new THREE.Mesh(ballastGeo, ballastMat);
-  ballastMesh.position.set(0, 0, -280);
-  scene.add(ballastMesh);
-
-  var shoulderMat = new THREE.MeshLambertMaterial({ color: 0x4f565f });
-  var leftShoulder = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.08, 560), shoulderMat);
-  leftShoulder.position.set(-3.7, 0.02, -40);
-  scene.add(leftShoulder);
+  var ballastSlopeMat = new THREE.MeshLambertMaterial({ color: 0x575d66 });
+  var ballastBase = new THREE.Mesh(new THREE.BoxGeometry(6.6, 0.24, 520), ballastSlopeMat);
+  ballastBase.position.set(0, 0.12, -40);
+  scene.add(ballastBase);
 
   var roadMat = new THREE.MeshLambertMaterial({ color: 0x3e4754 });
-  var serviceRoad = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.03, 560), roadMat);
+  var serviceRoad = new THREE.Mesh(new THREE.BoxGeometry(4.0, 0.03, 520), roadMat);
   serviceRoad.position.set(9.4, 0.01, -40);
   serviceRoad.rotation.y = 0.03;
   scene.add(serviceRoad);
 
-  var railMat = new THREE.MeshStandardMaterial({ color: 0xd8dfea, metalness: 0.72, roughness: 0.25 });
-  var railGeo = new THREE.BoxGeometry(0.11, 0.14, 560);
+  // Use MeshLambertMaterial instead of PBR MeshStandardMaterial for faster SwiftShader/GPU shaders
+  var railMat = new THREE.MeshLambertMaterial({ color: 0xd8dfea });
+  var railGeo = new THREE.BoxGeometry(0.12, 0.15, 520);
   var leftRail = new THREE.Mesh(railGeo, railMat);
   leftRail.position.set(-0.84, 0.70, -40);
   scene.add(leftRail);
@@ -205,29 +188,33 @@
   rightRail.position.set(0.84, 0.70, -40);
   scene.add(rightRail);
 
-  var sleeperSpacing = 0.85;
-  var sleeperCount = 300;
+  // Instanced sleepers: 1 GPU draw call instead of 300 separate Mesh objects
+  var sleeperSpacing = 0.95;
+  var sleeperCount = 240;
   var sleeperSpan = sleeperCount * sleeperSpacing;
   var sleeperGeo = new THREE.BoxGeometry(2.65, 0.14, 0.26);
   var sleeperMat = new THREE.MeshLambertMaterial({ color: 0x979691 });
-  var sleepers = [];
-  var sleeperGroup = new THREE.Group();
+  var sleeperInst = new THREE.InstancedMesh(sleeperGeo, sleeperMat, sleeperCount);
+  var sleeperZ = new Float32Array(sleeperCount);
+  var dummy = new THREE.Object3D();
   for (var si = 0; si < sleeperCount; si++) {
-    var sm = new THREE.Mesh(sleeperGeo, sleeperMat);
-    sm.position.set(0, 0.59, 60 - si * sleeperSpacing);
-    sleeperGroup.add(sm);
-    sleepers.push(sm);
+    sleeperZ[si] = 60 - si * sleeperSpacing;
+    dummy.position.set(0, 0.59, sleeperZ[si]);
+    dummy.updateMatrix();
+    sleeperInst.setMatrixAt(si, dummy.matrix);
   }
-  scene.add(sleeperGroup);
+  sleeperInst.instanceMatrix.needsUpdate = true;
+  scene.add(sleeperInst);
 
+  // OHE masts & catenary
   var oheGroup = new THREE.Group();
-  var mastMat = new THREE.MeshStandardMaterial({ color: 0x6c7687, metalness: 0.5, roughness: 0.4 });
+  var mastMat = new THREE.MeshLambertMaterial({ color: 0x737d8f });
   var wireMat = new THREE.MeshBasicMaterial({ color: 0x222b3b });
   var mastGeo = new THREE.BoxGeometry(0.16, 6.4, 0.16);
   var armGeo = new THREE.BoxGeometry(2.9, 0.09, 0.09);
   var stayGeo = new THREE.BoxGeometry(3.15, 0.07, 0.07);
-  var mastSpacing = 36;
-  var mastCount = 12;
+  var mastSpacing = 40;
+  var mastCount = 10;
   var mastSpan = mastSpacing * mastCount;
   var oheMasts = [];
   for (var mi = 0; mi < mastCount; mi++) {
@@ -250,31 +237,32 @@
     oheMasts.push(unit);
   }
 
-  var contactWire = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.035, 560), wireMat);
+  var contactWire = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.035, 520), wireMat);
   contactWire.position.set(0, 5.08, -40);
   oheGroup.add(contactWire);
 
-  var catenaryWire = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.03, 560), wireMat);
+  var catenaryWire = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.03, 520), wireMat);
   catenaryWire.position.set(0, 5.75, -40);
   oheGroup.add(catenaryWire);
   scene.add(oheGroup);
 
+  // Lightweight parallax foliage (36 shared-geometry units)
   var foliageGroup = new THREE.Group();
   var trunkMat = new THREE.MeshLambertMaterial({ color: 0x543e2e });
   var leafMat1 = new THREE.MeshLambertMaterial({ color: 0x336d35, flatShading: true });
   var leafMat2 = new THREE.MeshLambertMaterial({ color: 0x41823b, flatShading: true });
   var bushGeo = new THREE.DodecahedronGeometry(0.85, 0);
-  var trunkGeo = new THREE.CylinderGeometry(0.18, 0.28, 1.8, 6);
+  var trunkGeo = new THREE.CylinderGeometry(0.18, 0.28, 1.8, 5);
   var canopyGeo = new THREE.IcosahedronGeometry(1.75, 0);
 
   var foliageItems = [];
-  var foliageSpan = 360;
-  for (var ti = 0; ti < 72; ti++) {
+  var foliageSpan = 340;
+  for (var ti = 0; ti < 36; ti++) {
     var fItem = new THREE.Group();
     var isLeft = ti % 2 === 0;
-    var lane = (ti % 3);
-    var xBase = (isLeft ? -1 : 1) * (8.5 + lane * 8.5 + ((ti * 13) % 7));
-    var zBase = 85 - (ti / 72) * foliageSpan;
+    var lane = ti % 3;
+    var xBase = (isLeft ? -1 : 1) * (9.0 + lane * 9.0 + ((ti * 13) % 6));
+    var zBase = 85 - (ti / 36) * foliageSpan;
     if (ti % 3 !== 0) {
       var trunk = new THREE.Mesh(trunkGeo, trunkMat);
       trunk.position.y = 0.9;
@@ -284,18 +272,13 @@
       c1.position.y = 2.5;
       c1.scale.set(1.15, 0.9, 1.15);
       fItem.add(c1);
-
-      var c2 = new THREE.Mesh(canopyGeo, leafMat2);
-      c2.position.set(0.55, 2.0, -0.35);
-      c2.scale.set(0.75, 0.72, 0.75);
-      fItem.add(c2);
     } else {
       var b1 = new THREE.Mesh(bushGeo, ti % 2 === 0 ? leafMat2 : leafMat1);
       b1.position.y = 0.45;
       b1.scale.set(1.2, 0.75, 1.1);
       fItem.add(b1);
     }
-    var sc = 0.75 + ((ti * 17) % 10) * 0.06;
+    var sc = 0.8 + ((ti * 17) % 9) * 0.06;
     fItem.scale.set(sc, sc, sc);
     fItem.position.set(xBase, 0, zBase);
     foliageGroup.add(fItem);
@@ -306,11 +289,11 @@
   var trainGroup = new THREE.Group();
   scene.add(trainGroup);
 
-  var windowMat = new THREE.MeshStandardMaterial({
+  // Shared materials and geometries across rolling stock to keep memory tiny
+  var windowMat = new THREE.MeshLambertMaterial({
     color: 0xffd27d,
     emissive: 0xffb946,
-    emissiveIntensity: 1.05,
-    roughness: 0.25
+    emissiveIntensity: 1.0
   });
   var headlightGlowMat = new THREE.MeshBasicMaterial({ color: 0xfff5cc });
   var beamMat = new THREE.MeshBasicMaterial({
@@ -320,6 +303,24 @@
     depthWrite: false,
     blending: THREE.AdditiveBlending
   });
+  var bogieMat = new THREE.MeshLambertMaterial({ color: 0x1a2029 });
+  var wheelMat = new THREE.MeshLambertMaterial({ color: 0x4a525e });
+  var pantoMat = new THREE.MeshLambertMaterial({ color: 0x8e98a6 });
+  var podMat = new THREE.MeshLambertMaterial({ color: 0xaab4c2 });
+  var grilleMat = new THREE.MeshLambertMaterial({ color: 0x3b434f });
+  var darkGlassMat = new THREE.MeshLambertMaterial({ color: 0x101828 });
+  var gangwayMat = new THREE.MeshLambertMaterial({ color: 0x161b24 });
+
+  var bogieFrameGeo = new THREE.BoxGeometry(2.3, 0.38, 2.7);
+  var wheelGeo = new THREE.CylinderGeometry(0.38, 0.38, 2.15, 8);
+  wheelGeo.rotateZ(Math.PI / 2);
+  var pantoBaseGeo = new THREE.BoxGeometry(1.15, 0.1, 1.35);
+  var pantoArmGeo = new THREE.BoxGeometry(0.08, 0.85, 0.08);
+  var pantoBowGeo = new THREE.BoxGeometry(1.42, 0.06, 0.16);
+  var podGeo = new THREE.BoxGeometry(1.75, 0.26, 2.35);
+  var grilleGeo = new THREE.BoxGeometry(1.35, 0.05, 1.65);
+  var winPaneGeo = new THREE.BoxGeometry(0.06, 0.62, 1.05);
+  var gangwayGeo = new THREE.BoxGeometry(1.75, 2.35, 0.9);
   var beamMesh = null;
 
   function liveryColors(rakeType) {
@@ -340,56 +341,48 @@
   }
 
   function addBogie(parent, zPos) {
-    var bogieMat = new THREE.MeshLambertMaterial({ color: 0x1a2029 });
-    var wheelMat = new THREE.MeshStandardMaterial({ color: 0x4a525e, metalness: 0.6, roughness: 0.35 });
-    var frame = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.38, 2.7), bogieMat);
+    var frame = new THREE.Mesh(bogieFrameGeo, bogieMat);
     frame.position.set(0, 0.96, zPos);
     parent.add(frame);
 
-    var wGeo = new THREE.CylinderGeometry(0.38, 0.38, 2.15, 10);
-    wGeo.rotateZ(Math.PI / 2);
     [-0.95, 0.95].forEach(function (dz) {
-      var w = new THREE.Mesh(wGeo, wheelMat);
+      var w = new THREE.Mesh(wheelGeo, wheelMat);
       w.position.set(0, 0.88, zPos + dz);
       parent.add(w);
     });
   }
 
   function addPantograph(parent, yRoof, zPos) {
-    var pMat = new THREE.MeshStandardMaterial({ color: 0x8e98a6, metalness: 0.6, roughness: 0.3 });
     var p = new THREE.Group();
     p.position.set(0, yRoof, zPos);
-    var base = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.1, 1.35), pMat);
-    p.add(base);
+    p.add(new THREE.Mesh(pantoBaseGeo, pantoMat));
 
-    var lowerArm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.85, 0.08), pMat);
+    var lowerArm = new THREE.Mesh(pantoArmGeo, pantoMat);
     lowerArm.position.set(0, 0.4, 0.28);
     lowerArm.rotation.x = 0.65;
     p.add(lowerArm);
 
-    var upperArm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.85, 0.08), pMat);
+    var upperArm = new THREE.Mesh(pantoArmGeo, pantoMat);
     upperArm.position.set(0, 0.92, -0.05);
     upperArm.rotation.x = -0.68;
     p.add(upperArm);
 
-    var bow = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.06, 0.16), pMat);
+    var bow = new THREE.Mesh(pantoBowGeo, pantoMat);
     bow.position.set(0, 1.25, 0.25);
     p.add(bow);
     parent.add(p);
   }
 
   function addRoofHvac(parent, yRoof, zOffset) {
-    var podMat = new THREE.MeshLambertMaterial({ color: 0xaab4c2 });
-    var grilleMat = new THREE.MeshLambertMaterial({ color: 0x3b434f });
-    var pod = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.26, 2.35), podMat);
+    var pod = new THREE.Mesh(podGeo, podMat);
     pod.position.set(0, yRoof + 0.13, zOffset);
     parent.add(pod);
-    var grille = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.05, 1.65), grilleMat);
+    var grille = new THREE.Mesh(grilleGeo, grilleMat);
     grille.position.set(0, yRoof + 0.27, zOffset);
     parent.add(grille);
   }
 
-  function buildCoachMesh(index, totalCoaches, rakeType, electrified, colors) {
+  function buildCoachMesh(index, totalCoaches, rakeType, electrified, mats) {
     var coach = new THREE.Group();
     var isLead = index === 0;
     var isTail = index === totalCoaches - 1 && rakeType === "VANDE_BHARAT";
@@ -401,22 +394,17 @@
     var bodyH = 2.75;
     var yBase = 1.15;
 
-    var shellMat = new THREE.MeshLambertMaterial({ color: isLead && !isAero ? colors.loco : colors.body });
-    var stripeMat = new THREE.MeshLambertMaterial({ color: colors.stripe });
-    var skirtMat = new THREE.MeshLambertMaterial({ color: colors.skirt });
-    var roofMat = new THREE.MeshLambertMaterial({ color: colors.roof });
-    var darkGlassMat = new THREE.MeshStandardMaterial({ color: 0x101828, roughness: 0.18, metalness: 0.2 });
+    var shellMat = isLead && !isAero ? mats.loco : mats.body;
 
     addBogie(coach, -5.0);
     addBogie(coach, 5.0);
 
     if (isFreight && !isLead) {
-      var wagonMat = new THREE.MeshLambertMaterial({ color: index % 2 === 0 ? 0x5c3e32 : 0x3f4c59 });
-      var wagon = new THREE.Mesh(new THREE.BoxGeometry(2.85, 2.15, 13.8), wagonMat);
+      var wagon = new THREE.Mesh(new THREE.BoxGeometry(2.85, 2.15, 13.8), mats.body);
       wagon.position.set(0, yBase + 1.08, 0);
       coach.add(wagon);
 
-      var cargo = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.45, 13.0), new THREE.MeshLambertMaterial({ color: 0x22262b }));
+      var cargo = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.45, 13.0), bogieMat);
       cargo.position.set(0, yBase + 2.15, 0);
       coach.add(cargo);
       return coach;
@@ -425,7 +413,7 @@
     var mainLen = (isLead && isAero) ? 12.2 : (isTail ? 12.2 : length);
     var zShift = (isLead && isAero) ? -1.4 : (isTail ? 1.4 : 0);
 
-    var skirt = new THREE.Mesh(new THREE.BoxGeometry(width - 0.12, 0.42, mainLen), skirtMat);
+    var skirt = new THREE.Mesh(new THREE.BoxGeometry(width - 0.12, 0.42, mainLen), mats.skirt);
     skirt.position.set(0, yBase + 0.18, zShift);
     coach.add(skirt);
 
@@ -433,7 +421,7 @@
     body.position.set(0, yBase + bodyH * 0.5 + 0.15, zShift);
     coach.add(body);
 
-    var stripe = new THREE.Mesh(new THREE.BoxGeometry(width + 0.03, 0.52, mainLen), stripeMat);
+    var stripe = new THREE.Mesh(new THREE.BoxGeometry(width + 0.03, 0.52, mainLen), mats.stripe);
     stripe.position.set(0, yBase + 0.68, zShift);
     coach.add(stripe);
 
@@ -442,21 +430,21 @@
     coach.add(band);
 
     if (!(isLead && !isAero)) {
-      var winCount = (isLead && isAero) ? 6 : 8;
+      var winCount = (isLead && isAero) ? 5 : 7;
       var wSpan = mainLen - 2.2;
       for (var wi = 0; wi < winCount; wi++) {
         var wz = zShift + wSpan * 0.5 - (wi + 0.5) * (wSpan / winCount);
-        var winL = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.62, 1.05), windowMat);
+        var winL = new THREE.Mesh(winPaneGeo, windowMat);
         winL.position.set(-width * 0.5 - 0.005, yBase + 1.98, wz);
         coach.add(winL);
 
-        var winR = winL.clone();
-        winR.position.x = width * 0.5 + 0.005;
+        var winR = new THREE.Mesh(winPaneGeo, windowMat);
+        winR.position.set(width * 0.5 + 0.005, yBase + 1.98, wz);
         coach.add(winR);
       }
     }
 
-    var roof = new THREE.Mesh(new THREE.BoxGeometry(width - 0.25, 0.28, mainLen), roofMat);
+    var roof = new THREE.Mesh(new THREE.BoxGeometry(width - 0.25, 0.28, mainLen), mats.roof);
     roof.position.set(0, yBase + bodyH + 0.26, zShift);
     coach.add(roof);
 
@@ -479,13 +467,13 @@
         noseHull.rotation.x = 0.28;
         noseGroup.add(noseHull);
 
-        var noseTip = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.44, 2.1, 14), shellMat);
+        var noseTip = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.44, 2.1, 12), shellMat);
         noseTip.rotation.x = Math.PI * 0.5;
         noseTip.scale.set(1.0, 1.0, 0.78);
         noseTip.position.set(0, 0.92, 2.65);
         noseGroup.add(noseTip);
 
-        var blueApron = new THREE.Mesh(new THREE.BoxGeometry(width - 0.14, 0.72, 2.85), stripeMat);
+        var blueApron = new THREE.Mesh(new THREE.BoxGeometry(width - 0.14, 0.72, 2.85), mats.stripe);
         blueApron.position.set(0, 0.42, 1.9);
         noseGroup.add(blueApron);
 
@@ -494,12 +482,13 @@
         windshield.rotation.x = 0.42;
         noseGroup.add(windshield);
 
-        var hl1 = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.20, 0.15), headlightGlowMat);
+        var hlGeo = new THREE.BoxGeometry(0.42, 0.20, 0.15);
+        var hl1 = new THREE.Mesh(hlGeo, headlightGlowMat);
         hl1.position.set(-0.88, 0.78, 3.38);
         noseGroup.add(hl1);
 
-        var hl2 = hl1.clone();
-        hl2.position.x = 0.88;
+        var hl2 = new THREE.Mesh(hlGeo, headlightGlowMat);
+        hl2.position.set(0.88, 0.78, 3.38);
         noseGroup.add(hl2);
 
         var hlTop = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.22, 0.15), headlightGlowMat);
@@ -512,15 +501,16 @@
         cabGlass.position.set(0, yBase + 2.08, length * 0.5 + 0.04);
         coach.add(cabGlass);
 
-        var fStripe = new THREE.Mesh(new THREE.BoxGeometry(width + 0.03, 0.55, 0.12), stripeMat);
+        var fStripe = new THREE.Mesh(new THREE.BoxGeometry(width + 0.03, 0.55, 0.12), mats.stripe);
         fStripe.position.set(0, yBase + 0.78, length * 0.5 + 0.03);
         coach.add(fStripe);
 
-        var l1 = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.22, 0.12), headlightGlowMat);
+        var lGeo = new THREE.BoxGeometry(0.38, 0.22, 0.12);
+        var l1 = new THREE.Mesh(lGeo, headlightGlowMat);
         l1.position.set(-0.82, yBase + 1.15, length * 0.5 + 0.05);
         coach.add(l1);
-        var l2 = l1.clone();
-        l2.position.x = 0.82;
+        var l2 = new THREE.Mesh(lGeo, headlightGlowMat);
+        l2.position.set(0.82, yBase + 1.15, length * 0.5 + 0.05);
         coach.add(l2);
       }
     }
@@ -533,13 +523,18 @@
       trainGroup.remove(trainGroup.children[0]);
     }
     var colors = liveryColors(state.rakeType);
+    var mats = {
+      body: new THREE.MeshLambertMaterial({ color: colors.body }),
+      stripe: new THREE.MeshLambertMaterial({ color: colors.stripe }),
+      skirt: new THREE.MeshLambertMaterial({ color: colors.skirt }),
+      roof: new THREE.MeshLambertMaterial({ color: colors.roof }),
+      loco: new THREE.MeshLambertMaterial({ color: colors.loco })
+    };
     var coachCount = 9;
     var pitch = 15.8;
-    var gangwayMat = new THREE.MeshLambertMaterial({ color: 0x161b24 });
-    var gangwayGeo = new THREE.BoxGeometry(1.75, 2.35, 0.9);
 
     for (var i = 0; i < coachCount; i++) {
-      var c = buildCoachMesh(i, coachCount, state.rakeType, state.electrified, colors);
+      var c = buildCoachMesh(i, coachCount, state.rakeType, state.electrified, mats);
       c.position.z = -i * pitch;
       trainGroup.add(c);
 
@@ -550,7 +545,7 @@
       }
     }
 
-    var beamShape = new THREE.ConeGeometry(4.2, 26, 16, 1, true);
+    var beamShape = new THREE.ConeGeometry(4.2, 24, 12, 1, true);
     beamShape.rotateX(-Math.PI / 2);
     beamMesh = new THREE.Mesh(beamShape, beamMat);
     beamMesh.scale.set(1.0, 0.14, 1.0);
@@ -563,18 +558,18 @@
       skyUniforms.topColor.value.setHex(0x1b2647);
       skyUniforms.bottomColor.value.setHex(0x465573);
       fog.color.setHex(0x3a4763);
-      fog.density = 0.0040;
+      fog.density = 0.0038;
       groundMat.color.setHex(0x415946);
       hemiLight.intensity = 1.5;
       sunLight.intensity = 1.45;
       sunLight.color.setHex(0xdbe8ff);
-      windowMat.emissiveIntensity = 1.05;
+      windowMat.emissiveIntensity = 1.0;
       beamMat.opacity = 0.24;
     } else {
       skyUniforms.topColor.value.setHex(0x3a82d6);
       skyUniforms.bottomColor.value.setHex(0xb8d7f5);
       fog.color.setHex(0x9fc5ea);
-      fog.density = 0.0026;
+      fog.density = 0.0025;
       groundMat.color.setHex(0x4e7445);
       hemiLight.intensity = 1.75;
       sunLight.intensity = 1.95;
@@ -618,7 +613,6 @@
       case "TAIL":
       case "CHASE":
       default:
-        // Positioned cleanly behind and above the trailing coach looking forward over the full rake and tracks ahead
         targetCamPos.set(4.5, 11.5, -142.0);
         targetLookAt.set(0, 2.2, 26.0);
         break;
@@ -715,50 +709,63 @@
   camera.lookAt(camLookAt);
 
   var lastTime = performance.now();
+  var animStopped = false;
 
   function animate(now) {
+    if (animStopped) return;
     requestAnimationFrame(animate);
-    syncRendererSize();
+    try {
+      syncRendererSize();
 
-    var dt = Math.min((now - lastTime) * 0.001, 0.05);
-    lastTime = now;
+      var dt = Math.min((now - lastTime) * 0.001, 0.05);
+      lastTime = now;
 
-    if (state.isPlaying && state.speedKmh > 0) {
-      var metersPerSec = (state.speedKmh / 3.6) * (state.playbackMultiplier || 1);
-      var step = metersPerSec * dt;
+      if (state.isPlaying && state.speedKmh > 0) {
+        var metersPerSec = (state.speedKmh / 3.6) * (state.playbackMultiplier || 1);
+        var step = metersPerSec * dt;
 
-      for (var i = 0; i < sleepers.length; i++) {
-        sleepers[i].position.z -= step;
-        if (sleepers[i].position.z < 60 - sleeperSpan) {
-          sleepers[i].position.z += sleeperSpan;
+        for (var i = 0; i < sleeperCount; i++) {
+          sleeperZ[i] -= step;
+          if (sleeperZ[i] < 60 - sleeperSpan) {
+            sleeperZ[i] += sleeperSpan;
+          }
+          dummy.position.set(0, 0.59, sleeperZ[i]);
+          dummy.updateMatrix();
+          sleeperInst.setMatrixAt(i, dummy.matrix);
         }
-      }
-      for (var mi = 0; mi < oheMasts.length; mi++) {
-        oheMasts[mi].position.z -= step;
-        if (oheMasts[mi].position.z < 80 - mastSpan) {
-          oheMasts[mi].position.z += mastSpan;
+        sleeperInst.instanceMatrix.needsUpdate = true;
+
+        for (var mi = 0; mi < oheMasts.length; mi++) {
+          oheMasts[mi].position.z -= step;
+          if (oheMasts[mi].position.z < 80 - mastSpan) {
+            oheMasts[mi].position.z += mastSpan;
+          }
         }
-      }
-      for (var fi = 0; fi < foliageItems.length; fi++) {
-        foliageItems[fi].position.z -= step;
-        if (foliageItems[fi].position.z < 85 - foliageSpan) {
-          foliageItems[fi].position.z += foliageSpan;
+        for (var fi = 0; fi < foliageItems.length; fi++) {
+          foliageItems[fi].position.z -= step;
+          if (foliageItems[fi].position.z < 85 - foliageSpan) {
+            foliageItems[fi].position.z += foliageSpan;
+          }
         }
+
+        trainGroup.position.y = Math.sin(now * 0.011) * 0.014;
       }
 
-      ballastTex.offset.y -= step * 0.045;
-      trainGroup.position.y = Math.sin(now * 0.011) * 0.014;
+      setCameraTargetForMode(state.cameraMode);
+      var damp = 1.0 - Math.exp(-7.5 * dt);
+      camera.position.lerp(targetCamPos, damp);
+      camLookAt.lerp(targetLookAt, damp);
+      camera.lookAt(camLookAt);
+
+      renderer.render(scene, camera);
+    } catch (err) {
+      animStopped = true;
+      reportError("3D render error: " + (err && err.message ? err.message : err));
     }
-
-    setCameraTargetForMode(state.cameraMode);
-    var damp = 1.0 - Math.exp(-7.5 * dt);
-    camera.position.lerp(targetCamPos, damp);
-    camLookAt.lerp(targetLookAt, damp);
-    camera.lookAt(camLookAt);
-
-    renderer.render(scene, camera);
   }
 
+  syncRendererSize();
+  renderer.render(scene, camera);
   requestAnimationFrame(animate);
   if (window.AndroidBridge && window.AndroidBridge.onSceneReady) {
     window.AndroidBridge.onSceneReady();

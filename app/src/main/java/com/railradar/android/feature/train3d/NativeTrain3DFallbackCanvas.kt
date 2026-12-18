@@ -1,0 +1,325 @@
+package com.railradar.android.feature.train3d
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.input.pointer.pointerInput
+import com.railradar.android.domain.model.RakeType
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.tan
+
+private data class Vec3(val x: Float, val y: Float, val z: Float)
+
+private data class ProjectedPt(val x: Float, val y: Float, val depth: Float)
+
+private data class LiveryPalette(
+  val body: Color,
+  val stripe: Color,
+  val skirt: Color,
+  val roof: Color,
+  val loco: Color,
+)
+
+/**
+ * Pure Jetpack Compose 3D perspective software renderer used as an automatic
+ * crash-proof fallback whenever WebView's Chromium renderer process crashes
+ * or hardware WebGL is unavailable on the device/emulator.
+ */
+@Composable
+fun NativeTrain3DFallbackCanvas(
+  rakeType: RakeType,
+  electrified: Boolean,
+  speedKmh: Int,
+  isNight: Boolean,
+  isPlaying: Boolean,
+  playbackMultiplier: Int,
+  cameraMode: Train3DCameraAngle,
+  onOrbitGesture: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  var travelMeters by remember { mutableFloatStateOf(0f) }
+  var orbitYaw by remember { mutableFloatStateOf(-0.55f) }
+  var orbitPitch by remember { mutableFloatStateOf(0.28f) }
+
+  LaunchedEffect(isPlaying, speedKmh, playbackMultiplier) {
+    var lastNs = withFrameNanos { it }
+    while (true) {
+      val nowNs = withFrameNanos { it }
+      val dt = ((nowNs - lastNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
+      lastNs = nowNs
+      if (isPlaying && speedKmh > 0) {
+        val mps = (speedKmh / 3.6f) * playbackMultiplier.coerceAtLeast(1)
+        travelMeters = (travelMeters + mps * dt) % 10_000f
+      }
+    }
+  }
+
+  val palette = remember(rakeType) {
+    when (rakeType) {
+      RakeType.VANDE_BHARAT -> LiveryPalette(
+        body = Color(0xFFE6EDF6),
+        stripe = Color(0xFF1E56C9),
+        skirt = Color(0xFF1F3668),
+        roof = Color(0xFFC2CBD6),
+        loco = Color(0xFFE6EDF6),
+      )
+      RakeType.RAJDHANI_LHB -> LiveryPalette(
+        body = Color(0xFFBE262A),
+        stripe = Color(0xFFD9DCE2),
+        skirt = Color(0xFF2A313C),
+        roof = Color(0xFFA4ACB7),
+        loco = Color(0xFFEDEFF4),
+      )
+      RakeType.SHATABDI_LHB -> LiveryPalette(
+        body = Color(0xFF1E60C7),
+        stripe = Color(0xFFE2E8F0),
+        skirt = Color(0xFF1B2738),
+        roof = Color(0xFFC5CDD8),
+        loco = Color(0xFF1E60C7),
+      )
+      RakeType.FREIGHT -> LiveryPalette(
+        body = Color(0xFF5C3E32),
+        stripe = Color(0xFF9C7B56),
+        skirt = Color(0xFF242A34),
+        roof = Color(0xFF454D59),
+        loco = Color(0xFF4A6B48),
+      )
+      else -> LiveryPalette(
+        body = Color(0xFF1F4CA8),
+        stripe = Color(0xFFCAD5E4),
+        skirt = Color(0xFF222933),
+        roof = Color(0xFF9DA6B3),
+        loco = Color(0xFFC44820),
+      )
+    }
+  }
+
+  Canvas(
+    modifier = modifier
+      .fillMaxSize()
+      .pointerInput(Unit) {
+        detectDragGestures { change, dragAmount ->
+          change.consume()
+          orbitYaw -= dragAmount.x * 0.0055f
+          orbitPitch = (orbitPitch + dragAmount.y * 0.004f).coerceIn(0.08f, 1.05f)
+          onOrbitGesture()
+        }
+      },
+  ) {
+    val w = size.width
+    val h = size.height
+    if (w <= 1f || h <= 1f) return@Canvas
+
+    val (camPos, lookTarget) = when (cameraMode) {
+      Train3DCameraAngle.LOCO -> Vec3(1.5f, 3.8f, 22f) to Vec3(0f, 2.1f, -24f)
+      Train3DCameraAngle.BERTH -> Vec3(1.75f, 3.1f, -22f) to Vec3(12f, 2.3f, 20f)
+      Train3DCameraAngle.TRACKSIDE -> Vec3(-21f, 6.8f, -14f) to Vec3(0f, 2.2f, -32f)
+      Train3DCameraAngle.DRONE -> Vec3(-28f, 36f, -16f) to Vec3(0f, 0.8f, -54f)
+      Train3DCameraAngle.ORBIT360 -> {
+        val r = 42f
+        val cx = 0f
+        val cy = 2.2f
+        val cz = -46f
+        val sx = r * cos(orbitPitch) * sin(orbitYaw)
+        val sy = r * sin(orbitPitch)
+        val sz = r * cos(orbitPitch) * cos(orbitYaw)
+        Vec3(cx + sx, (cy + sy).coerceAtLeast(2.2f), cz + sz) to Vec3(cx, cy, cz)
+      }
+      else -> Vec3(4.8f, 11.2f, -138f) to Vec3(0f, 2.2f, 26f)
+    }
+
+    val f = normalize(Vec3(lookTarget.x - camPos.x, lookTarget.y - camPos.y, lookTarget.z - camPos.z))
+    val r = normalize(cross(f, Vec3(0f, 1f, 0f)))
+    val u = cross(r, f)
+    val focal = (h * 0.5f) / tan(Math.toRadians(23.0)).toFloat()
+
+    fun project(p: Vec3): ProjectedPt? {
+      val dx = p.x - camPos.x
+      val dy = p.y - camPos.y
+      val dz = p.z - camPos.z
+      val cx = dx * r.x + dy * r.y + dz * r.z
+      val cy = dx * u.x + dy * u.y + dz * u.z
+      val cz = dx * f.x + dy * f.y + dz * f.z
+      if (cz <= 0.45f) return null
+      return ProjectedPt(
+        x = w * 0.5f + (cx / cz) * focal,
+        y = h * 0.5f - (cy / cz) * focal,
+        depth = cz,
+      )
+    }
+
+    // Horizon line projection for sky & ground split
+    val horizonY = (h * 0.5f + (f.y / (1f - f.y * f.y).coerceAtLeast(0.05f)) * focal * 0.35f)
+      .coerceIn(h * 0.15f, h * 0.72f)
+
+    val skyTop = if (isNight) Color(0xFF151E3B) else Color(0xFF2D6CC0)
+    val skyBottom = if (isNight) Color(0xFF3E4D6B) else Color(0xFFB5D6F4)
+    val groundTop = if (isNight) Color(0xFF283A32) else Color(0xFF42683A)
+    val groundBottom = if (isNight) Color(0xFF1B2722) else Color(0xFF314D2B)
+
+    drawRect(
+      brush = Brush.verticalGradient(listOf(skyTop, skyBottom), startY = 0f, endY = horizonY),
+      size = androidx.compose.ui.geometry.Size(w, horizonY + 2f),
+    )
+    drawRect(
+      brush = Brush.verticalGradient(listOf(groundTop, groundBottom), startY = horizonY, endY = h),
+      topLeft = Offset(0f, horizonY),
+      size = androidx.compose.ui.geometry.Size(w, h - horizonY),
+    )
+
+    fun drawQuad(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, color: Color) {
+      val a = project(p0) ?: return
+      val b = project(p1) ?: return
+      val c = project(p2) ?: return
+      val d = project(p3) ?: return
+      val path = Path().apply {
+        moveTo(a.x, a.y)
+        lineTo(b.x, b.y)
+        lineTo(c.x, c.y)
+        lineTo(d.x, d.y)
+        close()
+      }
+      drawPath(path, color = color)
+    }
+
+    // Track ballast ribbon in segments so near-clip never fails
+    val ballastColor = if (isNight) Color(0xFF4B525C) else Color(0xFF727880)
+    val railColor = if (isNight) Color(0xFFBFC8D6) else Color(0xFFE2E8F0)
+    val sleeperColor = if (isNight) Color(0xFF6B6D6A) else Color(0xFF9A9A94)
+
+    for (seg in -16..10) {
+      val z0 = seg * 14f
+      val z1 = (seg + 1) * 14f
+      drawQuad(Vec3(-2.6f, 0.45f, z0), Vec3(2.6f, 0.45f, z0), Vec3(2.6f, 0.45f, z1), Vec3(-2.6f, 0.45f, z1), ballastColor)
+    }
+
+    // Scrolling concrete sleepers
+    val sleeperOffset = travelMeters % 1.2f
+    for (i in -140..36) {
+      val z = i * 1.2f - sleeperOffset
+      val pL = project(Vec3(-1.32f, 0.56f, z))
+      val pR = project(Vec3(1.32f, 0.56f, z))
+      if (pL != null && pR != null) {
+        drawLine(sleeperColor, Offset(pL.x, pL.y), Offset(pR.x, pR.y), strokeWidth = (180f / pL.depth).coerceIn(1f, 6f))
+      }
+    }
+
+    // Dual steel rails
+    for (seg in -16..10) {
+      val z0 = seg * 14f
+      val z1 = (seg + 1) * 14f
+      listOf(-0.84f, 0.84f).forEach { rx ->
+        val a = project(Vec3(rx, 0.68f, z0))
+        val b = project(Vec3(rx, 0.68f, z1))
+        if (a != null && b != null) {
+          drawLine(railColor, Offset(a.x, a.y), Offset(b.x, b.y), strokeWidth = (120f / a.depth).coerceIn(1.5f, 5f))
+        }
+      }
+    }
+
+    // 25 kV OHE masts
+    if (electrified) {
+      val mastOffset = travelMeters % 38f
+      val mastColor = if (isNight) Color(0xFF5D677A) else Color(0xFF475569)
+      for (m in -4..2) {
+        val mz = m * 38f - mastOffset
+        val base = project(Vec3(-2.85f, 0f, mz))
+        val top = project(Vec3(-2.85f, 6.2f, mz))
+        val armTip = project(Vec3(0.1f, 5.2f, mz))
+        if (base != null && top != null) {
+          drawLine(mastColor, Offset(base.x, base.y), Offset(top.x, top.y), strokeWidth = (140f / base.depth).coerceIn(1.5f, 5f))
+          if (armTip != null) {
+            val mid = project(Vec3(-2.85f, 5.2f, mz))
+            if (mid != null) {
+              drawLine(mastColor, Offset(mid.x, mid.y), Offset(armTip.x, armTip.y), strokeWidth = 2.5f)
+            }
+          }
+        }
+      }
+    }
+
+    // Sort 9 coaches back-to-front relative to camera depth (painter's algorithm)
+    val coachCount = 9
+    val pitch = 15.8f
+    val coachIndices = (0 until coachCount).sortedByDescending { idx ->
+      val cz = -idx * pitch
+      val dx = -camPos.x
+      val dy = 2.2f - camPos.y
+      val dz = cz - camPos.z
+      dx * f.x + dy * f.y + dz * f.z
+    }
+
+    val halfW = 1.46f
+    val halfL = 7.4f
+    val yBottom = 1.25f
+    val yTop = 4.05f
+    val windowColor = if (isNight) Color(0xFFFFCA68) else Color(0xFF1E293B)
+
+    coachIndices.forEach { idx ->
+      val cz = -idx * pitch
+      val isLead = idx == 0
+      val bodyColor = if (isLead && rakeType != RakeType.VANDE_BHARAT) palette.loco else palette.body
+      val zFront = cz + halfL
+      val zBack = cz - halfL
+
+      // Roof
+      drawQuad(
+        Vec3(-halfW, yTop, zBack),
+        Vec3(halfW, yTop, zBack),
+        Vec3(halfW, yTop, zFront),
+        Vec3(-halfW, yTop, zFront),
+        palette.roof,
+      )
+      // Left & Right side walls (only draw facing camera side or both cleanly)
+      val drawLeft = camPos.x <= 0.2f
+      val drawRight = camPos.x >= -0.2f
+      if (drawLeft) {
+        drawQuad(Vec3(-halfW, yBottom, zBack), Vec3(-halfW, yBottom, zFront), Vec3(-halfW, yTop, zFront), Vec3(-halfW, yTop, zBack), bodyColor)
+        drawQuad(Vec3(-halfW - 0.02f, 1.55f, zBack), Vec3(-halfW - 0.02f, 1.55f, zFront), Vec3(-halfW - 0.02f, 2.05f, zFront), Vec3(-halfW - 0.02f, 2.05f, zBack), palette.stripe)
+        drawQuad(Vec3(-halfW - 0.02f, 2.65f, zBack + 0.6f), Vec3(-halfW - 0.02f, 2.65f, zFront - 0.6f), Vec3(-halfW - 0.02f, 3.25f, zFront - 0.6f), Vec3(-halfW - 0.02f, 3.25f, zBack + 0.6f), windowColor)
+      }
+      if (drawRight) {
+        drawQuad(Vec3(halfW, yBottom, zBack), Vec3(halfW, yBottom, zFront), Vec3(halfW, yTop, zFront), Vec3(halfW, yTop, zBack), bodyColor)
+        drawQuad(Vec3(halfW + 0.02f, 1.55f, zBack), Vec3(halfW + 0.02f, 1.55f, zFront), Vec3(halfW + 0.02f, 2.05f, zFront), Vec3(halfW + 0.02f, 2.05f, zBack), palette.stripe)
+        drawQuad(Vec3(halfW + 0.02f, 2.65f, zBack + 0.6f), Vec3(halfW + 0.02f, 2.65f, zFront - 0.6f), Vec3(halfW + 0.02f, 3.25f, zFront - 0.6f), Vec3(halfW + 0.02f, 3.25f, zBack + 0.6f), windowColor)
+      }
+      // Front face on lead loco or rear face
+      if (camPos.z > zFront) {
+        drawQuad(Vec3(-halfW, yBottom, zFront), Vec3(halfW, yBottom, zFront), Vec3(halfW, yTop, zFront), Vec3(-halfW, yTop, zFront), bodyColor)
+        drawQuad(Vec3(-1.1f, 2.7f, zFront + 0.03f), Vec3(1.1f, 2.7f, zFront + 0.03f), Vec3(1.1f, 3.45f, zFront + 0.03f), Vec3(-1.1f, 3.45f, zFront + 0.03f), Color(0xFF0F172A))
+        if (isLead) {
+          val hlL = project(Vec3(-0.85f, 1.95f, zFront + 0.05f))
+          val hlR = project(Vec3(0.85f, 1.95f, zFront + 0.05f))
+          if (hlL != null) drawCircle(Color(0xFFFFF5CC), radius = (90f / hlL.depth).coerceIn(3f, 12f), center = Offset(hlL.x, hlL.y))
+          if (hlR != null) drawCircle(Color(0xFFFFF5CC), radius = (90f / hlR.depth).coerceIn(3f, 12f), center = Offset(hlR.x, hlR.y))
+        }
+      } else if (camPos.z < zBack) {
+        drawQuad(Vec3(-halfW, yBottom, zBack), Vec3(halfW, yBottom, zBack), Vec3(halfW, yTop, zBack), Vec3(-halfW, yTop, zBack), palette.skirt)
+      }
+    }
+  }
+}
+
+private fun cross(a: Vec3, b: Vec3): Vec3 = Vec3(
+  a.y * b.z - a.z * b.y,
+  a.z * b.x - a.x * b.z,
+  a.x * b.y - a.y * b.x,
+)
+
+private fun normalize(v: Vec3): Vec3 {
+  val len = kotlin.math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z).coerceAtLeast(1e-5f)
+  return Vec3(v.x / len, v.y / len, v.z / len)
+}
