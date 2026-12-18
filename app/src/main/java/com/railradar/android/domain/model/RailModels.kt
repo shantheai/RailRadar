@@ -1,0 +1,327 @@
+package com.railradar.android.domain.model
+
+import androidx.compose.runtime.Immutable
+import kotlinx.serialization.Serializable
+
+@Immutable
+@Serializable
+data class GeoPoint(
+  val latitude: Double,
+  val longitude: Double,
+)
+
+enum class RakeType(val displayLabel: String, val locoClass: String) {
+  VANDE_BHARAT("Vande Bharat", "EMU Aero Nose"),
+  RAJDHANI_LHB("Rajdhani LHB", "WAP-7"),
+  SHATABDI_LHB("Shatabdi LHB", "WAP-5"),
+  EXPRESS_LHB("Express LHB", "WAP-7 / WDP-4D"),
+  EXPRESS_ICF("Express ICF", "WAP-4 / WDM-3A"),
+  FREIGHT("Freight", "WAG-12B"),
+}
+
+enum class ElectrificationType(val label: String) {
+  AC_25KV("25 kV AC Electrified"),
+  KONKAN_ELECTRIFIED("Konkan 25 kV AC"),
+  DIESEL_BG("Broad Gauge Diesel"),
+  NARROW_GAUGE("Heritage Narrow Gauge"),
+}
+
+enum class TrainExceptionType(val label: String, val isSevere: Boolean) {
+  NONE("Scheduled", false),
+  CANCELLED("Cancelled", true),
+  PART_CANCELLED("Part-Cancelled", true),
+  DIVERTED("Diverted", false),
+  RESCHEDULED("Rescheduled", false),
+}
+
+@Immutable
+data class LiveTrainTelemetry(
+  val trainNumber: String,
+  val trainName: String,
+  val rakeType: RakeType,
+  val latitude: Double,
+  val longitude: Double,
+  val bearingDegrees: Float,
+  val speedKmh: Int,
+  val delayMinutes: Int,
+  val nextStationCode: String,
+  val nextStationEtaMillis: Long,
+  val platformNumber: String?,
+  val routeProgressRatio: Float,
+  val lastUpdatedMillis: Long,
+  val originCode: String = "",
+  val destinationCode: String = "",
+  val corridorId: String = "",
+  val exceptionType: TrainExceptionType = TrainExceptionType.NONE,
+  val exceptionSummary: String = "",
+  val reroutePolyline: List<GeoPoint> = emptyList(),
+  val isLiveApiFeed: Boolean = false,
+  val elevationMeters: Int = 0,
+  val gradientLabel: String = "",
+)
+
+@Immutable
+data class StationHalt(
+  val stationCode: String,
+  val stationName: String,
+  val scheduledArrival: String,
+  val scheduledDeparture: String,
+  val expectedDelayMinutes: Int,
+  val platformNumber: String,
+  val distanceKm: Int,
+  val dayOffset: Int,
+  val latitude: Double,
+  val longitude: Double,
+  val isPassed: Boolean,
+  val regionalName: String = "",
+)
+
+enum class CoachClass(val code: String, val title: String) {
+  LOCO("LOCO", "Locomotive"),
+  EC("EC", "Executive Chair Car"),
+  CC("CC", "AC Chair Car"),
+  H1("1A", "First AC"),
+  A1("2A", "AC 2-Tier"),
+  B1("3A", "AC 3-Tier"),
+  SL("SL", "Sleeper Class"),
+  GEN("GS", "General Unreserved"),
+  EOG("EOG", "End-on Generation"),
+}
+
+@Immutable
+data class CoachPosition(
+  val positionIndex: Int,
+  val coachCode: String,
+  val coachClass: CoachClass,
+  val berthCount: Int,
+  val occupancyLabel: String,
+)
+
+@Immutable
+data class BerthSlot(
+  val number: Int,
+  val deck: String,
+  val berthType: String,
+  val bayIndex: Int,
+)
+
+@Immutable
+data class CoachLayout(
+  val coachCode: String,
+  val coachClass: CoachClass,
+  val rakeDesign: String,
+  val totalBerths: Int,
+  val berths: List<BerthSlot>,
+)
+
+@Immutable
+data class TrainDetail(
+  val trainNumber: String,
+  val trainName: String,
+  val rakeType: RakeType,
+  val corridorName: String,
+  val electrification: ElectrificationType,
+  val averageSpeedKmh: Int,
+  val maxSpeedKmh: Int,
+  val distanceKm: Int,
+  val halts: List<StationHalt>,
+  val coaches: List<CoachPosition>,
+  val polyline: List<GeoPoint>,
+  val exceptionType: TrainExceptionType = TrainExceptionType.NONE,
+  val exceptionSummary: String = "",
+  val reroutePolyline: List<GeoPoint> = emptyList(),
+  val scenicHighlight: String = "",
+  val maxGradientLabel: String = "",
+)
+
+@Immutable
+data class StationInfo(
+  val code: String,
+  val name: String,
+  val regionalName: String,
+  val zone: String,
+  val state: String,
+  val latitude: Double,
+  val longitude: Double,
+  val platformsCount: Int,
+  val elevationMeters: Int,
+  val isMajorJunction: Boolean,
+)
+
+@Immutable
+data class StationBoardEntry(
+  val trainNumber: String,
+  val trainName: String,
+  val rakeType: RakeType,
+  val originCode: String,
+  val destinationCode: String,
+  val scheduledTimeLabel: String,
+  val etaLabel: String,
+  val delayMinutes: Int,
+  val platformNumber: String,
+  val isArrival: Boolean,
+  val coachCount: Int,
+  val exceptionType: TrainExceptionType = TrainExceptionType.NONE,
+)
+
+@Immutable
+data class PunctualityDayStat(
+  val dayLabel: String,
+  val onTimePercent: Int,
+  val averageDelayMinutes: Int,
+  val sampleCount: Int,
+)
+
+@Immutable
+data class JourneyLogEntry(
+  val id: Long = 0L,
+  val trainNumber: String,
+  val trainName: String,
+  val fromCode: String,
+  val toCode: String,
+  val distanceKm: Int,
+  val loggedAtMillis: Long,
+  val isGpsVerified: Boolean,
+  val rakeType: RakeType,
+  val cellTowerSummary: String = "",
+)
+
+@Immutable
+data class SpottedStationEntry(
+  val stationCode: String,
+  val stationName: String,
+  val spottedAtMillis: Long,
+  val verifiedByGps: Boolean,
+)
+
+@Immutable
+data class DestinationAlarm(
+  val id: Long = 0L,
+  val trainNumber: String,
+  val trainName: String,
+  val targetStationCode: String,
+  val targetStationName: String,
+  val leadMinutes: Int,
+  val triggerAtMillis: Long,
+  val isActive: Boolean,
+  val geofenceLatitude: Double = 0.0,
+  val geofenceLongitude: Double = 0.0,
+  val geofenceRadiusMeters: Float = 10_000f,
+)
+
+@Immutable
+data class PnrRecord(
+  val pnrNumber: String,
+  val trainNumber: String,
+  val trainName: String,
+  val journeyDateLabel: String,
+  val fromCode: String,
+  val toCode: String,
+  val boardingClass: String,
+  val bookingStatus: String,
+  val currentStatus: String,
+  val coachCode: String,
+  val berthNumber: Int,
+  val chartPrepared: Boolean,
+  val lastCheckedMillis: Long,
+  val isDemoSimulated: Boolean = true,
+)
+
+@Immutable
+data class MultiLegItinerary(
+  val id: String,
+  val fromCode: String,
+  val toCode: String,
+  val viaCode: String,
+  val firstTrainNumber: String,
+  val firstTrainName: String,
+  val secondTrainNumber: String,
+  val secondTrainName: String,
+  val layoverMinutes: Int,
+  val totalDurationMinutes: Int,
+  val totalDistanceKm: Int,
+  val transferRiskLabel: String,
+)
+
+@Immutable
+data class RailwayLandmark(
+  val id: String,
+  val name: String,
+  val region: String,
+  val corridorName: String,
+  val latitude: Double,
+  val longitude: Double,
+  val elevationMeters: Int,
+  val engineeringFact: String,
+  val scenicBearing: Float,
+)
+
+@Immutable
+data class MysteryStationChallenge(
+  val dateKey: String,
+  val stationCode: String,
+  val stationName: String,
+  val zone: String,
+  val cluePrimary: String,
+  val clueSecondary: String,
+  val clueElevationAndTrack: String,
+  val options: List<String>,
+  val isSolved: Boolean,
+  val attemptsUsed: Int,
+)
+
+@Immutable
+data class SearchResultItem(
+  val id: String,
+  val title: String,
+  val subtitle: String,
+  val codeOrNumber: String,
+  val isStation: Boolean,
+)
+
+@Immutable
+data class NearbyStationDistance(
+  val station: StationInfo,
+  val distanceKm: Double,
+)
+
+@Immutable
+data class CrossingAlert(
+  val otherTrainNumber: String,
+  val otherTrainName: String,
+  val distanceKm: Double,
+  val closingSpeedKmh: Int,
+)
+
+@Immutable
+data class NearMeSummary(
+  val userPoint: GeoPoint,
+  val radiusKm: Int,
+  val nearestStations: List<NearbyStationDistance>,
+  val distanceToNearestTrackKm: Double,
+  val passingTrains: List<LiveTrainTelemetry>,
+)
+
+@Immutable
+sealed interface CameraMode {
+  data object FreeExplore : CameraMode
+  data class LockedFollow(val trainNumber: String) : CameraMode
+  data class ScenicCabRide(val trainNumber: String, val pitch: Double = 68.0) : CameraMode
+  data class CityOverview(val code: String, val center: GeoPoint, val zoom: Double = 12.2, val bearing: Float = 0f) : CameraMode
+}
+
+enum class RadarFilter(val label: String) {
+  ALL("All"),
+  VANDE_BHARAT("Vande Bharat"),
+  RAJDHANI_SHATABDI("Rajdhani / Shatabdi"),
+  EXPRESS("Express"),
+  DELAYED("Delayed"),
+  EXCEPTIONS("Exceptions"),
+  FASTEST_NOW("Fastest Now"),
+}
+
+enum class DataSourceMode(val label: String) {
+  SIMULATOR_ACTIVE("India Corridor Sim (Demo)"),
+  LIVE_API_CONNECTED("Live API Feed"),
+  OFFLINE_DEAD_RECKONING("Offline Dead-Reckoning"),
+}

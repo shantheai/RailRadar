@@ -8,10 +8,13 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
     <application
         android:name=".RailRadarApp"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
@@ -32,16 +35,42 @@
             </intent-filter>
         </activity>
 
+        <service
+            android:name=".core.location.JourneyForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
+
         <receiver
             android:name=".core.location.DestinationAlarmReceiver"
             android:exported="false" />
 
         <receiver
+            android:name=".core.location.GeofenceAlarmReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".core.location.AlarmDismissReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".core.location.BootAlarmReceiver"
-            android:exported="true">
+            android:exported="true"
+            android:permission="android.permission.RECEIVE_BOOT_COMPLETED">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
             </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".widget.RailJourneyGlanceReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/railradar_widget_info" />
         </receiver>
     </application>
 

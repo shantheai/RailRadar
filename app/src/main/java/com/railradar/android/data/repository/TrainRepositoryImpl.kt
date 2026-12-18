@@ -1,0 +1,246 @@
+package com.railradar.android.data.repository
+
+import android.content.Context
+import com.railradar.android.core.network.NetworkMonitor
+import com.railradar.android.data.local.IndiaRailCatalog
+import com.railradar.android.data.local.PreferencesRepositoryImpl
+import com.railradar.android.data.local.RailSearchFtsEntity
+import com.railradar.android.data.local.TelemetryObservationEntity
+import com.railradar.android.data.local.TrainDao
+import com.railradar.android.data.remote.TelemetryDataSource
+import com.railradar.android.domain.model.CoachClass
+import com.railradar.android.domain.model.CoachLayout
+import com.railradar.android.domain.model.DataSourceMode
+import com.railradar.android.domain.model.ElectrificationType
+import com.railradar.android.domain.model.LiveTrainTelemetry
+import com.railradar.android.domain.model.RakeType
+import com.railradar.android.domain.model.SearchResultItem
+import com.railradar.android.domain.model.TrainDetail
+import com.railradar.android.domain.model.TrainExceptionType
+import com.railradar.android.domain.repository.SyncOutcome
+import com.railradar.android.domain.repository.TrainRepository
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+class TrainRepositoryImpl(
+  private val appContext: Context,
+  private val trainDao: TrainDao,
+  private val telemetryDataSource: TelemetryDataSource,
+  private val preferencesRepository: PreferencesRepositoryImpl,
+  private val networkMonitor: NetworkMonitor,
+) : TrainRepository {
+
+  private val seedMutex = Mutex()
+  private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+  private val dataSourceMode = MutableStateFlow(DataSourceMode.SIMULATOR_ACTIVE)
+  private val istZone = ZoneId.of("Asia/Kolkata")
+
+  @Volatile
+  private var lastObservationRecordedMillis = 0L
+
+  suspend fun ensureSeeded() {
+    seedMutex.withLock {
+      withContext(Dispatchers.IO) {
+        val trains = IndiaRailCatalog.buildSeedTrains(appContext)
+        val stations = IndiaRailCatalog.stations
+        if (trainDao.countTrains() < trains.size || trainDao.countStations() < stations.size) {
+          trainDao.insertTrains(trains)
+          trainDao.insertStations(stations)
+          trainDao.clearFtsEntries()
+          val ftsEntries = buildList {
+            trains.forEach { t ->
+              add(
+                RailSearchFtsEntity(
+                  codeOrNumber = t.trainNumber,
+                  title = "${t.trainNumber} ${t.trainName}",
+                  subtitle = "${t.originCode} -> ${t.destinationCode} · ${t.corridorName}",
+                  isStation = 0,
+                ),
+              )
+            }
+            stations.forEach { s ->
+              val nameDisplay = if (s.regionalName.isNotBlank()) "${s.code} ${s.name} ${s.regionalName}" else "${s.code} ${s.name}"
+              add(
+                RailSearchFtsEntity(
+                  codeOrNumber = s.code,
+                  title = nameDisplay,
+                  subtitle = "${s.zone} · ${s.state} · ${s.platformsCount} PF",
+                  isStation = 1,
+                ),
+              )
+            }
+          }
+          trainDao.insertFtsEntries(ftsEntries)
+        }
+      }
+    }
+  }
+
+  private data class TelemetryStreamConfig(
+    val batterySaver30Fps: Boolean,
+    val apiEndpoint: String,
+    val apiKey: String,
+  )
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  private val sharedLiveTrains: StateFlow<List<LiveTrainTelemetry>> =
+    combine(
+      preferencesRepository.observePreferences()
+        .map { TelemetryStreamConfig(it.batterySaver30Fps, it.customApiEndpoint, it.customApiKey) }
+        .distinctUntilChanged(),
+      networkMonitor.isOnline,
+    ) { config, online -> config to online }
+      .flatMapLatest { (config, online) ->
+        ensureSeeded()
+        val trains = withContext(Dispatchers.IO) { trainDao.getAllTrains() }
+        val intervalMs = if (config.batterySaver30Fps) 33L else 16L
+        telemetryDataSource.streamTelemetry(
+          trains = trains,
+          frameIntervalMillis = intervalMs,
+          apiEndpoint = config.apiEndpoint,
+          apiKey = config.apiKey,
+          isOnline = online,
+        ).map { (mode, frame) ->
+          dataSourceMode.value = mode
+          maybeRecordTelemetryObservations(frame)
+          frame
+        }
+      }
+      .flowOn(Dispatchers.Default)
+      .stateIn(
+        scope = repoScope,
+        started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
+        initialValue = emptyList(),
+      )
+
+  private fun maybeRecordTelemetryObservations(frame: List<LiveTrainTelemetry>) {
+    val now = System.currentTimeMillis()
+    if (frame.isEmpty() || now - lastObservationRecordedMillis < 120_000L) return
+    lastObservationRecordedMillis = now
+    val todayKey = LocalDate.now(istZone).dayOfWeek.name.take(3)
+    val entities = frame.map {
+      TelemetryObservationEntity(
+        stationCode = it.nextStationCode,
+        trainNumber = it.trainNumber,
+        dayKey = todayKey,
+        delayMinutes = it.delayMinutes,
+        recordedAtMillis = now,
+      )
+    }
+    repoScope.launch(Dispatchers.IO) {
+      runCatching { trainDao.insertTelemetryObservations(entities) }
+    }
+  }
+
+  override fun observeLiveTrains(): StateFlow<List<LiveTrainTelemetry>> = sharedLiveTrains
+
+  override fun observeDataSourceMode(): StateFlow<DataSourceMode> = dataSourceMode
+
+  override fun observeLastTelemetryError(): StateFlow<String?> = telemetryDataSource.lastError
+
+  override suspend fun getTrainDetail(trainNumber: String): TrainDetail? = withContext(Dispatchers.IO) {
+    ensureSeeded()
+    val entity = trainDao.getTrainByNumber(trainNumber) ?: return@withContext null
+    val liveProgress = sharedLiveTrains.value.firstOrNull { it.trainNumber == trainNumber }?.routeProgressRatio
+      ?: entity.initialProgressRatio
+    val rakeType = runCatching { RakeType.valueOf(entity.rakeType) }.getOrDefault(RakeType.EXPRESS_LHB)
+    val elec = runCatching { ElectrificationType.valueOf(entity.electrification) }
+      .getOrDefault(ElectrificationType.AC_25KV)
+    val excType = runCatching { TrainExceptionType.valueOf(entity.exceptionType) }
+      .getOrDefault(TrainExceptionType.NONE)
+    TrainDetail(
+      trainNumber = entity.trainNumber,
+      trainName = entity.trainName,
+      rakeType = rakeType,
+      corridorName = entity.corridorName,
+      electrification = elec,
+      averageSpeedKmh = entity.averageSpeedKmh,
+      maxSpeedKmh = entity.maxSpeedKmh,
+      distanceKm = entity.distanceKm,
+      halts = IndiaRailCatalog.decodeHalts(entity.haltsJson, liveProgress),
+      coaches = IndiaRailCatalog.decodeCoaches(entity.coachesJson),
+      polyline = IndiaRailCatalog.decodePolyline(entity.polylineJson),
+      exceptionType = excType,
+      exceptionSummary = entity.exceptionSummary,
+      reroutePolyline = IndiaRailCatalog.decodePolyline(entity.reroutePolylineJson),
+      scenicHighlight = entity.scenicHighlight,
+      maxGradientLabel = entity.maxGradientLabel,
+    )
+  }
+
+  override suspend fun getCoachLayout(
+    coachCode: String,
+    coachClass: CoachClass,
+    rakeIsLhb: Boolean,
+  ): CoachLayout = withContext(Dispatchers.Default) {
+    IndiaRailCatalog.generateCoachLayout(coachCode, coachClass, rakeIsLhb)
+  }
+
+  override suspend fun searchIndex(query: String): List<SearchResultItem> = withContext(Dispatchers.IO) {
+    ensureSeeded()
+    val trimmed = query.trim().replace(Regex("[^\\p{L}\\p{N} ]"), "")
+    if (trimmed.isBlank()) return@withContext emptyList()
+
+    val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotBlank() }
+    val escapedFts = tokens.joinToString(" ") { token -> "\"$token*\"" }
+    val rows = runCatching {
+      trainDao.searchFts(escapedFts)
+    }.getOrElse { emptyList() }
+      .ifEmpty {
+        trainDao.searchLikeFallback("%$trimmed%")
+      }
+
+    rows.map { fts ->
+      SearchResultItem(
+        id = "${fts.isStation}_${fts.codeOrNumber}",
+        title = fts.title,
+        subtitle = fts.subtitle,
+        codeOrNumber = fts.codeOrNumber,
+        isStation = fts.isStation == 1,
+      )
+    }
+  }
+
+  override suspend fun refreshTelemetryCache(): SyncOutcome = withContext(Dispatchers.IO) {
+    ensureSeeded()
+    if (!networkMonitor.checkCurrentlyOnline()) {
+      return@withContext SyncOutcome.Offline("Device is offline; serving bundled offline Indian Railways catalog")
+    }
+    var currentPrefs: com.railradar.android.domain.repository.UserPreferencesState? = null
+    val collectJob = repoScope.launch {
+      preferencesRepository.observePreferences().collect { currentPrefs = it }
+    }
+    // Wait briefly until first DataStore value is available
+    var attempts = 0
+    while (currentPrefs == null && attempts < 10) {
+      kotlinx.coroutines.delay(15L)
+      attempts++
+    }
+    collectJob.cancel()
+
+    val endpoint = currentPrefs?.customApiEndpoint.orEmpty()
+    val apiKey = currentPrefs?.customApiKey.orEmpty()
+    val outcome = telemetryDataSource.fetchSyncSnapshot(endpoint, apiKey)
+    if (outcome is SyncOutcome.Success || outcome is SyncOutcome.NotModified) {
+      preferencesRepository.updateLastSyncMillis(System.currentTimeMillis())
+    }
+    outcome
+  }
+}

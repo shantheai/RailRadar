@@ -70,6 +70,10 @@ jobs:
           fi
           echo "debug.keystore is present."
 
+      - name: Run unit tests and lint
+        id: test_and_lint
+        run: gradle :app:testDebugUnitTest :app:lintDebug --stacktrace --no-daemon
+
       - name: Build debug APK
         id: build
         run: gradle :app:assembleDebug --stacktrace --no-daemon

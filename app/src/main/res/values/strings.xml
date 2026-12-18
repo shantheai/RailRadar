@@ -16,4 +16,7 @@
     <string name="action_sync_cache">Sync offline cache</string>
     <string name="alarm_channel_name">Destination Arrival Alarms</string>
     <string name="alarm_channel_desc">Wake-up alerts before your train reaches the selected destination station.</string>
+    <string name="journey_channel_name">Live Journey Tracker</string>
+    <string name="journey_channel_desc">Ongoing live train speed, delay, next station, and platform updates.</string>
+    <string name="widget_desc">Live active Indian Railways train telemetry, speed, delay, and next station platform.</string>
 </resources>

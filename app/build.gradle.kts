@@ -9,15 +9,15 @@ plugins {
 }
 
 android {
-  namespace = "com.example"
-  compileSdk { version = release(37) { minorApiLevel = 0 } }
+  namespace = "com.railradar.android"
+  compileSdk = 36
 
   defaultConfig {
-    applicationId = "com.aistudio.railradar.kr9mpx"
-    minSdk = 24
-    targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    applicationId = "com.railradar.android"
+    minSdk = 29
+    targetSdk = 36
+    versionCode = 2
+    versionName = "1.1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -43,7 +43,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -99,6 +100,9 @@ dependencies {
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.datastore.preferences)
+  implementation(libs.androidx.glance)
+  implementation(libs.androidx.glance.appwidget)
+  implementation(libs.androidx.glance.material3)
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.lifecycle.viewmodel.compose)

@@ -1,0 +1,57 @@
+package com.railradar.android.feature.radar
+
+import androidx.compose.runtime.Immutable
+import com.railradar.android.core.designsystem.LightingMode
+import com.railradar.android.domain.model.CameraMode
+import com.railradar.android.domain.model.CoachLayout
+import com.railradar.android.domain.model.CrossingAlert
+import com.railradar.android.domain.model.DataSourceMode
+import com.railradar.android.domain.model.GeoPoint
+import com.railradar.android.domain.model.LiveTrainTelemetry
+import com.railradar.android.domain.model.NearMeSummary
+import com.railradar.android.domain.model.RadarFilter
+import com.railradar.android.domain.model.SearchResultItem
+import com.railradar.android.domain.model.StationInfo
+import com.railradar.android.domain.model.TrainDetail
+import com.railradar.android.map3d.CorridorTrackLine
+
+@Immutable
+data class RadarUiState(
+  val trains: List<LiveTrainTelemetry> = emptyList(),
+  val allTrains: List<LiveTrainTelemetry> = emptyList(),
+  val corridors: List<CorridorTrackLine> = emptyList(),
+  val trainRoutes: Map<String, List<GeoPoint>> = emptyMap(),
+  val stations: List<StationInfo> = emptyList(),
+  val selectedFilter: RadarFilter = RadarFilter.ALL,
+  val searchQuery: String = "",
+  val searchResults: List<SearchResultItem> = emptyList(),
+  val selectedTrainNumber: String? = null,
+  val selectedTrainDetail: TrainDetail? = null,
+  val selectedCoachCode: String? = null,
+  val selectedCoachLayout: CoachLayout? = null,
+  val highlightedPnrCoach: String? = null,
+  val highlightedPnrBerth: Int? = null,
+  val crossingAlert: CrossingAlert? = null,
+  val cameraMode: CameraMode = CameraMode.FreeExplore,
+  val dataSourceMode: DataSourceMode = DataSourceMode.SIMULATOR_ACTIVE,
+  val lastTelemetryError: String? = null,
+  val isOnline: Boolean = true,
+  val lightingMode: LightingMode = LightingMode.AUTO_IST,
+  val batterySaver30Fps: Boolean = false,
+  val customApiEndpoint: String = "",
+  val customApiKey: String = "",
+  val apiConfigError: String? = null,
+  val lastSyncMillis: Long = 0L,
+  val hasRequestedInitialLocation: Boolean = false,
+  val hasLocationPermission: Boolean = false,
+  val showRegionalNames: Boolean = true,
+  val activeJourneyTrainNumber: String = "",
+  val nearMeRadiusKm: Int = 25,
+  val nearMeSummary: NearMeSummary? = null,
+  val showNearMeSheet: Boolean = false,
+  val showSettingsSheet: Boolean = false,
+  val statusBannerMessage: String? = null,
+) {
+  val selectedTrain: LiveTrainTelemetry?
+    get() = selectedTrainNumber?.let { no -> allTrains.firstOrNull { it.trainNumber == no } }
+}

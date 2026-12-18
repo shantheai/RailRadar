@@ -1,0 +1,358 @@
+package com.railradar.android.data.repository
+
+import com.railradar.android.core.network.NetworkMonitor
+import com.railradar.android.data.local.IndiaRailCatalog
+import com.railradar.android.data.local.MysteryProgressEntity
+import com.railradar.android.data.local.PassportDao
+import com.railradar.android.data.local.PnrRecordEntity
+import com.railradar.android.data.local.PreferencesRepositoryImpl
+import com.railradar.android.data.local.TrainDao
+import com.railradar.android.data.remote.TelemetryDataSource
+import com.railradar.android.domain.model.MultiLegItinerary
+import com.railradar.android.domain.model.MysteryStationChallenge
+import com.railradar.android.domain.model.PnrRecord
+import com.railradar.android.domain.model.PunctualityDayStat
+import com.railradar.android.domain.model.RailwayLandmark
+import com.railradar.android.domain.model.RakeType
+import com.railradar.android.domain.model.StationBoardEntry
+import com.railradar.android.domain.model.StationInfo
+import com.railradar.android.domain.model.TrainExceptionType
+import com.railradar.android.domain.repository.StationRepository
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.util.Locale
+import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+
+class StationRepositoryImpl(
+  private val trainDao: TrainDao,
+  private val passportDao: PassportDao,
+  private val trainRepository: TrainRepositoryImpl,
+  private val preferencesRepository: PreferencesRepositoryImpl,
+  private val telemetryDataSource: TelemetryDataSource,
+  private val networkMonitor: NetworkMonitor,
+) : StationRepository {
+
+  private val istZone = ZoneId.of("Asia/Kolkata")
+  private val pnrRegex = Regex("^\\d{10}$")
+
+  override fun observeStations(): Flow<List<StationInfo>> {
+    return trainDao.observeAllStations().map { list ->
+      list.map {
+        StationInfo(
+          code = it.code,
+          name = it.name,
+          regionalName = it.regionalName,
+          zone = it.zone,
+          state = it.state,
+          latitude = it.latitude,
+          longitude = it.longitude,
+          platformsCount = it.platformsCount,
+          elevationMeters = it.elevationMeters,
+          isMajorJunction = it.isMajorJunction,
+        )
+      }
+    }
+  }
+
+  override suspend fun getStationBoard(stationCode: String, windowHours: Int): List<StationBoardEntry> =
+    withContext(Dispatchers.IO) {
+      trainRepository.ensureSeeded()
+      val allTrains = trainDao.getAllTrains()
+      val upper = stationCode.trim().uppercase(Locale.US)
+      val nowIst = ZonedDateTime.now(istZone)
+      val nowMinutesOfDay = nowIst.hour * 60 + nowIst.minute
+      val maxWindowMinutes = windowHours.coerceIn(2, 24) * 60
+
+      val matched = allTrains.mapNotNull { train ->
+        val halts = IndiaRailCatalog.decodeHalts(train.haltsJson, train.initialProgressRatio)
+        val haltIndex = halts.indexOfFirst { it.stationCode.equals(upper, ignoreCase = true) }
+        if (haltIndex < 0) return@mapNotNull null
+
+        val halt = halts[haltIndex]
+        val isTerminalArrival = haltIndex == halts.lastIndex || halt.scheduledDeparture == "--"
+        val scheduledStr = if (isTerminalArrival) halt.scheduledArrival else halt.scheduledDeparture
+        val scheduledMin = parseMinutesOfDay(scheduledStr) ?: return@mapNotNull null
+        val etaMin = (scheduledMin + halt.expectedDelayMinutes + 1440) % 1440
+
+        // Delta ahead in minutes wrapping around midnight (also include up to 20 min recently arrived/due)
+        val signedDelta = ((etaMin - nowMinutesOfDay + 1440 + 20) % 1440) - 20
+        if (signedDelta > maxWindowMinutes) return@mapNotNull null
+
+        val coaches = IndiaRailCatalog.decodeCoaches(train.coachesJson)
+        val rakeType = runCatching { RakeType.valueOf(train.rakeType) }.getOrDefault(RakeType.EXPRESS_LHB)
+        val exceptionType = runCatching { TrainExceptionType.valueOf(train.exceptionType) }
+          .getOrDefault(TrainExceptionType.NONE)
+
+        signedDelta to StationBoardEntry(
+          trainNumber = train.trainNumber,
+          trainName = train.trainName,
+          rakeType = rakeType,
+          originCode = train.originCode,
+          destinationCode = train.destinationCode,
+          scheduledTimeLabel = scheduledStr,
+          etaLabel = adjustTimeLabel(scheduledStr, halt.expectedDelayMinutes),
+          delayMinutes = halt.expectedDelayMinutes,
+          platformNumber = halt.platformNumber,
+          isArrival = isTerminalArrival,
+          coachCount = coaches.size,
+          exceptionType = exceptionType,
+        )
+      }
+
+      matched.sortedBy { it.first }.map { it.second }
+    }
+
+  private fun parseMinutesOfDay(hhMm: String): Int? {
+    val parts = hhMm.split(":")
+    if (parts.size != 2) return null
+    val h = parts[0].toIntOrNull() ?: return null
+    val m = parts[1].toIntOrNull() ?: return null
+    return (h.coerceIn(0, 23) * 60) + m.coerceIn(0, 59)
+  }
+
+  private fun adjustTimeLabel(hhMm: String, delayMinutes: Int): String {
+    val base = parseMinutesOfDay(hhMm) ?: return hhMm
+    val total = (base + delayMinutes + 1440) % (24 * 60)
+    return String.format(Locale.US, "%02d:%02d", total / 60, total % 60)
+  }
+
+  override suspend fun getSevenDayPunctuality(stationCode: String): List<PunctualityDayStat> =
+    withContext(Dispatchers.IO) {
+      val observations = trainDao.getObservationsForStation(stationCode.trim().uppercase(Locale.US))
+      if (observations.isEmpty()) return@withContext emptyList()
+
+      val byDay = observations.groupBy { it.dayKey.take(3).uppercase(Locale.US) }
+      val labels = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+      labels.mapNotNull { label ->
+        val dayItems = byDay[label.uppercase(Locale.US)] ?: return@mapNotNull null
+        val onTimeCount = dayItems.count { it.delayMinutes <= 4 }
+        val pct = ((onTimeCount * 100f) / dayItems.size.toFloat()).toInt().coerceIn(0, 100)
+        val avgDelay = (dayItems.sumOf { it.delayMinutes }.toFloat() / dayItems.size.toFloat()).toInt()
+        PunctualityDayStat(
+          dayLabel = label,
+          onTimePercent = pct,
+          averageDelayMinutes = avgDelay,
+          sampleCount = dayItems.size,
+        )
+      }
+    }
+
+  override suspend fun getLandmarks(): List<RailwayLandmark> = IndiaRailCatalog.landmarks
+
+  override suspend fun getMultiLegItineraries(
+    fromCode: String,
+    toCode: String,
+  ): List<MultiLegItinerary> = withContext(Dispatchers.IO) {
+    trainRepository.ensureSeeded()
+    val from = fromCode.trim().uppercase(Locale.US)
+    val to = toCode.trim().uppercase(Locale.US)
+    if (from.isBlank() || to.isBlank() || from == to) return@withContext emptyList()
+
+    val trains = trainDao.getAllTrains()
+    val haltsByTrain = trains.associate { t ->
+      t to IndiaRailCatalog.decodeHalts(t.haltsJson, 0f)
+    }
+
+    val results = mutableListOf<MultiLegItinerary>()
+    for ((firstTrain, firstHalts) in haltsByTrain) {
+      val fromIdx = firstHalts.indexOfFirst { it.stationCode == from }
+      if (fromIdx < 0) continue
+      val fromDepMin = parseMinutesOfDay(firstHalts[fromIdx].scheduledDeparture) ?: continue
+      val fromAbsMin = fromDepMin + (firstHalts[fromIdx].dayOffset * 1440)
+
+      for (viaIdx in (fromIdx + 1) until firstHalts.size) {
+        val viaHalt = firstHalts[viaIdx]
+        val viaArrMin = parseMinutesOfDay(viaHalt.scheduledArrival)
+          ?: parseMinutesOfDay(viaHalt.scheduledDeparture)
+          ?: continue
+        val leg1ArrAbsMin = viaArrMin + (viaHalt.dayOffset * 1440)
+        val leg1Min = (leg1ArrAbsMin - fromAbsMin).let { if (it < 0) it + 1440 else it }
+
+        for ((secondTrain, secondHalts) in haltsByTrain) {
+          if (firstTrain.trainNumber == secondTrain.trainNumber) continue
+          val viaIdx2 = secondHalts.indexOfFirst { it.stationCode == viaHalt.stationCode }
+          val toIdx = secondHalts.indexOfFirst { it.stationCode == to }
+          if (viaIdx2 >= 0 && toIdx > viaIdx2) {
+            val leg2DepMin = parseMinutesOfDay(secondHalts[viaIdx2].scheduledDeparture)
+              ?: parseMinutesOfDay(secondHalts[viaIdx2].scheduledArrival)
+              ?: continue
+            val toArrMin = parseMinutesOfDay(secondHalts[toIdx].scheduledArrival)
+              ?: parseMinutesOfDay(secondHalts[toIdx].scheduledDeparture)
+              ?: continue
+
+            val layoverMin = (leg2DepMin - viaArrMin + 1440) % 1440
+            if (layoverMin !in 30..360) continue
+
+            val leg2DepAbsMin = leg2DepMin + (secondHalts[viaIdx2].dayOffset * 1440)
+            val leg2ArrAbsMin = toArrMin + (secondHalts[toIdx].dayOffset * 1440)
+            val leg2Min = (leg2ArrAbsMin - leg2DepAbsMin).let { if (it < 0) it + 1440 else it }
+
+            val leg1Km = (viaHalt.distanceKm - firstHalts[fromIdx].distanceKm).coerceAtLeast(10)
+            val leg2Km = (secondHalts[toIdx].distanceKm - secondHalts[viaIdx2].distanceKm).coerceAtLeast(10)
+            val risk = when {
+              layoverMin < 55 -> "Tight transfer (<55m)"
+              layoverMin < 110 -> "Balanced buffer"
+              else -> "Safe connection"
+            }
+
+            results.add(
+              MultiLegItinerary(
+                id = "${firstTrain.trainNumber}_${viaHalt.stationCode}_${secondTrain.trainNumber}",
+                fromCode = from,
+                toCode = to,
+                viaCode = viaHalt.stationCode,
+                firstTrainNumber = firstTrain.trainNumber,
+                firstTrainName = firstTrain.trainName,
+                secondTrainNumber = secondTrain.trainNumber,
+                secondTrainName = secondTrain.trainName,
+                layoverMinutes = layoverMin,
+                totalDurationMinutes = leg1Min + layoverMin + leg2Min,
+                totalDistanceKm = leg1Km + leg2Km,
+                transferRiskLabel = risk,
+              ),
+            )
+          }
+        }
+      }
+    }
+
+    results
+      .distinctBy { it.viaCode }
+      .sortedBy { it.totalDurationMinutes }
+      .take(6)
+  }
+
+  override suspend fun lookupPnr(pnrNumber: String): Result<PnrRecord> = withContext(Dispatchers.IO) {
+    val clean = pnrNumber.trim()
+    if (!pnrRegex.matches(clean)) {
+      return@withContext Result.failure(
+        IllegalArgumentException("PNR must be exactly 10 numeric digits"),
+      )
+    }
+
+    trainRepository.ensureSeeded()
+    val prefs = preferencesRepository.observePreferences().first()
+    if (prefs.customApiEndpoint.isNotBlank() && networkMonitor.checkCurrentlyOnline()) {
+      val remoteResult = telemetryDataSource.fetchRemotePnr(
+        apiEndpoint = prefs.customApiEndpoint,
+        apiKey = prefs.customApiKey,
+        pnrNumber = clean,
+      )
+      remoteResult.onSuccess { dto ->
+        val entity = PnrRecordEntity(
+          pnrNumber = clean,
+          trainNumber = dto.trainNumber,
+          trainName = dto.trainName,
+          journeyDateLabel = dto.journeyDateLabel,
+          fromCode = dto.fromCode,
+          toCode = dto.toCode,
+          boardingClass = dto.boardingClass,
+          bookingStatus = dto.bookingStatus,
+          currentStatus = dto.currentStatus,
+          coachCode = dto.coachCode,
+          berthNumber = dto.berthNumber,
+          chartPrepared = dto.chartPrepared,
+          lastCheckedMillis = System.currentTimeMillis(),
+          isDemoSimulated = false,
+        )
+        passportDao.upsertPnr(entity)
+        return@withContext Result.success(entity.toDomain())
+      }
+    }
+
+    val existing = passportDao.getPnr(clean)
+    val trains = trainDao.getAllTrains()
+    val entity = existing ?: IndiaRailCatalog.demoFallbackPnrRecord(clean, trains).also {
+      passportDao.upsertPnr(it)
+    }
+    Result.success(entity.toDomain())
+  }
+
+  override suspend fun getSavedPnrs(): Flow<List<PnrRecord>> {
+    return passportDao.observeSavedPnrs().map { list -> list.map { it.toDomain() } }
+  }
+
+  override suspend fun getDailyMysteryChallenge(): MysteryStationChallenge = withContext(Dispatchers.IO) {
+    trainRepository.ensureSeeded()
+    val todayIst = LocalDate.now(istZone)
+    preferencesRepository.syncMysteryStreakForDate(todayIst)
+
+    val dateKey = todayIst.toString()
+    val pool = IndiaRailCatalog.mysteryPool
+    val idx = abs(dateKey.hashCode()) % pool.size
+    val picked = pool[idx]
+    val allStations = IndiaRailCatalog.stations
+    val st = allStations.firstOrNull { it.code == picked.first } ?: allStations.first()
+    val progress = passportDao.getMysteryProgress(dateKey)
+
+    // Pick 3 diverse stations across the pan-India catalog (never fixed to the same 3 cities)
+    val distractors = allStations
+      .filter { it.code != st.code }
+      .sortedBy { abs((it.code + dateKey + st.code).hashCode()) }
+      .take(3)
+      .map { "${it.code} · ${it.name}" }
+
+    val correctOption = "${st.code} · ${st.name}"
+    val options = (distractors + correctOption).sortedBy { abs((it + dateKey).hashCode()) }
+
+    MysteryStationChallenge(
+      dateKey = dateKey,
+      stationCode = st.code,
+      stationName = st.name,
+      zone = st.zone,
+      cluePrimary = picked.second,
+      clueSecondary = picked.third,
+      clueElevationAndTrack = "${st.zone} Zone · ${st.elevationMeters}m ASL · ${st.platformsCount} Platforms",
+      options = options,
+      isSolved = progress?.isSolved == true,
+      attemptsUsed = progress?.attemptsUsed ?: 0,
+    )
+  }
+
+  override suspend fun submitMysteryGuess(dateKey: String, guessedCode: String): MysteryStationChallenge {
+    val challenge = getDailyMysteryChallenge()
+    val extractedCode = guessedCode.substringBefore(" · ").trim().uppercase(Locale.US)
+    val solvedNow = extractedCode == challenge.stationCode
+    val nextAttempts = challenge.attemptsUsed + 1
+    withContext(Dispatchers.IO) {
+      passportDao.upsertMysteryProgress(
+        MysteryProgressEntity(
+          dateKey = dateKey,
+          stationCode = challenge.stationCode,
+          isSolved = challenge.isSolved || solvedNow,
+          attemptsUsed = nextAttempts,
+        ),
+      )
+      if (solvedNow && !challenge.isSolved) {
+        preferencesRepository.recordMysterySolved(LocalDate.now(istZone))
+      }
+    }
+    return challenge.copy(
+      isSolved = challenge.isSolved || solvedNow,
+      attemptsUsed = nextAttempts,
+    )
+  }
+
+  private fun PnrRecordEntity.toDomain() = PnrRecord(
+    pnrNumber = pnrNumber,
+    trainNumber = trainNumber,
+    trainName = trainName,
+    journeyDateLabel = journeyDateLabel,
+    fromCode = fromCode,
+    toCode = toCode,
+    boardingClass = boardingClass,
+    bookingStatus = bookingStatus,
+    currentStatus = currentStatus,
+    coachCode = coachCode,
+    berthNumber = berthNumber,
+    chartPrepared = chartPrepared,
+    lastCheckedMillis = lastCheckedMillis,
+    isDemoSimulated = isDemoSimulated,
+  )
+}
