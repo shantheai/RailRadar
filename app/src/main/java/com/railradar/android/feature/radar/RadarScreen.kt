@@ -5,9 +5,6 @@ import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -17,9 +14,7 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -38,12 +33,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.ConfirmationNumber
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Route
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Train
@@ -70,7 +66,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -96,10 +91,10 @@ import com.railradar.android.feature.traindetail.TrainDetailSheet
 import com.railradar.android.map3d.MapRadarController
 import java.util.Locale
 
-private enum class SheetTab(val label: String) {
-  EXPLORE("Explore"),
-  NEARBY("Nearby"),
-  SAVED("Saved"),
+private enum class HubTab(val label: String) {
+  CORRIDORS("Live Corridors"),
+  MY_STATION("My Station"),
+  LOGBOOK("Logbook"),
 }
 
 private data class QuickJumpTarget(
@@ -131,7 +126,7 @@ fun RadarScreen(
   val ext = LocalRailRadarColors.current
   val reducedMotion = LocalReducedMotion.current
   var pendingRecenter by remember { mutableStateOf(false) }
-  var selectedSheetTab by remember { mutableIntStateOf(0) }
+  var selectedHubTab by remember { mutableIntStateOf(0) }
   var sheetExpanded by remember { mutableStateOf(false) }
   var dragAccumulator by remember { mutableFloatStateOf(0f) }
   var showCreditsDialog by remember { mutableStateOf(false) }
@@ -192,7 +187,7 @@ fun RadarScreen(
 
   Box(modifier = modifier.fillMaxSize()) {
     if (!state.is3DSceneActive) {
-      // Single-row compact Dark Glass Top Bar (Zero Overflow)
+      // Single-Row Cab Instrument Header
       Column(
         modifier = Modifier
           .align(Alignment.TopCenter)
@@ -207,7 +202,7 @@ fun RadarScreen(
           horizontalArrangement = Arrangement.SpaceBetween,
         ) {
           LiquidGlassSurface(
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(16.dp),
             onClick = { viewModel.openFilterSheet(true) },
             modifier = Modifier
               .weight(1f, fill = false)
@@ -240,7 +235,7 @@ fun RadarScreen(
                   )
                   Text(
                     text = if (state.selectedFilter == RadarFilter.ALL) {
-                      "${state.trains.size} trains"
+                      "${state.trains.size} live"
                     } else {
                       "${state.trains.size} · ${state.selectedFilter.label}"
                     },
@@ -254,7 +249,7 @@ fun RadarScreen(
               Icon(
                 imageVector = Icons.Outlined.KeyboardArrowDown,
                 contentDescription = "Filter live trains",
-                tint = ext.onSurfaceMuted,
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(18.dp),
               )
             }
@@ -265,7 +260,7 @@ fun RadarScreen(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
           ) {
             LiquidGlassSurface(
-              shape = CircleShape,
+              shape = RoundedCornerShape(16.dp),
               onClick = {
                 viewModel.setLightingMode(
                   if (ext.isDark) LightingMode.DAYLIGHT_ATLAS else LightingMode.NIGHT_CAB,
@@ -283,7 +278,7 @@ fun RadarScreen(
                 Icon(
                   imageVector = Icons.Outlined.Schedule,
                   contentDescription = null,
-                  tint = ext.onSurfaceMuted,
+                  tint = MaterialTheme.colorScheme.primary,
                   modifier = Modifier.size(15.dp),
                 )
                 Text(
@@ -291,17 +286,11 @@ fun RadarScreen(
                   style = TelemetryNumericStyle.copy(fontSize = 12.sp),
                   color = MaterialTheme.colorScheme.onSurface,
                 )
-                Icon(
-                  imageVector = Icons.Outlined.KeyboardArrowDown,
-                  contentDescription = "Switch Day or Night map theme",
-                  tint = ext.onSurfaceMuted,
-                  modifier = Modifier.size(16.dp),
-                )
               }
             }
 
             LiquidGlassSurface(
-              shape = CircleShape,
+              shape = RoundedCornerShape(16.dp),
               modifier = Modifier.testTag("top_filter_button"),
             ) {
               IconButton(onClick = { viewModel.openFilterSheet(true) }) {
@@ -314,7 +303,7 @@ fun RadarScreen(
             }
 
             LiquidGlassSurface(
-              shape = CircleShape,
+              shape = RoundedCornerShape(16.dp),
               modifier = Modifier.testTag("radar_settings_button"),
             ) {
               IconButton(onClick = { viewModel.openSettings(true) }) {
@@ -380,9 +369,9 @@ fun RadarScreen(
         }
       }
 
-      // Pinned Middle-Right 3-Button Vertical Frosted Glass Control Rail (Never Clipped)
+      // Pinned Middle-Right 3-Button Vertical Instrument Control Rail
       LiquidGlassSurface(
-        shape = RoundedCornerShape(26.dp),
+        shape = RoundedCornerShape(18.dp),
         modifier = Modifier
           .align(Alignment.CenterEnd)
           .padding(end = 12.dp, bottom = 90.dp)
@@ -411,10 +400,7 @@ fun RadarScreen(
             )
           }
 
-          HorizontalDivider(
-            color = ext.glassStroke,
-            modifier = Modifier.width(28.dp),
-          )
+          HorizontalDivider(color = ext.glassStroke, modifier = Modifier.width(28.dp))
 
           IconButton(
             onClick = { requestLocationAndCenter() },
@@ -428,10 +414,7 @@ fun RadarScreen(
             )
           }
 
-          HorizontalDivider(
-            color = ext.glassStroke,
-            modifier = Modifier.width(28.dp),
-          )
+          HorizontalDivider(color = ext.glassStroke, modifier = Modifier.width(28.dp))
 
           IconButton(
             onClick = {
@@ -450,7 +433,7 @@ fun RadarScreen(
         }
       }
 
-      // Draggable Dark Bottom Sheet Hub + Clickable Attribution Strip cleanly above it
+      // Original RailRadar Bottom Hub (Obsidian Carbon + Signal Amber)
       if (state.selectedTrain == null) {
         Column(
           modifier = Modifier
@@ -465,7 +448,7 @@ fun RadarScreen(
             modifier = Modifier.padding(end = 12.dp, bottom = 6.dp),
           ) {
             Text(
-              text = "© OpenStreetMap · OpenFreeMap · Credits",
+              text = "© OpenStreetMap · OpenFreeMap",
               style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
               color = ext.onSurfaceMuted,
               modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -473,7 +456,7 @@ fun RadarScreen(
           }
 
           Surface(
-            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
             border = BorderStroke(1.dp, ext.glassStroke),
             modifier = Modifier
@@ -486,7 +469,6 @@ fun RadarScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
               verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-              // Drag handle
               Box(
                 modifier = Modifier
                   .fillMaxWidth()
@@ -516,14 +498,14 @@ fun RadarScreen(
                 )
               }
 
-              // Search bar + Electric Blue filter square button
+              // Search bar + Signal Amber Filter Square
               Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
               ) {
                 Surface(
-                  shape = RoundedCornerShape(14.dp),
+                  shape = RoundedCornerShape(12.dp),
                   color = ext.surfaceElevated,
                   border = BorderStroke(1.dp, ext.glassStroke),
                   modifier = Modifier
@@ -541,13 +523,13 @@ fun RadarScreen(
                     Icon(
                       imageVector = Icons.Outlined.Search,
                       contentDescription = "Search trains or stations",
-                      tint = ext.onSurfaceMuted,
+                      tint = MaterialTheme.colorScheme.primary,
                       modifier = Modifier.size(20.dp),
                     )
                     Box(modifier = Modifier.weight(1f)) {
                       if (state.searchQuery.isEmpty()) {
                         Text(
-                          text = "Search train, station, or PNR",
+                          text = "Search train no., station code, or PNR",
                           style = MaterialTheme.typography.bodyMedium,
                           color = ext.onSurfaceMuted,
                           maxLines = 1,
@@ -584,7 +566,7 @@ fun RadarScreen(
 
                 Surface(
                   onClick = { viewModel.openFilterSheet(true) },
-                  shape = RoundedCornerShape(14.dp),
+                  shape = RoundedCornerShape(12.dp),
                   color = MaterialTheme.colorScheme.primary,
                   modifier = Modifier
                     .size(48.dp)
@@ -594,7 +576,7 @@ fun RadarScreen(
                     Icon(
                       imageVector = Icons.Outlined.Tune,
                       contentDescription = "Filter map trains",
-                      tint = Color.White,
+                      tint = MaterialTheme.colorScheme.onPrimary,
                       modifier = Modifier.size(20.dp),
                     )
                   }
@@ -606,7 +588,7 @@ fun RadarScreen(
                   modifier = Modifier
                     .fillMaxWidth()
                     .testTag("search_results_dropdown"),
-                  shape = RoundedCornerShape(14.dp),
+                  shape = RoundedCornerShape(12.dp),
                   color = ext.surfaceElevated,
                   border = BorderStroke(1.dp, ext.glassStroke),
                 ) {
@@ -655,39 +637,41 @@ fun RadarScreen(
                 }
               }
 
-              // 3 Underlined Tabs: Explore | Nearby | Saved
+              // 3 Original Hub Tabs: Live Corridors | My Station | Logbook
               Row(modifier = Modifier.fillMaxWidth()) {
-                SheetTab.entries.forEachIndexed { idx, tab ->
-                  val active = selectedSheetTab == idx
+                HubTab.entries.forEachIndexed { idx, tab ->
+                  val active = selectedHubTab == idx
                   val icon = when (tab) {
-                    SheetTab.EXPLORE -> Icons.Outlined.Explore
-                    SheetTab.NEARBY -> Icons.Outlined.MyLocation
-                    SheetTab.SAVED -> Icons.Outlined.BookmarkBorder
+                    HubTab.CORRIDORS -> Icons.Outlined.Route
+                    HubTab.MY_STATION -> Icons.Outlined.MyLocation
+                    HubTab.LOGBOOK -> Icons.Outlined.BookmarkBorder
                   }
                   Column(
                     modifier = Modifier
                       .weight(1f)
                       .minimumInteractiveComponentSize()
-                      .clickable { selectedSheetTab = idx },
+                      .clickable { selectedHubTab = idx },
                     horizontalAlignment = Alignment.CenterHorizontally,
                   ) {
                     Row(
                       modifier = Modifier.padding(vertical = 8.dp),
                       verticalAlignment = Alignment.CenterVertically,
-                      horizontalArrangement = Arrangement.spacedBy(6.dp),
+                      horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                       Icon(
                         imageVector = icon,
                         contentDescription = null,
                         tint = if (active) MaterialTheme.colorScheme.primary else ext.onSurfaceMuted,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(15.dp),
                       )
                       Text(
                         text = tab.label,
-                        style = MaterialTheme.typography.labelLarge.copy(
+                        style = MaterialTheme.typography.labelMedium.copy(
                           fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                         ),
                         color = if (active) MaterialTheme.colorScheme.primary else ext.onSurfaceMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                       )
                     }
                     Box(
@@ -700,114 +684,145 @@ fun RadarScreen(
                 }
               }
 
-              when (SheetTab.entries[selectedSheetTab]) {
-                SheetTab.EXPLORE -> {
-                  IndiaByRailHeroCard(
-                    onExploreClick = { onNavigateToExplore(ExploreSection.LANDMARKS_FASTEST) },
-                  )
-
-                  if (sheetExpanded) {
-                    Column(
-                      modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 200.dp)
-                        .verticalScroll(rememberScrollState()),
-                      verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                      LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item(key = "act_pnr") {
-                          TactileFilterPill(
-                            label = "PNR Lookup",
-                            selected = false,
-                            onClick = { onNavigateToExplore(ExploreSection.PNR) },
-                          )
-                        }
-                        item(key = "act_trip") {
-                          TactileFilterPill(
-                            label = "Multi-Leg Planner",
-                            selected = false,
-                            onClick = { onNavigateToExplore(ExploreSection.TRIP_PLANNER) },
-                          )
-                        }
-                        item(key = "act_mystery") {
-                          TactileFilterPill(
-                            label = "Daily Mystery",
-                            selected = false,
-                            onClick = { onNavigateToExplore(ExploreSection.MYSTERY) },
-                          )
-                        }
-                        items(QuickJumps, key = { it.code }) { jump ->
-                          TactileFilterPill(
-                            label = jump.label,
-                            selected = (state.cameraMode as? CameraMode.CityOverview)?.code == jump.code,
-                            onClick = { viewModel.jumpToCityOrGhat(jump.code, jump.point, jump.zoom) },
-                          )
-                        }
+              when (HubTab.entries[selectedHubTab]) {
+                HubTab.CORRIDORS -> {
+                  Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                      items(
+                        listOf(
+                          RadarFilter.ALL,
+                          RadarFilter.RAJDHANI_SHATABDI,
+                          RadarFilter.VANDE_BHARAT,
+                          RadarFilter.EXPRESS,
+                          RadarFilter.DELAYED,
+                          RadarFilter.EXCEPTIONS,
+                        ),
+                        key = { it.name },
+                      ) { filter ->
+                        TactileFilterPill(
+                          label = filter.label,
+                          selected = state.selectedFilter == filter,
+                          onClick = { viewModel.onFilterSelected(filter) },
+                          modifier = Modifier.testTag("filter_pill_${filter.name.lowercase()}"),
+                        )
                       }
+                    }
 
-                      LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(state.trains.take(10), key = { it.trainNumber }) { train ->
-                          TactileFilterPill(
-                            label = "${train.trainNumber} · ${train.speedKmh} km/h",
-                            selected = false,
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                      items(state.trains.take(10), key = { it.trainNumber }) { train ->
+                        TactileFilterPill(
+                          label = "${train.trainNumber} · ${train.speedKmh} km/h",
+                          selected = false,
+                          onClick = { viewModel.selectTrain(train.trainNumber, lockFollow = true, enter3D = true) },
+                          leadingContent = {
+                            Icon(
+                              imageVector = Icons.Outlined.Train,
+                              contentDescription = null,
+                              modifier = Modifier.size(16.dp),
+                              tint = MaterialTheme.colorScheme.primary,
+                            )
+                          },
+                          modifier = Modifier.testTag("live_train_pill_${train.trainNumber}"),
+                        )
+                      }
+                    }
+
+                    if (sheetExpanded) {
+                      Column(
+                        modifier = Modifier
+                          .fillMaxWidth()
+                          .heightIn(max = 180.dp)
+                          .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                      ) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                          items(QuickJumps, key = { it.code }) { jump ->
+                            TactileFilterPill(
+                              label = jump.label,
+                              selected = (state.cameraMode as? CameraMode.CityOverview)?.code == jump.code,
+                              onClick = { viewModel.jumpToCityOrGhat(jump.code, jump.point, jump.zoom) },
+                            )
+                          }
+                        }
+                        state.trains.take(4).forEach { train ->
+                          Surface(
                             onClick = { viewModel.selectTrain(train.trainNumber, lockFollow = true, enter3D = true) },
-                            leadingContent = {
-                              Icon(
-                                imageVector = Icons.Outlined.Train,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                                tint = MaterialTheme.colorScheme.primary,
-                              )
-                            },
-                            modifier = Modifier.testTag("live_train_pill_${train.trainNumber}"),
-                          )
+                            shape = RoundedCornerShape(12.dp),
+                            color = ext.surfaceElevated,
+                            border = BorderStroke(1.dp, ext.glassStroke),
+                            modifier = Modifier.fillMaxWidth(),
+                          ) {
+                            Row(
+                              modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                              verticalAlignment = Alignment.CenterVertically,
+                              horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                              Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                  text = "${train.trainNumber} · ${train.trainName}",
+                                  style = MaterialTheme.typography.titleSmall,
+                                  maxLines = 1,
+                                  overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                  text = "${train.speedKmh} km/h · Next ${train.nextStationCode}",
+                                  style = TelemetryNumericStyle,
+                                  color = ext.onSurfaceMuted,
+                                )
+                              }
+                              DelaySignalBadge(delayMinutes = train.delayMinutes)
+                            }
+                          }
                         }
                       }
                     }
                   }
                 }
 
-                SheetTab.NEARBY -> {
-                  val summary = state.nearMeSummary
-                  if (summary == null) {
-                    Surface(
-                      shape = RoundedCornerShape(14.dp),
-                      color = ext.surfaceElevated,
-                      border = BorderStroke(1.dp, ext.glassStroke),
-                      modifier = Modifier.fillMaxWidth(),
-                    ) {
-                      Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                HubTab.MY_STATION -> {
+                  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val summary = state.nearMeSummary
+                    if (summary == null) {
+                      Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                       ) {
-                        Text(
-                          text = "Locate nearby railway stations and passing trains",
-                          style = MaterialTheme.typography.titleSmall,
-                        )
                         Button(
                           onClick = { requestLocationAndCenter() },
                           modifier = Modifier
-                            .fillMaxWidth()
+                            .weight(1f)
                             .heightIn(min = 48.dp),
                         ) {
-                          Text("Scan Near Me (25 km / 50 km)")
+                          Text("GPS Nearest Station")
+                        }
+                        OutlinedButton(
+                          onClick = { onNavigateToExplore(ExploreSection.PNR) },
+                          modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                        ) {
+                          Icon(Icons.Outlined.ConfirmationNumber, contentDescription = null, modifier = Modifier.size(16.dp))
+                          Text(" Check PNR", maxLines = 1)
                         }
                       }
-                    }
-                  } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    } else {
                       Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                       ) {
                         Text(
-                          text = String.format(Locale.US, "%.1f km to rail track · %d passing", summary.distanceToNearestTrackKm, summary.passingTrains.size),
+                          text = String.format(
+                            Locale.US,
+                            "%.1f km to track · %d passing",
+                            summary.distanceToNearestTrackKm,
+                            summary.passingTrains.size,
+                          ),
                           style = TelemetryNumericStyle,
                           color = MaterialTheme.colorScheme.primary,
                         )
                         TextButton(onClick = { viewModel.toggleNearMeSheet(true) }) {
-                          Text("View all")
+                          Text("View board")
                         }
                       }
                       summary.passingTrains.take(2).forEach { tr ->
@@ -824,8 +839,17 @@ fun RadarScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                           ) {
                             Column(modifier = Modifier.weight(1f)) {
-                              Text("${tr.trainNumber} · ${tr.trainName}", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                              Text("${tr.speedKmh} km/h · Next ${tr.nextStationCode}", style = TelemetryNumericStyle, color = ext.onSurfaceMuted)
+                              Text(
+                                text = "${tr.trainNumber} · ${tr.trainName}",
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                              )
+                              Text(
+                                text = "${tr.speedKmh} km/h · Next ${tr.nextStationCode}",
+                                style = TelemetryNumericStyle,
+                                color = ext.onSurfaceMuted,
+                              )
                             }
                             DelaySignalBadge(delayMinutes = tr.delayMinutes)
                           }
@@ -835,7 +859,7 @@ fun RadarScreen(
                   }
                 }
 
-                SheetTab.SAVED -> {
+                HubTab.LOGBOOK -> {
                   Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                       modifier = Modifier.fillMaxWidth(),
@@ -858,20 +882,25 @@ fun RadarScreen(
                         Text("Sync offline", maxLines = 1)
                       }
                     }
-                    Surface(
-                      onClick = { onNavigateToExplore(ExploreSection.PNR) },
-                      shape = RoundedCornerShape(12.dp),
-                      color = ext.surfaceElevated,
-                      border = BorderStroke(1.dp, ext.glassStroke),
+                    Row(
                       modifier = Modifier.fillMaxWidth(),
+                      horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                      Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                      OutlinedButton(
+                        onClick = { onNavigateToExplore(ExploreSection.TRIP_PLANNER) },
+                        modifier = Modifier
+                          .weight(1f)
+                          .heightIn(min = 48.dp),
                       ) {
-                        Text("Open saved PNRs & multi-leg trips", style = MaterialTheme.typography.titleSmall)
-                        Text("Open ->", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        Text("Multi-Leg Trip", maxLines = 1)
+                      }
+                      OutlinedButton(
+                        onClick = { onNavigateToExplore(ExploreSection.MYSTERY) },
+                        modifier = Modifier
+                          .weight(1f)
+                          .heightIn(min = 48.dp),
+                      ) {
+                        Text("Daily Mystery", maxLines = 1)
                       }
                     }
                   }
@@ -883,29 +912,21 @@ fun RadarScreen(
       }
     }
 
-    // Surface 2: Dedicated Offline WebGL2 Three.js 3D Train Scene Engine
-    AnimatedVisibility(
-      visible = state.is3DSceneActive,
-      enter = fadeIn(),
-      exit = fadeOut(),
-      modifier = Modifier.fillMaxSize(),
-    ) {
-      val train3D = state.selectedTrain
-      if (train3D != null) {
-        Train3DSceneView(
-          train = train3D,
-          detail = state.selectedTrainDetail,
-          isNight = ext.isDark,
-          onBack = { viewModel.exit3DScene(keepSelectedOnMap = false) },
-          onSwitchToMap = { viewModel.exit3DScene(keepSelectedOnMap = true) },
-          onOpenAlongTheWay = { viewModel.openAlongTheWay(true) },
-          onToggleLighting = viewModel::setLightingMode,
-          modifier = Modifier.fillMaxSize(),
-        )
-      }
+    // Plain conditional mount (NO AnimatedVisibility alpha fade) so hardware WebGL never blanks on Adreno GPUs
+    val train3D = state.selectedTrain
+    if (state.is3DSceneActive && train3D != null) {
+      Train3DSceneView(
+        train = train3D,
+        detail = state.selectedTrainDetail,
+        isNight = ext.isDark,
+        onBack = { viewModel.exit3DScene(keepSelectedOnMap = false) },
+        onSwitchToMap = { viewModel.exit3DScene(keepSelectedOnMap = true) },
+        onOpenAlongTheWay = { viewModel.openAlongTheWay(true) },
+        onToggleLighting = viewModel::setLightingMode,
+        modifier = Modifier.fillMaxSize(),
+      )
     }
 
-    // Train Inspector / "Along the way" drawer (shown on MapLibre follow OR over 3D Scene when tapped)
     val showDetailSheet = (!state.is3DSceneActive && state.selectedTrain != null) ||
       (state.is3DSceneActive && state.showAlongTheWaySheet && state.selectedTrain != null)
 

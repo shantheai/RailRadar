@@ -2,16 +2,18 @@ package com.railradar.android.feature.train3d
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.util.Log
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
-import android.webkit.WebSettings
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,31 +34,32 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.Autorenew
+import androidx.compose.material.icons.outlined.ChevronLeft
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.DarkMode
-import androidx.compose.material.icons.outlined.Directions
-import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Flight
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.Navigation
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Route
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.Autorenew
 import androidx.compose.material.icons.outlined.Train
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.ViewCarousel
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material.icons.outlined.Window
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -69,12 +73,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
@@ -84,31 +83,34 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.railradar.android.core.designsystem.IstAtmosphere
 import com.railradar.android.core.designsystem.LightingMode
-import com.railradar.android.core.designsystem.LocalRailRadarColors
 import com.railradar.android.core.designsystem.RailRadarColors
 import com.railradar.android.core.designsystem.TelemetryNumericStyle
 import com.railradar.android.domain.model.ElectrificationType
 import com.railradar.android.domain.model.LiveTrainTelemetry
-import com.railradar.android.domain.model.RakeType
 import com.railradar.android.domain.model.TrainDetail
 import com.railradar.android.domain.usecase.ComputeEtaUseCase
-import java.util.Locale
 import org.json.JSONObject
+
+private const val VIRTUAL_ASSET_HOST = "appassets.androidplatform.net"
+private const val TRAIN_3D_URL = "https://$VIRTUAL_ASSET_HOST/assets/train3d/index.html"
 
 enum class Train3DCameraAngle(
   val jsKey: String,
   val label: String,
   val icon: ImageVector,
 ) {
-  CHASE("CHASE", "Chase", Icons.Outlined.Navigation),
-  FRONT("FRONT", "Front", Icons.Outlined.Train),
-  WINDOW("WINDOW", "Window", Icons.Outlined.Window),
-  SIDE("SIDE", "Side", Icons.Outlined.ViewCarousel),
-  ORBIT("ORBIT", "Orbit", Icons.Outlined.Autorenew),
-  AERIAL("AERIAL", "Aerial", Icons.Outlined.Explore),
-  MAP("MAP", "Map", Icons.Outlined.Public),
+  TAIL("TAIL", "Tail", Icons.Outlined.Videocam),
+  LOCO("LOCO", "Loco", Icons.Outlined.Train),
+  BERTH("BERTH", "Berth", Icons.Outlined.Window),
+  TRACKSIDE("TRACKSIDE", "Trackside", Icons.Outlined.ViewCarousel),
+  ORBIT360("ORBIT360", "360°", Icons.Outlined.Autorenew),
+  DRONE("DRONE", "Drone", Icons.Outlined.Flight),
+  RADAR("RADAR", "Radar", Icons.Outlined.Public),
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -124,16 +126,17 @@ fun Train3DSceneView(
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
-  val ext = LocalRailRadarColors.current
+  val lifecycleOwner = LocalLifecycleOwner.current
   val isInspection = LocalInspectionMode.current
   val etaUseCase = remember { ComputeEtaUseCase() }
 
-  var activeCamera by remember { mutableStateOf(Train3DCameraAngle.CHASE) }
+  var activeCamera by remember { mutableStateOf(Train3DCameraAngle.TAIL) }
   var isPlaying by remember { mutableStateOf(true) }
   var speedMultiplier by remember { mutableIntStateOf(1) }
   var isFullscreen by remember { mutableStateOf(false) }
-  var showAboutDialog by remember { mutableStateOf(false) }
+  var railExpanded by remember { mutableStateOf(true) }
   var sceneReady by remember { mutableStateOf(false) }
+  var sceneError by remember { mutableStateOf<String?>(null) }
   var scrubRatio by remember(train.trainNumber) { mutableFloatStateOf(train.routeProgressRatio) }
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
@@ -179,7 +182,7 @@ fun Train3DSceneView(
   LaunchedEffect(sceneReady, activeCamera) {
     val wv = webViewRef ?: return@LaunchedEffect
     if (!sceneReady) return@LaunchedEffect
-    if (activeCamera != Train3DCameraAngle.MAP) {
+    if (activeCamera != Train3DCameraAngle.RADAR) {
       wv.evaluateJavascript("window.Rail3D && window.Rail3D.setCameraMode('${activeCamera.jsKey}');", null)
     }
   }
@@ -189,8 +192,11 @@ fun Train3DSceneView(
   val nextHaltName = detail?.halts?.firstOrNull { it.stationCode == train.nextStationCode }?.stationName
     ?: train.nextStationCode
   val etaClock = etaUseCase.formatEtaIst(train.nextStationEtaMillis)
-  val glassFill = Color(0xD6101B2E)
-  val glassStroke = Color(0x28FFFFFF)
+
+  val obsidianFill = Color(0xDB0A0F1A)
+  val hairlineStroke = Color(0x22FFFFFF)
+  val amberAccent = RailRadarColors.DarkPrimary
+  val emeraldAccent = RailRadarColors.DarkStatusOnTime
 
   Box(
     modifier = modifier
@@ -202,17 +208,24 @@ fun Train3DSceneView(
       AndroidView(
         factory = { ctx ->
           WebView(ctx).apply {
-            setBackgroundColor(android.graphics.Color.parseColor("#0B1324"))
+            layoutParams = ViewGroup.LayoutParams(
+              ViewGroup.LayoutParams.MATCH_PARENT,
+              ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            setBackgroundColor(android.graphics.Color.parseColor("#0A0F1A"))
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
-            settings.allowFileAccess = true
+            settings.allowFileAccess = false
             settings.allowContentAccess = false
             settings.mediaPlaybackRequiresUserGesture = false
+
             addJavascriptInterface(
               object {
                 @JavascriptInterface
                 fun onSceneReady() {
                   post {
+                    sceneError = null
                     sceneReady = true
                   }
                 }
@@ -221,28 +234,77 @@ fun Train3DSceneView(
                 fun onCameraModeChanged(modeKey: String) {
                   post {
                     val matched = Train3DCameraAngle.entries.firstOrNull { it.jsKey == modeKey }
-                    if (matched != null && matched != Train3DCameraAngle.MAP) {
+                    if (matched != null && matched != Train3DCameraAngle.RADAR) {
                       activeCamera = matched
                     }
+                  }
+                }
+
+                @JavascriptInterface
+                fun onSceneError(message: String) {
+                  post {
+                    Log.e("Rail3DWebView", "WebGL 3D error: $message")
+                    sceneError = message
                   }
                 }
               },
               "AndroidBridge",
             )
+
+            webChromeClient = object : WebChromeClient() {
+              override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
+                if (msg.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                  Log.e("Rail3DConsole", "${msg.message()} (${msg.sourceId()}:${msg.lineNumber()})")
+                }
+                return true
+              }
+            }
+
             webViewClient = object : WebViewClient() {
+              override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?,
+              ): WebResourceResponse? {
+                val url = request?.url ?: return null
+                if (url.host == VIRTUAL_ASSET_HOST && url.path?.startsWith("/assets/") == true) {
+                  val assetPath = url.path!!.removePrefix("/assets/")
+                  return runCatching {
+                    val mime = when {
+                      assetPath.endsWith(".html") -> "text/html"
+                      assetPath.endsWith(".js") -> "application/javascript"
+                      assetPath.endsWith(".css") -> "text/css"
+                      else -> "application/octet-stream"
+                    }
+                    WebResourceResponse(mime, "UTF-8", ctx.assets.open(assetPath))
+                  }.getOrNull()
+                }
+                return null
+              }
+
               override fun onPageFinished(view: WebView?, url: String?) {
                 sceneReady = true
               }
             }
-            loadUrl("file:///android_asset/train3d/index.html")
+
+            // Defer loadUrl until WebView has attached & laid out with non-zero dimensions
+            post { loadUrl(TRAIN_3D_URL) }
             webViewRef = this
           }
         },
         modifier = Modifier.fillMaxSize(),
       )
 
-      DisposableEffect(Unit) {
+      DisposableEffect(lifecycleOwner, webViewRef) {
+        val observer = LifecycleEventObserver { _, event ->
+          when (event) {
+            Lifecycle.Event.ON_RESUME -> webViewRef?.onResume()
+            Lifecycle.Event.ON_PAUSE -> webViewRef?.onPause()
+            else -> Unit
+          }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+          lifecycleOwner.lifecycle.removeObserver(observer)
           webViewRef?.apply {
             stopLoading()
             destroy()
@@ -252,191 +314,288 @@ fun Train3DSceneView(
       }
     }
 
-    // Top Frosted Glass HUD
-    AnimatedVisibility(
-      visible = !isFullscreen,
-      enter = fadeIn(),
-      exit = fadeOut(),
-      modifier = Modifier
-        .align(Alignment.TopCenter)
-        .fillMaxWidth()
-        .statusBarsPadding()
-        .padding(horizontal = 12.dp, vertical = 10.dp),
-    ) {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+    if (sceneError != null) {
+      Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = obsidianFill,
+        border = BorderStroke(1.dp, RailRadarColors.DarkStatusDelayed.copy(alpha = 0.7f)),
+        modifier = Modifier
+          .align(Alignment.Center)
+          .padding(horizontal = 24.dp)
+          .testTag("3d_webgl_error_banner"),
+      ) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          Surface(
-            onClick = onBack,
-            shape = CircleShape,
-            color = glassFill,
-            border = BorderStroke(1.dp, glassStroke),
-            modifier = Modifier
-              .size(48.dp)
-              .testTag("3d_back_button"),
-          ) {
-            Box(contentAlignment = Alignment.Center) {
-              Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Back to radar map",
-                tint = Color.White,
-                modifier = Modifier.size(20.dp),
-              )
-            }
-          }
-
-          Surface(
-            onClick = onOpenAlongTheWay,
-            shape = RoundedCornerShape(14.dp),
-            color = glassFill,
-            border = BorderStroke(1.dp, glassStroke),
-            modifier = Modifier
-              .weight(1f)
-              .height(48.dp)
-              .testTag("3d_title_pill"),
-          ) {
-            Column(
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-              verticalArrangement = Arrangement.Center,
-            ) {
-              Text(
-                text = train.trainName,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-              Text(
-                text = "${train.trainNumber} · $origin → $dest",
-                style = TelemetryNumericStyle.copy(fontSize = 11.sp),
-                color = Color(0xFF94A3B8),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-          }
-
-          Surface(
-            onClick = {
-              val shareText = "Tracking ${train.trainNumber} ${train.trainName} ($origin -> $dest) at ${train.speedKmh} km/h on RailRadar"
-              val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_TEXT, shareText)
-              }
-              context.startActivity(Intent.createChooser(sendIntent, "Share live train"))
-            },
-            shape = CircleShape,
-            color = glassFill,
-            border = BorderStroke(1.dp, glassStroke),
-            modifier = Modifier.size(48.dp),
-          ) {
-            Box(contentAlignment = Alignment.Center) {
-              Icon(
-                imageVector = Icons.Outlined.Share,
-                contentDescription = "Share train status",
-                tint = Color.White,
-                modifier = Modifier.size(19.dp),
-              )
-            }
-          }
-
-          Surface(
-            onClick = {
-              onToggleLighting(if (isNight) LightingMode.DAYLIGHT_ATLAS else LightingMode.NIGHT_CAB)
-            },
-            shape = CircleShape,
-            color = glassFill,
-            border = BorderStroke(1.dp, glassStroke),
-            modifier = Modifier
-              .size(48.dp)
-              .testTag("3d_lighting_toggle"),
-          ) {
-            Box(contentAlignment = Alignment.Center) {
-              Icon(
-                imageVector = if (isNight) Icons.Outlined.WbSunny else Icons.Outlined.DarkMode,
-                contentDescription = "Toggle day or night sky",
-                tint = Color.White,
-                modifier = Modifier.size(19.dp),
-              )
-            }
-          }
-
-          Surface(
-            onClick = { isFullscreen = true },
-            shape = CircleShape,
-            color = glassFill,
-            border = BorderStroke(1.dp, glassStroke),
-            modifier = Modifier
-              .size(48.dp)
-              .testTag("3d_fullscreen_toggle"),
-          ) {
-            Box(contentAlignment = Alignment.Center) {
-              Icon(
-                imageVector = Icons.Outlined.Fullscreen,
-                contentDescription = "Hide HUD controls",
-                tint = Color.White,
-                modifier = Modifier.size(20.dp),
-              )
-            }
-          }
-        }
-
-        // Sub-row: [Along the way v] + Train Preview Thumbnail
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          Surface(
-            onClick = onOpenAlongTheWay,
-            shape = CircleShape,
-            color = glassFill,
-            border = BorderStroke(1.dp, glassStroke),
-            modifier = Modifier
-              .height(48.dp)
-              .testTag("3d_along_the_way_pill"),
-          ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 14.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-              Icon(
-                imageVector = Icons.Outlined.Directions,
-                contentDescription = null,
-                tint = RailRadarColors.DarkPrimary,
-                modifier = Modifier.size(18.dp),
-              )
-              Text(
-                text = "Along the way",
-                style = MaterialTheme.typography.labelLarge,
-                color = Color.White,
-              )
-              Icon(
-                imageVector = Icons.Outlined.KeyboardArrowDown,
-                contentDescription = null,
-                tint = Color(0xFF94A3B8),
-                modifier = Modifier.size(18.dp),
-              )
-            }
-          }
-
-          TrainRakePreviewBadge(
-            rakeType = train.rakeType,
-            onClick = onOpenAlongTheWay,
+          Text(
+            text = "3D Cab Renderer Warning",
+            style = MaterialTheme.typography.titleSmall,
+            color = RailRadarColors.DarkStatusDelayed,
           )
+          Text(
+            text = sceneError ?: "Unable to initialize hardware WebGL2 surface.",
+            style = MaterialTheme.typography.bodySmall,
+            color = Color(0xFFCBD5E1),
+          )
+          Button(
+            onClick = {
+              sceneError = null
+              webViewRef?.post { webViewRef?.loadUrl(TRAIN_3D_URL) }
+            },
+            colors = ButtonDefaults.buttonColors(
+              containerColor = amberAccent,
+              contentColor = Color(0xFF0A0F1A),
+            ),
+            modifier = Modifier.heightIn(min = 48.dp),
+          ) {
+            Text("Reload 3D Engine")
+          }
         }
       }
     }
 
-    if (isFullscreen) {
+    // Compact Single-Row Cab Telemetry Strip (Top)
+    if (!isFullscreen) {
+      Row(
+        modifier = Modifier
+          .align(Alignment.TopCenter)
+          .fillMaxWidth()
+          .statusBarsPadding()
+          .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Surface(
+          onClick = onBack,
+          shape = RoundedCornerShape(14.dp),
+          color = obsidianFill,
+          border = BorderStroke(1.dp, hairlineStroke),
+          modifier = Modifier
+            .size(48.dp)
+            .testTag("3d_back_button"),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+              contentDescription = "Back to radar",
+              tint = Color.White,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+        }
+
+        Surface(
+          onClick = onOpenAlongTheWay,
+          shape = RoundedCornerShape(14.dp),
+          color = obsidianFill,
+          border = BorderStroke(1.dp, hairlineStroke),
+          modifier = Modifier
+            .weight(1f)
+            .height(48.dp)
+            .testTag("3d_title_pill"),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Box(
+              modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(emeraldAccent),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = "${train.trainNumber} · ${train.trainName}",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              Text(
+                text = "$origin → $dest",
+                style = TelemetryNumericStyle.copy(fontSize = 11.sp),
+                color = amberAccent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+        }
+
+        Surface(
+          onClick = onOpenAlongTheWay,
+          shape = RoundedCornerShape(14.dp),
+          color = obsidianFill,
+          border = BorderStroke(1.dp, hairlineStroke),
+          modifier = Modifier
+            .height(48.dp)
+            .testTag("3d_route_pill"),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Route,
+              contentDescription = "Open route timetable and coach map",
+              tint = amberAccent,
+              modifier = Modifier.size(16.dp),
+            )
+            Text(
+              text = "Route",
+              style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+              color = Color.White,
+            )
+          }
+        }
+
+        Surface(
+          onClick = {
+            val shareText = "Tracking ${train.trainNumber} ${train.trainName} ($origin -> $dest) at ${train.speedKmh} km/h on RailRadar"
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+              type = "text/plain"
+              putExtra(Intent.EXTRA_TEXT, shareText)
+            }
+            context.startActivity(Intent.createChooser(sendIntent, "Share live train"))
+          },
+          shape = RoundedCornerShape(14.dp),
+          color = obsidianFill,
+          border = BorderStroke(1.dp, hairlineStroke),
+          modifier = Modifier.size(48.dp),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              imageVector = Icons.Outlined.Share,
+              contentDescription = "Share train status",
+              tint = Color.White,
+              modifier = Modifier.size(18.dp),
+            )
+          }
+        }
+
+        Surface(
+          onClick = {
+            onToggleLighting(if (isNight) LightingMode.DAYLIGHT_ATLAS else LightingMode.NIGHT_CAB)
+          },
+          shape = RoundedCornerShape(14.dp),
+          color = obsidianFill,
+          border = BorderStroke(1.dp, hairlineStroke),
+          modifier = Modifier
+            .size(48.dp)
+            .testTag("3d_lighting_toggle"),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              imageVector = if (isNight) Icons.Outlined.WbSunny else Icons.Outlined.DarkMode,
+              contentDescription = "Toggle daylight or night cab atmosphere",
+              tint = amberAccent,
+              modifier = Modifier.size(18.dp),
+            )
+          }
+        }
+
+        Surface(
+          onClick = { isFullscreen = true },
+          shape = RoundedCornerShape(14.dp),
+          color = obsidianFill,
+          border = BorderStroke(1.dp, hairlineStroke),
+          modifier = Modifier
+            .size(48.dp)
+            .testTag("3d_fullscreen_toggle"),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              imageVector = Icons.Outlined.Fullscreen,
+              contentDescription = "Hide HUD controls",
+              tint = Color.White,
+              modifier = Modifier.size(18.dp),
+            )
+          }
+        }
+      }
+
+      // Collapsible Right-Edge Vertical Railfan Camera Rail
+      Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = obsidianFill,
+        border = BorderStroke(1.dp, hairlineStroke),
+        modifier = Modifier
+          .align(Alignment.CenterEnd)
+          .padding(end = 10.dp, bottom = 36.dp)
+          .testTag("3d_vertical_camera_rail"),
+      ) {
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          modifier = Modifier.padding(vertical = 4.dp, horizontal = 4.dp),
+        ) {
+          Row(
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .clip(RoundedCornerShape(12.dp))
+              .clickable { railExpanded = !railExpanded }
+              .padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Icon(
+              imageVector = if (railExpanded) Icons.Outlined.ChevronRight else Icons.Outlined.ChevronLeft,
+              contentDescription = if (railExpanded) "Collapse camera rail" else "Expand camera rail",
+              tint = amberAccent,
+              modifier = Modifier.size(18.dp),
+            )
+          }
+
+          if (railExpanded) {
+            HorizontalDivider(color = hairlineStroke, modifier = Modifier.width(34.dp))
+            Train3DCameraAngle.entries.forEach { cam ->
+              val selected = activeCamera == cam
+              Column(
+                modifier = Modifier
+                  .minimumInteractiveComponentSize()
+                  .clip(RoundedCornerShape(12.dp))
+                  .background(if (selected) Color(0xFF1B2538) else Color.Transparent)
+                  .clickable {
+                    if (cam == Train3DCameraAngle.RADAR) {
+                      onSwitchToMap()
+                    } else {
+                      activeCamera = cam
+                    }
+                  }
+                  .padding(horizontal = 6.dp, vertical = 6.dp)
+                  .testTag("3d_cam_${cam.name.lowercase()}"),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+              ) {
+                Icon(
+                  imageVector = cam.icon,
+                  contentDescription = cam.label,
+                  tint = if (selected) amberAccent else Color(0xFFCBD5E1),
+                  modifier = Modifier.size(16.dp),
+                )
+                Text(
+                  text = cam.label,
+                  style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 9.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                  ),
+                  color = if (selected) amberAccent else Color(0xFF94A3B8),
+                  maxLines = 1,
+                )
+              }
+            }
+          }
+        }
+      }
+    } else {
       Surface(
         onClick = { isFullscreen = false },
-        shape = CircleShape,
-        color = glassFill,
-        border = BorderStroke(1.dp, glassStroke),
+        shape = RoundedCornerShape(14.dp),
+        color = obsidianFill,
+        border = BorderStroke(1.dp, hairlineStroke),
         modifier = Modifier
           .align(Alignment.TopEnd)
           .statusBarsPadding()
@@ -454,58 +613,54 @@ fun Train3DSceneView(
       }
     }
 
-    // Bottom Floating Frosted Glass Dock + Attribution Strip below
-    AnimatedVisibility(
-      visible = !isFullscreen,
-      enter = fadeIn(),
-      exit = fadeOut(),
-      modifier = Modifier
-        .align(Alignment.BottomCenter)
-        .fillMaxWidth()
-        .navigationBarsPadding()
-        .padding(horizontal = 12.dp, vertical = 6.dp),
-    ) {
+    // Bottom Slim Instrument Scrubber Bar + Clean OSM Attribution
+    if (!isFullscreen) {
       Column(
+        modifier = Modifier
+          .align(Alignment.BottomCenter)
+          .fillMaxWidth()
+          .navigationBarsPadding()
+          .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.End,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
       ) {
         Surface(
-          shape = RoundedCornerShape(22.dp),
-          color = Color(0xDB111C30),
-          border = BorderStroke(1.dp, glassStroke),
+          shape = RoundedCornerShape(18.dp),
+          color = obsidianFill,
+          border = BorderStroke(1.dp, hairlineStroke),
           modifier = Modifier.fillMaxWidth(),
         ) {
           Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
             Slider(
               value = scrubRatio.coerceIn(0f, 1f),
               onValueChange = { scrubRatio = it },
               colors = SliderDefaults.colors(
-                thumbColor = RailRadarColors.DarkPrimary,
-                activeTrackColor = RailRadarColors.DarkPrimary,
+                thumbColor = amberAccent,
+                activeTrackColor = amberAccent,
                 inactiveTrackColor = Color(0x4564748B),
               ),
               modifier = Modifier
                 .fillMaxWidth()
-                .height(24.dp),
+                .height(22.dp),
             )
 
             Row(
               modifier = Modifier.fillMaxWidth(),
               verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(12.dp),
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
               Column {
                 Row(verticalAlignment = Alignment.Bottom) {
                   Text(
-                    text = "≈${train.speedKmh}",
+                    text = "${train.speedKmh}",
                     style = TelemetryNumericStyle.copy(
                       fontSize = 22.sp,
                       fontWeight = FontWeight.Bold,
                     ),
-                    color = Color.White,
+                    color = amberAccent,
                   )
                   Spacer(Modifier.width(3.dp))
                   Text(
@@ -525,8 +680,8 @@ fun Train3DSceneView(
               Box(
                 modifier = Modifier
                   .width(1.dp)
-                  .height(34.dp)
-                  .background(Color(0x28FFFFFF)),
+                  .height(32.dp)
+                  .background(hairlineStroke),
               )
 
               Column(modifier = Modifier.weight(1f)) {
@@ -538,7 +693,7 @@ fun Train3DSceneView(
                   overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                  text = "Next · $etaClock",
+                  text = "ETA $etaClock · ${(scrubRatio * 100).toInt()}%",
                   style = TelemetryNumericStyle.copy(fontSize = 11.sp),
                   color = Color(0xFF94A3B8),
                 )
@@ -546,8 +701,8 @@ fun Train3DSceneView(
 
               Surface(
                 onClick = { isPlaying = !isPlaying },
-                shape = CircleShape,
-                color = RailRadarColors.DarkPrimary,
+                shape = RoundedCornerShape(12.dp),
+                color = amberAccent,
                 modifier = Modifier
                   .size(48.dp)
                   .testTag("3d_play_pause_button"),
@@ -555,8 +710,8 @@ fun Train3DSceneView(
                 Box(contentAlignment = Alignment.Center) {
                   Icon(
                     imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                    contentDescription = if (isPlaying) "Pause 3D motion" else "Play 3D motion",
-                    tint = Color.White,
+                    contentDescription = if (isPlaying) "Pause 3D cab motion" else "Resume 3D cab motion",
+                    tint = Color(0xFF0A0F1A),
                     modifier = Modifier.size(22.dp),
                   )
                 }
@@ -571,11 +726,12 @@ fun Train3DSceneView(
                     else -> 1
                   }
                 },
-                shape = CircleShape,
-                color = Color(0xFF1C2942),
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFF1B2538),
+                border = BorderStroke(1.dp, hairlineStroke),
                 modifier = Modifier
                   .minimumInteractiveComponentSize()
-                  .height(40.dp)
+                  .height(48.dp)
                   .testTag("3d_speed_multiplier"),
               ) {
                 Box(
@@ -590,159 +746,14 @@ fun Train3DSceneView(
                 }
               }
             }
-
-            // 7-Camera Segmented Strip
-            Surface(
-              shape = RoundedCornerShape(14.dp),
-              color = Color(0x9909101E),
-              modifier = Modifier.fillMaxWidth(),
-            ) {
-              Row(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .padding(4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-              ) {
-                Train3DCameraAngle.entries.forEach { cam ->
-                  val selected = activeCamera == cam
-                  Column(
-                    modifier = Modifier
-                      .weight(1f)
-                      .minimumInteractiveComponentSize()
-                      .clip(RoundedCornerShape(10.dp))
-                      .background(if (selected) Color(0xFF1C2B46) else Color.Transparent)
-                      .clickable {
-                        if (cam == Train3DCameraAngle.MAP) {
-                          onSwitchToMap()
-                        } else {
-                          activeCamera = cam
-                        }
-                      }
-                      .padding(vertical = 6.dp)
-                      .testTag("3d_cam_${cam.name.lowercase()}"),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                  ) {
-                    Icon(
-                      imageVector = cam.icon,
-                      contentDescription = cam.label,
-                      tint = if (selected) RailRadarColors.DarkPrimary else Color(0xFFCBD5E1),
-                      modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                      text = cam.label,
-                      style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 10.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                      ),
-                      color = if (selected) RailRadarColors.DarkPrimary else Color(0xFFCBD5E1),
-                      maxLines = 1,
-                    )
-                  }
-                }
-              }
-            }
           }
         }
 
-        // Attribution clearly below dock with zero overlap
-        Surface(
-          onClick = { showAboutDialog = true },
-          shape = RoundedCornerShape(8.dp),
-          color = Color(0xB809101E),
-        ) {
-          Text(
-            text = "© OpenStreetMap · OpenFreeMap · About this view",
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-            color = Color(0xFFCBD5E1),
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-          )
-        }
-      }
-    }
-  }
-
-  if (showAboutDialog) {
-    AlertDialog(
-      onDismissRequest = { showAboutDialog = false },
-      title = { Text("About RailRadar 3D View") },
-      text = {
         Text(
-          "Real-time WebGL2 3D locomotive & rake visualization calibrated to ${train.trainNumber} (${train.rakeType.displayLabel}), paired with OpenStreetMap and OpenFreeMap rail corridor geometry.",
-        )
-      },
-      confirmButton = {
-        TextButton(onClick = { showAboutDialog = false }) {
-          Text("Close")
-        }
-      },
-    )
-  }
-}
-
-@Composable
-private fun TrainRakePreviewBadge(
-  rakeType: RakeType,
-  onClick: () -> Unit,
-) {
-  val accentColor = when (rakeType) {
-    RakeType.VANDE_BHARAT -> Color(0xFF1E56C9)
-    RakeType.RAJDHANI_LHB -> Color(0xFFBE262A)
-    RakeType.SHATABDI_LHB -> Color(0xFF2563EB)
-    RakeType.EXPRESS_LHB -> Color(0xFFD97706)
-    RakeType.EXPRESS_ICF -> Color(0xFF10B981)
-    RakeType.FREIGHT -> Color(0xFF64748B)
-  }
-  Surface(
-    onClick = onClick,
-    shape = RoundedCornerShape(12.dp),
-    color = Color(0xFF131E33),
-    border = BorderStroke(1.dp, Color(0x45FFFFFF)),
-    modifier = Modifier
-      .minimumInteractiveComponentSize()
-      .size(width = 76.dp, height = 46.dp),
-  ) {
-    Box(modifier = Modifier.fillMaxSize()) {
-      Canvas(modifier = Modifier.fillMaxSize()) {
-        drawRect(
-          brush = Brush.verticalGradient(
-            listOf(Color(0xFF2D466E), Color(0xFF1B2B45)),
-          ),
-        )
-        drawLine(
-          color = Color(0xFF7B8794),
-          start = Offset(0f, size.height * 0.85f),
-          end = Offset(size.width, size.height * 0.55f),
-          strokeWidth = 3f,
-        )
-        val nose = Path().apply {
-          moveTo(size.width * 0.14f, size.height * 0.78f)
-          lineTo(size.width * 0.25f, size.height * 0.36f)
-          lineTo(size.width * 0.88f, size.height * 0.24f)
-          lineTo(size.width * 0.88f, size.height * 0.62f)
-          close()
-        }
-        drawPath(nose, color = Color(0xFFE6EDF6))
-        drawRoundRect(
-          color = accentColor,
-          topLeft = Offset(size.width * 0.20f, size.height * 0.58f),
-          size = Size(size.width * 0.66f, size.height * 0.11f),
-          cornerRadius = CornerRadius(4f, 4f),
-        )
-      }
-      Box(
-        modifier = Modifier
-          .align(Alignment.BottomEnd)
-          .padding(4.dp)
-          .clip(CircleShape)
-          .background(Color(0xA809101E))
-          .padding(3.dp),
-      ) {
-        Icon(
-          imageVector = Icons.Outlined.CameraAlt,
-          contentDescription = "Inspect train coaches",
-          tint = Color.White,
-          modifier = Modifier.size(11.dp),
+          text = "© OpenStreetMap · OpenFreeMap",
+          style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+          color = Color(0xFF94A3B8),
+          modifier = Modifier.padding(horizontal = 4.dp),
         )
       }
     }

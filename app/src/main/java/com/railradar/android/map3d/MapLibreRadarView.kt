@@ -280,8 +280,24 @@ fun MapLibreRadarView(
     lastFramePushMillis = android.os.SystemClock.elapsedRealtime()
   }
 
+  LaunchedEffect(isActiveSurface, mapView) {
+    if (isActiveSurface) {
+      mapView.visibility = android.view.View.VISIBLE
+      mapView.onResume()
+    } else {
+      mapView.visibility = android.view.View.INVISIBLE
+      mapView.onPause()
+    }
+  }
+
   AndroidView(
     factory = { mapView },
+    update = { view ->
+      val targetVis = if (isActiveSurface) android.view.View.VISIBLE else android.view.View.INVISIBLE
+      if (view.visibility != targetVis) {
+        view.visibility = targetVis
+      }
+    },
     modifier = modifier.fillMaxSize(),
   )
 }

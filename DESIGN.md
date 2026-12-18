@@ -1,33 +1,33 @@
 ---
 version: alpha
-name: RailRadar Dark Atlas & 3D Cab
-description: Dark atmospheric railway radar and real-time 3D train viewer with selective frosted glass controls.
+name: RailRadar Signal & Cab Instrument
+description: Obsidian Carbon Indian Railways telemetry radar and real-time 3D cab instrument viewer with Signal Amber accents.
 ---
 
 ## Overview
-RailRadar uses a dark atmospheric relief atlas by default so live isometric train markers, glowing national borders, and 3D rolling stock command full attention without bright map glare. Floating HUD elements use dark translucent frosted glass with crisp 1px specular rims, while data sheets stay solid and legible.
+RailRadar pairs an Obsidian Carbon (`#0A0F1A`) railway radar canvas with a live Indian Railways Signal & Cab Instrument HUD. Floating telemetry strips and collapsible vertical camera rails use crisp 1px hairline borders with Signal Amber (`#F59E0B`) and Emerald Clearance (`#10B981`) accents.
 
 ## Colors
-- **Primary Action (#3B82F6):** Electric transit blue reserved for play/pause FAB, active camera selection, scrubber fill, and primary CTAs.
-- **Signal Amber (#F59E0B):** Live telemetry highlight, active train accent, and electrified trunk emphasis.
-- **Status Semantic (WCAG AA >= 4.5:1):** On-Time (#10B981), Minor Delay (#FBBF24), Delayed/Cancelled (#F87171) on dark surfaces (#0B1324 / #131E33).
+- **Primary Signal Amber (#F59E0B):** Locomotive cab telemetry highlight, route scrubber fill, active railfan camera indicator, and primary CTAs (`#B45309` on light).
+- **Clearance Emerald (#10B981):** On-time aspect, live corridor status dot, and geofence armed state (`#047857` on light).
+- **Obsidian Carbon (#0A0F1A / #111827):** High-contrast railway instrument surfaces eliminating glare and competitor blue/purple chrome.
 
 ```yaml
 colors:
-  primary: "#3B82F6"
-  on-primary: "#FFFFFF"
-  accent-signal: "#F59E0B"
+  primary: "#F59E0B"
+  on-primary: "#0A0F1A"
+  accent-signal: "#10B981"
   dark:
-    surface: "#0B1324"
-    surface-elevated: "#131E33"
-    surface-subtle: "#1C2942"
+    surface: "#0A0F1A"
+    surface-elevated: "#111827"
+    surface-subtle: "#1B2538"
     on-surface: "#F1F5F9"
     on-surface-muted: "#94A3B8"
     status-ontime: "#10B981"
     status-minor-delay: "#FBBF24"
     status-delayed: "#F87171"
-    glass-fill: "rgba(15, 23, 42, 0.78)"
-    glass-stroke: "rgba(255, 255, 255, 0.14)"
+    glass-fill: "rgba(10, 15, 26, 0.84)"
+    glass-stroke: "rgba(255, 255, 255, 0.12)"
   light:
     surface: "#F8FAFC"
     surface-elevated: "#FFFFFF"
@@ -42,7 +42,7 @@ colors:
 ```
 
 ## Typography
-Two font families only: **Plus Jakarta Sans** (600/700) for headings and titles, and **Inter** (400/500/600/700) with tabular numerals (`"tnum" 1`) for body copy, speeds, timestamps, and station codes. Three body sizes below the hero: 16px, 14px, 12px.
+Two font families only: **Plus Jakarta Sans** (600/700) for headings and titles, and **Inter** (400/500/600/700) with tabular numerals (`"tnum" 1`) for speeds, timestamps, berth numbers, and station codes. Three body sizes below the hero: 16px, 14px, 12px.
 
 ```yaml
 typography:
@@ -114,20 +114,20 @@ motion:
 ```
 
 ## Components
-Floating HUD controls sit on translucent dark glass with 1px specular borders, while bottom sheets and lists remain solid high-contrast surfaces.
+Floating cab instrument strips sit on Obsidian Carbon translucent glass with 1px hairline borders, while timetable sheets and corridor lists use solid high-contrast surfaces.
 
 ```yaml
 components:
-  glass-pill:
+  cab-telemetry-strip:
     surface: "glass-fill"
     border: "1px solid glass-stroke"
-    radius: "full"
+    radius: "md"
     minHeight: "48dp"
-  radar-bottom-sheet:
+  radar-bottom-hub:
     surface: "surface-elevated"
     border: "1px solid glass-stroke"
     radius: "lg"
-  camera-strip:
+  camera-rail:
     surface: "glass-fill"
     activeBackground: "surface-subtle"
     activeTint: "primary"

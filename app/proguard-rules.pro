@@ -1,7 +1,8 @@
--keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,JavascriptInterface
 
 -keepclassmembers class * {
     @kotlinx.serialization.Serializable <fields>;
+    @android.webkit.JavascriptInterface <methods>;
 }
 -keepclassmembers class kotlinx.serialization.json.** { *; }
 -keep,includedescriptorclasses class com.railradar.android.data.remote.**$$serializer { *; }

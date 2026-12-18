@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>RailRadar 3D</title>
+<title>RailRadar 3D Cab</title>
 <style>
   html, body {
     margin: 0;
@@ -11,7 +11,7 @@
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: #0b1324;
+    background: #0a0f1a;
     touch-action: none;
     user-select: none;
     -webkit-user-select: none;
@@ -29,6 +29,17 @@
 (function () {
   "use strict";
 
+  function reportError(msg) {
+    if (window.AndroidBridge && window.AndroidBridge.onSceneError) {
+      window.AndroidBridge.onSceneError(String(msg || "Unknown WebGL error"));
+    }
+  }
+
+  if (typeof THREE === "undefined") {
+    reportError("Three.js runtime failed to load from offline assets.");
+    return;
+  }
+
   var state = {
     trainNumber: "22436",
     trainName: "Vande Bharat Express",
@@ -39,47 +50,68 @@
     isNight: true,
     isPlaying: true,
     playbackMultiplier: 1,
-    cameraMode: "CHASE"
+    cameraMode: "TAIL"
   };
 
-  var renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.2));
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  function viewportSize() {
+    var w = Math.max(window.innerWidth || 0, document.documentElement.clientWidth || 0, 1);
+    var h = Math.max(window.innerHeight || 0, document.documentElement.clientHeight || 0, 1);
+    return { w: w, h: h };
+  }
+
+  var renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance", alpha: false });
+  } catch (err1) {
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false });
+    } catch (err2) {
+      reportError("WebGL2 context unavailable: " + (err2 && err2.message ? err2.message : err1));
+      return;
+    }
+  }
+
+  var initDims = viewportSize();
+  var lastW = initDims.w;
+  var lastH = initDims.h;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.0));
+  renderer.setSize(lastW, lastH, false);
   renderer.shadowMap.enabled = false;
-  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  if (typeof THREE.SRGBColorSpace !== "undefined") {
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+  }
   document.body.appendChild(renderer.domElement);
 
   var scene = new THREE.Scene();
-  var fog = new THREE.FogExp2(0x28324e, 0.0044);
+  var fog = new THREE.FogExp2(0x28324e, 0.0040);
   scene.fog = fog;
 
-  var camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.3, 600);
-  camera.position.set(1.2, 6.4, 21.5);
-  var camLookAt = new THREE.Vector3(0, 1.8, -22);
-  var targetCamPos = new THREE.Vector3(1.2, 6.4, 21.5);
-  var targetLookAt = new THREE.Vector3(0, 1.8, -22);
+  var camera = new THREE.PerspectiveCamera(46, lastW / lastH, 0.3, 620);
+  camera.position.set(4.5, 11.5, -142.0);
+  var camLookAt = new THREE.Vector3(0, 2.2, 26);
+  var targetCamPos = new THREE.Vector3(4.5, 11.5, -142.0);
+  var targetLookAt = new THREE.Vector3(0, 2.2, 26);
 
-  var orbitTheta = -0.62;
-  var orbitPhi = 1.18;
-  var orbitRadius = 36;
-  var orbitCenter = new THREE.Vector3(0, 2.0, -34);
+  var orbitTheta = -0.58;
+  var orbitPhi = 1.15;
+  var orbitRadius = 42;
+  var orbitCenter = new THREE.Vector3(0, 2.2, -52);
 
-  // Lighting
-  var hemiLight = new THREE.HemisphereLight(0xa3b9e8, 0x263226, 1.1);
+  var hemiLight = new THREE.HemisphereLight(0xbcd0f7, 0x354738, 1.5);
   scene.add(hemiLight);
 
-  var sunLight = new THREE.DirectionalLight(0xffe6cc, 1.45);
-  sunLight.position.set(42, 64, 30);
+  var sunLight = new THREE.DirectionalLight(0xffe8ce, 1.55);
+  sunLight.position.set(42, 66, 36);
   scene.add(sunLight);
 
-  var rimLight = new THREE.DirectionalLight(0x6c90e0, 0.55);
-  rimLight.position.set(-38, 26, -40);
+  var rimLight = new THREE.DirectionalLight(0x7ca2f0, 0.85);
+  rimLight.position.set(-40, 28, -50);
   scene.add(rimLight);
 
-  // Procedural gradient sky dome
+  // Gradient sky dome with Adreno-safe pow(max(h, 0.001), 0.65)
   var skyUniforms = {
-    topColor: { value: new THREE.Color(0x1f2847) },
-    bottomColor: { value: new THREE.Color(0x414d68) }
+    topColor: { value: new THREE.Color(0x1b2647) },
+    bottomColor: { value: new THREE.Color(0x465573) }
   };
   var skyMat = new THREE.ShaderMaterial({
     uniforms: skyUniforms,
@@ -99,33 +131,32 @@
       "varying vec3 vWorldPos;",
       "void main() {",
       "  float h = clamp(normalize(vWorldPos).y * 1.45, 0.0, 1.0);",
-      "  gl_FragColor = vec4(mix(bottomColor, topColor, pow(h, 0.65)), 1.0);",
+      "  gl_FragColor = vec4(mix(bottomColor, topColor, pow(max(h, 0.001), 0.65)), 1.0);",
       "}"
     ].join("\n")
   });
   var skyDome = new THREE.Mesh(new THREE.SphereGeometry(420, 24, 16), skyMat);
   scene.add(skyDome);
 
-  // Ground terrain & road
-  var groundMat = new THREE.MeshLambertMaterial({ color: 0x3b4d3f });
-  var groundPlane = new THREE.Mesh(new THREE.PlaneGeometry(760, 760), groundMat);
+  // Ground plane
+  var groundMat = new THREE.MeshLambertMaterial({ color: 0x415946 });
+  var groundPlane = new THREE.Mesh(new THREE.PlaneGeometry(820, 820), groundMat);
   groundPlane.rotation.x = -Math.PI / 2;
   groundPlane.position.y = -0.04;
   scene.add(groundPlane);
 
-  // Procedural ballast texture
   function createBallastTexture() {
     var canvas = document.createElement("canvas");
     canvas.width = 128;
     canvas.height = 128;
     var ctx = canvas.getContext("2d");
-    ctx.fillStyle = "#5c6066";
+    ctx.fillStyle = "#62676f";
     ctx.fillRect(0, 0, 128, 128);
     for (var i = 0; i < 420; i++) {
       var x = (i * 53) % 128;
       var y = (i * 97) % 128;
-      var tone = 74 + ((i * 29) % 44);
-      ctx.fillStyle = "rgb(" + tone + "," + tone + "," + (tone + 4) + ")";
+      var tone = 82 + ((i * 29) % 44);
+      ctx.fillStyle = "rgb(" + tone + "," + tone + "," + (tone + 5) + ")";
       ctx.fillRect(x, y, 2, 2);
     }
     var tex = new THREE.CanvasTexture(canvas);
@@ -137,7 +168,6 @@
 
   var ballastTex = createBallastTexture();
 
-  // Raised trapezoidal ballast embankment
   var ballastShape = new THREE.Shape();
   ballastShape.moveTo(-3.4, 0);
   ballastShape.lineTo(3.4, 0);
@@ -146,30 +176,28 @@
   ballastShape.closePath();
 
   var ballastGeo = new THREE.ExtrudeGeometry(ballastShape, {
-    depth: 520,
+    depth: 560,
     bevelEnabled: false,
     steps: 1
   });
-  var ballastMat = new THREE.MeshLambertMaterial({ color: 0x676b72, map: ballastTex });
+  var ballastMat = new THREE.MeshLambertMaterial({ color: 0x70757d, map: ballastTex });
   var ballastMesh = new THREE.Mesh(ballastGeo, ballastMat);
-  ballastMesh.position.set(0, 0, -260);
+  ballastMesh.position.set(0, 0, -280);
   scene.add(ballastMesh);
 
-  // Subtle embankment side shoulders + parallel rural service lane
-  var shoulderMat = new THREE.MeshLambertMaterial({ color: 0x4b5158 });
-  var leftShoulder = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.08, 520), shoulderMat);
+  var shoulderMat = new THREE.MeshLambertMaterial({ color: 0x4f565f });
+  var leftShoulder = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.08, 560), shoulderMat);
   leftShoulder.position.set(-3.7, 0.02, -40);
   scene.add(leftShoulder);
 
-  var roadMat = new THREE.MeshLambertMaterial({ color: 0x3b444f });
-  var serviceRoad = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.03, 520), roadMat);
+  var roadMat = new THREE.MeshLambertMaterial({ color: 0x3e4754 });
+  var serviceRoad = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.03, 560), roadMat);
   serviceRoad.position.set(9.4, 0.01, -40);
   serviceRoad.rotation.y = 0.03;
   scene.add(serviceRoad);
 
-  // Dual steel rails
-  var railMat = new THREE.MeshStandardMaterial({ color: 0xd0d7e2, metalness: 0.72, roughness: 0.28 });
-  var railGeo = new THREE.BoxGeometry(0.11, 0.14, 520);
+  var railMat = new THREE.MeshStandardMaterial({ color: 0xd8dfea, metalness: 0.72, roughness: 0.25 });
+  var railGeo = new THREE.BoxGeometry(0.11, 0.14, 560);
   var leftRail = new THREE.Mesh(railGeo, railMat);
   leftRail.position.set(-0.84, 0.70, -40);
   scene.add(leftRail);
@@ -177,12 +205,11 @@
   rightRail.position.set(0.84, 0.70, -40);
   scene.add(rightRail);
 
-  // Scrolling sleepers
   var sleeperSpacing = 0.85;
-  var sleeperCount = 260;
+  var sleeperCount = 300;
   var sleeperSpan = sleeperCount * sleeperSpacing;
   var sleeperGeo = new THREE.BoxGeometry(2.65, 0.14, 0.26);
-  var sleeperMat = new THREE.MeshLambertMaterial({ color: 0x8e8d89 });
+  var sleeperMat = new THREE.MeshLambertMaterial({ color: 0x979691 });
   var sleepers = [];
   var sleeperGroup = new THREE.Group();
   for (var si = 0; si < sleeperCount; si++) {
@@ -193,10 +220,9 @@
   }
   scene.add(sleeperGroup);
 
-  // 25kV OHE masts + cantilevers + wires
   var oheGroup = new THREE.Group();
-  var mastMat = new THREE.MeshStandardMaterial({ color: 0x5f6878, metalness: 0.5, roughness: 0.45 });
-  var wireMat = new THREE.MeshBasicMaterial({ color: 0x1b2230 });
+  var mastMat = new THREE.MeshStandardMaterial({ color: 0x6c7687, metalness: 0.5, roughness: 0.4 });
+  var wireMat = new THREE.MeshBasicMaterial({ color: 0x222b3b });
   var mastGeo = new THREE.BoxGeometry(0.16, 6.4, 0.16);
   var armGeo = new THREE.BoxGeometry(2.9, 0.09, 0.09);
   var stayGeo = new THREE.BoxGeometry(3.15, 0.07, 0.07);
@@ -206,18 +232,17 @@
   var oheMasts = [];
   for (var mi = 0; mi < mastCount; mi++) {
     var unit = new THREE.Group();
-    var side = (mi % 2 === 0) ? -1 : -1;
     var post = new THREE.Mesh(mastGeo, mastMat);
-    post.position.set(side * 2.85, 3.2, 0);
+    post.position.set(-2.85, 3.2, 0);
     unit.add(post);
 
     var arm = new THREE.Mesh(armGeo, mastMat);
-    arm.position.set(side * 1.4, 5.15, 0);
+    arm.position.set(-1.4, 5.15, 0);
     unit.add(arm);
 
     var stay = new THREE.Mesh(stayGeo, mastMat);
-    stay.position.set(side * 1.45, 5.65, 0);
-    stay.rotation.z = side * -0.26;
+    stay.position.set(-1.45, 5.65, 0);
+    stay.rotation.z = 0.26;
     unit.add(stay);
 
     unit.position.z = 80 - mi * mastSpacing;
@@ -225,26 +250,25 @@
     oheMasts.push(unit);
   }
 
-  var contactWire = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.035, 520), wireMat);
+  var contactWire = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.035, 560), wireMat);
   contactWire.position.set(0, 5.08, -40);
   oheGroup.add(contactWire);
 
-  var catenaryWire = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.03, 520), wireMat);
+  var catenaryWire = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.03, 560), wireMat);
   catenaryWire.position.set(0, 5.75, -40);
   oheGroup.add(catenaryWire);
   scene.add(oheGroup);
 
-  // Scenery low-poly trees & shrubs
   var foliageGroup = new THREE.Group();
-  var trunkMat = new THREE.MeshLambertMaterial({ color: 0x4b382a });
-  var leafMat1 = new THREE.MeshLambertMaterial({ color: 0x2d5e2e, flatShading: true });
-  var leafMat2 = new THREE.MeshLambertMaterial({ color: 0x3b7236, flatShading: true });
+  var trunkMat = new THREE.MeshLambertMaterial({ color: 0x543e2e });
+  var leafMat1 = new THREE.MeshLambertMaterial({ color: 0x336d35, flatShading: true });
+  var leafMat2 = new THREE.MeshLambertMaterial({ color: 0x41823b, flatShading: true });
   var bushGeo = new THREE.DodecahedronGeometry(0.85, 0);
   var trunkGeo = new THREE.CylinderGeometry(0.18, 0.28, 1.8, 6);
   var canopyGeo = new THREE.IcosahedronGeometry(1.75, 0);
 
   var foliageItems = [];
-  var foliageSpan = 340;
+  var foliageSpan = 360;
   for (var ti = 0; ti < 72; ti++) {
     var fItem = new THREE.Group();
     var isLeft = ti % 2 === 0;
@@ -279,21 +303,20 @@
   }
   scene.add(foliageGroup);
 
-  // Articulated Train Group
   var trainGroup = new THREE.Group();
   scene.add(trainGroup);
 
   var windowMat = new THREE.MeshStandardMaterial({
     color: 0xffd27d,
     emissive: 0xffb946,
-    emissiveIntensity: 0.95,
+    emissiveIntensity: 1.05,
     roughness: 0.25
   });
-  var headlightGlowMat = new THREE.MeshBasicMaterial({ color: 0xfff3c4 });
+  var headlightGlowMat = new THREE.MeshBasicMaterial({ color: 0xfff5cc });
   var beamMat = new THREE.MeshBasicMaterial({
     color: 0xffe49e,
     transparent: true,
-    opacity: 0.22,
+    opacity: 0.24,
     depthWrite: false,
     blending: THREE.AdditiveBlending
   });
@@ -402,22 +425,18 @@
     var mainLen = (isLead && isAero) ? 12.2 : (isTail ? 12.2 : length);
     var zShift = (isLead && isAero) ? -1.4 : (isTail ? 1.4 : 0);
 
-    // Lower underbody skirt
     var skirt = new THREE.Mesh(new THREE.BoxGeometry(width - 0.12, 0.42, mainLen), skirtMat);
     skirt.position.set(0, yBase + 0.18, zShift);
     coach.add(skirt);
 
-    // Main coach shell
     var body = new THREE.Mesh(new THREE.BoxGeometry(width, bodyH, mainLen), shellMat);
     body.position.set(0, yBase + bodyH * 0.5 + 0.15, zShift);
     coach.add(body);
 
-    // Livery stripe along lower sides
     var stripe = new THREE.Mesh(new THREE.BoxGeometry(width + 0.03, 0.52, mainLen), stripeMat);
     stripe.position.set(0, yBase + 0.68, zShift);
     coach.add(stripe);
 
-    // Upper window trim band + glowing amber windows
     var band = new THREE.Mesh(new THREE.BoxGeometry(width + 0.025, 0.88, mainLen - 0.4), darkGlassMat);
     band.position.set(0, yBase + 1.98, zShift);
     coach.add(band);
@@ -437,7 +456,6 @@
       }
     }
 
-    // Roof crown + HVAC pods
     var roof = new THREE.Mesh(new THREE.BoxGeometry(width - 0.25, 0.28, mainLen), roofMat);
     roof.position.set(0, yBase + bodyH + 0.26, zShift);
     coach.add(roof);
@@ -447,19 +465,15 @@
       addRoofHvac(coach, yBase + bodyH + 0.38, zShift - 3.2);
     }
 
-    // Pantograph on lead electric loco or alternating Vande Bharat cars
     if (electrified && ((isLead && !isAero) || (isAero && (index === 1 || index === 5)))) {
       addPantograph(coach, yBase + bodyH + 0.42, zShift);
     }
 
-    // Aerodynamic Vande Bharat Nose Cone (+Z faces camera when heading +Z, wait: track scrolls +Z so train travels toward +Z? Let's orient lead nose toward +Z!)
-    // Actually let's orient lead nose toward +Z (facing the viewer in Chase/Front just like Screenshot 1!)
     if (isLead) {
       if (isAero) {
         var noseGroup = new THREE.Group();
         noseGroup.position.set(0, yBase + 0.2, 4.7);
 
-        // Sloped aerodynamic fairing
         var noseHull = new THREE.Mesh(new THREE.BoxGeometry(width - 0.08, 2.25, 3.3), shellMat);
         noseHull.position.set(0, 1.15, 1.25);
         noseHull.rotation.x = 0.28;
@@ -475,13 +489,11 @@
         blueApron.position.set(0, 0.42, 1.9);
         noseGroup.add(blueApron);
 
-        // Curved dark wrap-around cab windshield
         var windshield = new THREE.Mesh(new THREE.BoxGeometry(width - 0.34, 0.84, 1.55), darkGlassMat);
         windshield.position.set(0, 1.72, 1.72);
         windshield.rotation.x = 0.42;
         noseGroup.add(windshield);
 
-        // Dual warm LED headlights
         var hl1 = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.20, 0.15), headlightGlowMat);
         hl1.position.set(-0.88, 0.78, 3.38);
         noseGroup.add(hl1);
@@ -490,14 +502,12 @@
         hl2.position.x = 0.88;
         noseGroup.add(hl2);
 
-        // Center nose headlamp
         var hlTop = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.22, 0.15), headlightGlowMat);
         hlTop.position.set(0, 2.35, 1.05);
         noseGroup.add(hlTop);
 
         coach.add(noseGroup);
       } else {
-        // WAP-7 / WAP-5 / WDP-4D / WAG-12B cab face
         var cabGlass = new THREE.Mesh(new THREE.BoxGeometry(width - 0.45, 0.72, 0.12), darkGlassMat);
         cabGlass.position.set(0, yBase + 2.08, length * 0.5 + 0.04);
         coach.add(cabGlass);
@@ -540,7 +550,6 @@
       }
     }
 
-    // Ground-projected forward headlight light cone ahead of lead locomotive (+Z)
     var beamShape = new THREE.ConeGeometry(4.2, 26, 16, 1, true);
     beamShape.rotateX(-Math.PI / 2);
     beamMesh = new THREE.Mesh(beamShape, beamMat);
@@ -551,13 +560,13 @@
 
   function applyAtmosphere() {
     if (state.isNight) {
-      skyUniforms.topColor.value.setHex(0x1b2546);
-      skyUniforms.bottomColor.value.setHex(0x3f4c69);
-      fog.color.setHex(0x36425c);
-      fog.density = 0.0044;
-      groundMat.color.setHex(0x3f5446);
-      hemiLight.intensity = 1.05;
-      sunLight.intensity = 1.1;
+      skyUniforms.topColor.value.setHex(0x1b2647);
+      skyUniforms.bottomColor.value.setHex(0x465573);
+      fog.color.setHex(0x3a4763);
+      fog.density = 0.0040;
+      groundMat.color.setHex(0x415946);
+      hemiLight.intensity = 1.5;
+      sunLight.intensity = 1.45;
       sunLight.color.setHex(0xdbe8ff);
       windowMat.emissiveIntensity = 1.05;
       beamMat.opacity = 0.24;
@@ -565,10 +574,10 @@
       skyUniforms.topColor.value.setHex(0x3a82d6);
       skyUniforms.bottomColor.value.setHex(0xb8d7f5);
       fog.color.setHex(0x9fc5ea);
-      fog.density = 0.0028;
-      groundMat.color.setHex(0x4b7042);
-      hemiLight.intensity = 1.4;
-      sunLight.intensity = 1.85;
+      fog.density = 0.0026;
+      groundMat.color.setHex(0x4e7445);
+      hemiLight.intensity = 1.75;
+      sunLight.intensity = 1.95;
       sunLight.color.setHex(0xfff4e0);
       windowMat.emissiveIntensity = 0.12;
       beamMat.opacity = 0.03;
@@ -578,38 +587,55 @@
 
   function setCameraTargetForMode(mode) {
     switch (mode) {
+      case "LOCO":
       case "FRONT":
-        targetCamPos.set(0.0, 3.6, 19.5);
+        targetCamPos.set(1.2, 3.6, 21.5);
         targetLookAt.set(0, 2.0, -25);
         break;
+      case "BERTH":
       case "WINDOW":
-        targetCamPos.set(1.62, 3.15, -24.5);
-        targetLookAt.set(10.5, 2.4, 20.0);
+        targetCamPos.set(1.66, 3.15, -24.5);
+        targetLookAt.set(13.5, 2.35, 20.0);
         break;
+      case "TRACKSIDE":
       case "SIDE":
-        targetCamPos.set(-18.5, 9.2, -5.0);
-        targetLookAt.set(0, 2.0, -28.0);
+        targetCamPos.set(-19.5, 6.8, -14.0);
+        targetLookAt.set(0, 2.2, -32.0);
         break;
+      case "DRONE":
       case "AERIAL":
-        targetCamPos.set(-24.0, 38.0, 12.0);
-        targetLookAt.set(0, 0.5, -42.0);
+        targetCamPos.set(-28.0, 38.0, -16.0);
+        targetLookAt.set(0, 0.8, -56.0);
         break;
+      case "ORBIT360":
       case "ORBIT":
         var sx = orbitRadius * Math.sin(orbitPhi) * Math.sin(orbitTheta);
         var sy = orbitRadius * Math.cos(orbitPhi);
         var sz = orbitRadius * Math.sin(orbitPhi) * Math.cos(orbitTheta);
-        targetCamPos.set(orbitCenter.x + sx, Math.max(1.8, orbitCenter.y + sy), orbitCenter.z + sz);
+        targetCamPos.set(orbitCenter.x + sx, Math.max(2.0, orbitCenter.y + sy), orbitCenter.z + sz);
         targetLookAt.copy(orbitCenter);
         break;
+      case "TAIL":
       case "CHASE":
       default:
-        targetCamPos.set(0.85, 6.2, 22.8);
-        targetLookAt.set(0, 1.9, -24.0);
+        // Positioned cleanly behind and above the trailing coach looking forward over the full rake and tracks ahead
+        targetCamPos.set(4.5, 11.5, -142.0);
+        targetLookAt.set(0, 2.2, 26.0);
         break;
     }
   }
 
-  // Touch drag / pinch for 360 Orbit
+  function syncRendererSize() {
+    var d = viewportSize();
+    if (d.w !== lastW || d.h !== lastH) {
+      lastW = d.w;
+      lastH = d.h;
+      camera.aspect = d.w / d.h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(d.w, d.h, false);
+    }
+  }
+
   var activePointers = {};
   var prevPinchDist = 0;
 
@@ -625,10 +651,10 @@
       var dy = e.clientY - prev.y;
       activePointers[e.pointerId] = { x: e.clientX, y: e.clientY };
       if (Math.abs(dx) + Math.abs(dy) > 1.5) {
-        if (state.cameraMode !== "ORBIT") {
-          state.cameraMode = "ORBIT";
+        if (state.cameraMode !== "ORBIT360") {
+          state.cameraMode = "ORBIT360";
           if (window.AndroidBridge && window.AndroidBridge.onCameraModeChanged) {
-            window.AndroidBridge.onCameraModeChanged("ORBIT");
+            window.AndroidBridge.onCameraModeChanged("ORBIT360");
           }
         }
         orbitTheta -= dx * 0.0065;
@@ -641,7 +667,7 @@
       var dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
       if (prevPinchDist > 0) {
         var delta = prevPinchDist - dist;
-        orbitRadius = Math.max(14, Math.min(82, orbitRadius + delta * 0.08));
+        orbitRadius = Math.max(14, Math.min(86, orbitRadius + delta * 0.08));
       }
       prevPinchDist = dist;
     }
@@ -657,12 +683,10 @@
   renderer.domElement.addEventListener("pointermove", onPointerMove);
   renderer.domElement.addEventListener("pointerup", onPointerUp);
   renderer.domElement.addEventListener("pointercancel", onPointerUp);
-
-  window.addEventListener("resize", function () {
-    camera.aspect = window.innerWidth / window.innerHeight;
-    camera.updateProjectionMatrix();
-    renderer.setSize(window.innerWidth, window.innerHeight);
-  });
+  window.addEventListener("resize", syncRendererSize);
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(syncRendererSize).observe(document.body);
+  }
 
   window.Rail3D = {
     updateState: function (jsonStr) {
@@ -674,7 +698,7 @@
         if (needRebuild) rebuildTrain();
         if (needAtmo) applyAtmosphere();
       } catch (err) {
-        console.error("Rail3D.updateState error", err);
+        reportError("Rail3D.updateState error: " + (err && err.message ? err.message : err));
       }
     },
     setCameraMode: function (mode) {
@@ -691,19 +715,18 @@
   camera.lookAt(camLookAt);
 
   var lastTime = performance.now();
-  var worldOffset = 0;
 
   function animate(now) {
     requestAnimationFrame(animate);
+    syncRendererSize();
+
     var dt = Math.min((now - lastTime) * 0.001, 0.05);
     lastTime = now;
 
     if (state.isPlaying && state.speedKmh > 0) {
       var metersPerSec = (state.speedKmh / 3.6) * (state.playbackMultiplier || 1);
       var step = metersPerSec * dt;
-      worldOffset += step;
 
-      // Train travels forward along +Z, so world sleepers/OHE/trees scroll toward -Z
       for (var i = 0; i < sleepers.length; i++) {
         sleepers[i].position.z -= step;
         if (sleepers[i].position.z < 60 - sleeperSpan) {

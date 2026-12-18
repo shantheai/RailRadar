@@ -2,14 +2,10 @@ package com.railradar.android.feature.radar
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -18,11 +14,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -50,20 +44,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.railradar.android.core.designsystem.DelaySignalBadge
 import com.railradar.android.core.designsystem.LightingMode
 import com.railradar.android.core.designsystem.LocalRailRadarColors
@@ -79,165 +68,29 @@ import java.util.Locale
 @Composable
 fun RadarBrandEmblem(modifier: Modifier = Modifier) {
   Canvas(modifier = modifier.size(26.dp)) {
-    drawCircle(color = Color(0xFF1D4ED8))
     val w = size.width
     val h = size.height
-    val nose = Path().apply {
-      moveTo(w * 0.22f, h * 0.72f)
-      lineTo(w * 0.44f, h * 0.26f)
-      lineTo(w * 0.84f, h * 0.26f)
-      lineTo(w * 0.72f, h * 0.72f)
-      close()
-    }
-    drawPath(nose, color = Color(0xFFF1F5F9))
     drawRoundRect(
-      color = Color(0xFF0F172A),
-      topLeft = Offset(w * 0.42f, h * 0.34f),
-      size = Size(w * 0.30f, h * 0.14f),
-      cornerRadius = CornerRadius(3f, 3f),
+      color = Color(0xFF1B2538),
+      topLeft = Offset.Zero,
+      size = Size(w, h),
+      cornerRadius = CornerRadius(w * 0.28f, w * 0.28f),
+    )
+    // Two-aspect Indian Railways signal mast icon
+    drawCircle(color = Color(0xFF10B981), radius = w * 0.14f, center = Offset(w * 0.34f, h * 0.35f))
+    drawCircle(color = Color(0xFFF59E0B), radius = w * 0.14f, center = Offset(w * 0.34f, h * 0.67f))
+    drawLine(
+      color = Color(0xFFF1F5F9),
+      start = Offset(w * 0.64f, h * 0.22f),
+      end = Offset(w * 0.64f, h * 0.80f),
+      strokeWidth = 2.6f,
     )
     drawLine(
       color = Color(0xFFF59E0B),
-      start = Offset(w * 0.26f, h * 0.62f),
-      end = Offset(w * 0.70f, h * 0.62f),
-      strokeWidth = 2.5f,
+      start = Offset(w * 0.56f, h * 0.48f),
+      end = Offset(w * 0.82f, h * 0.48f),
+      strokeWidth = 2.2f,
     )
-  }
-}
-
-@Composable
-fun IndiaByRailHeroCard(
-  onExploreClick: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  Surface(
-    onClick = onExploreClick,
-    shape = RoundedCornerShape(18.dp),
-    border = BorderStroke(1.dp, Color(0x30FFFFFF)),
-    modifier = modifier
-      .fillMaxWidth()
-      .height(142.dp)
-      .testTag("india_by_rail_hero_card"),
-  ) {
-    Box(modifier = Modifier.fillMaxSize()) {
-      Canvas(modifier = Modifier.fillMaxSize()) {
-        val w = size.width
-        val h = size.height
-
-        drawRect(
-          brush = Brush.linearGradient(
-            colors = listOf(Color(0xFF0B224B), Color(0xFF1D3E78), Color(0xFF78350F)),
-            start = Offset(0f, 0f),
-            end = Offset(w, h * 0.85f),
-          ),
-        )
-
-        // Twilight horizon glow + crescent moon
-        drawCircle(
-          brush = Brush.radialGradient(
-            colors = listOf(Color(0x55F59E0B), Color.Transparent),
-            center = Offset(w * 0.48f, h * 0.52f),
-            radius = w * 0.45f,
-          ),
-        )
-        drawCircle(color = Color(0xFFFEF3C7), radius = 12f, center = Offset(w * 0.82f, h * 0.22f))
-        drawCircle(color = Color(0xFF283E69), radius = 10f, center = Offset(w * 0.835f, h * 0.205f))
-
-        // Iconic landmark silhouettes (Qutub, Red Fort/Taj Dome, India Gate, Howrah truss)
-        val silhouette = Color(0xFF172546)
-        val litWindow = Color(0xFFF59E0B)
-        // Left tower (Qutub Minar)
-        drawRect(silhouette, Offset(w * 0.08f, h * 0.24f), Size(w * 0.032f, h * 0.44f))
-        drawRect(silhouette, Offset(w * 0.14f, h * 0.34f), Size(w * 0.04f, h * 0.34f))
-        // Taj dome + minarets
-        drawCircle(Color(0xFFCBD5E1).copy(alpha = 0.72f), radius = h * 0.16f, center = Offset(w * 0.31f, h * 0.40f))
-        drawRect(Color(0xFF94A3B8).copy(alpha = 0.65f), Offset(w * 0.24f, h * 0.42f), Size(w * 0.14f, h * 0.24f))
-        drawRect(Color(0xFFCBD5E1).copy(alpha = 0.65f), Offset(w * 0.21f, h * 0.28f), Size(w * 0.015f, h * 0.36f))
-        drawRect(Color(0xFFCBD5E1).copy(alpha = 0.65f), Offset(w * 0.39f, h * 0.28f), Size(w * 0.015f, h * 0.36f))
-        // Gateway / India Gate
-        drawRect(Color(0xFFD97706).copy(alpha = 0.82f), Offset(w * 0.45f, h * 0.35f), Size(w * 0.11f, h * 0.28f))
-        drawRect(Color(0xFF0F172A), Offset(w * 0.49f, h * 0.46f), Size(w * 0.03f, h * 0.17f))
-        // Howrah cantilever truss on right
-        drawLine(Color(0xFF64748B), Offset(w * 0.65f, h * 0.54f), Offset(w * 0.78f, h * 0.26f), strokeWidth = 4f)
-        drawLine(Color(0xFF64748B), Offset(w * 0.78f, h * 0.26f), Offset(w * 0.94f, h * 0.54f), strokeWidth = 4f)
-
-        // Elevated viaduct + lit Vande Bharat train speeding across foreground
-        drawRect(Color(0xFF0F172A), Offset(0f, h * 0.62f), Size(w, h * 0.38f))
-        val trainBody = Path().apply {
-          moveTo(w * 0.10f, h * 0.68f)
-          lineTo(w * 0.18f, h * 0.50f)
-          lineTo(w * 0.98f, h * 0.44f)
-          lineTo(w * 0.98f, h * 0.68f)
-          close()
-        }
-        drawPath(trainBody, color = Color(0xFFE2E8F0))
-        drawRect(Color(0xFF2563EB), Offset(w * 0.16f, h * 0.61f), Size(w * 0.82f, h * 0.055f))
-        for (i in 0..8) {
-          drawRoundRect(
-            color = litWindow,
-            topLeft = Offset(w * (0.24f + i * 0.075f), h * 0.535f),
-            size = Size(w * 0.045f, h * 0.042f),
-            cornerRadius = CornerRadius(3f, 3f),
-          )
-        }
-        // Bottom readability scrim
-        drawRect(
-          brush = Brush.verticalGradient(
-            colors = listOf(Color.Transparent, Color(0xCC09101E)),
-            startY = h * 0.42f,
-            endY = h,
-          ),
-        )
-      }
-
-      Row(
-        modifier = Modifier
-          .align(Alignment.BottomCenter)
-          .fillMaxWidth()
-          .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.SpaceBetween,
-      ) {
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = "India by rail",
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-            color = Color.White,
-          )
-          Text(
-            text = "Seven iconic landmarks",
-            style = MaterialTheme.typography.bodySmall,
-            color = Color(0xFFCBD5E1),
-          )
-        }
-        Surface(
-          onClick = onExploreClick,
-          shape = CircleShape,
-          color = Color.White,
-          modifier = Modifier
-            .heightIn(min = 36.dp)
-            .testTag("explore_hero_cta"),
-        ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            Text(
-              text = "Explore",
-              style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-              color = Color(0xFF0F172A),
-            )
-            Icon(
-              imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-              contentDescription = null,
-              tint = Color(0xFF0F172A),
-              modifier = Modifier.size(16.dp),
-            )
-          }
-        }
-      }
-    }
   }
 }
 
@@ -366,7 +219,7 @@ fun NearMeBottomSheet(
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Column {
-          Text("Near Me Rail Radar", style = MaterialTheme.typography.titleLarge)
+          Text("My Station & Track Radar", style = MaterialTheme.typography.titleLarge)
           Text(
             text = String.format(Locale.US, "%.2f km to nearest railway line", summary.distanceToNearestTrackKm),
             style = TelemetryNumericStyle,
