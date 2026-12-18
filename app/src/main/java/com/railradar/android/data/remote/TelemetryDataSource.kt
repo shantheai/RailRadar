@@ -282,9 +282,9 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
         )
 
         val useDirectRemoteCoords = isLiveConnected && remote != null && (remote.latitude != 0.0 || remote.longitude != 0.0)
-        val outLat = if (useDirectRemoteCoords && elapsed < 1500L) remote!!.latitude else sample.latitude
-        val outLon = if (useDirectRemoteCoords && elapsed < 1500L) remote!!.longitude else sample.longitude
-        val outBearing = if (useDirectRemoteCoords && remote!!.bearingDegrees != 0f) remote.bearingDegrees else sample.bearingDegrees
+        val outLat = if (useDirectRemoteCoords && elapsed < 1500L && remote != null) remote.latitude else sample.latitude
+        val outLon = if (useDirectRemoteCoords && elapsed < 1500L && remote != null) remote.longitude else sample.longitude
+        val outBearing = if (useDirectRemoteCoords && remote != null && remote.bearingDegrees != 0f) remote.bearingDegrees else sample.bearingDegrees
 
         val coveredMeters = nextRatio.toDouble() * corridor.totalMeters
         val nextIdx = corridor.haltDistancesMeters.indexOfFirst { it > coveredMeters }

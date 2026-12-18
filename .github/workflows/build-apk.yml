@@ -18,11 +18,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Temurin Java 17
+      - name: Set up Temurin Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       - name: Verify Java environment
         run: |
@@ -39,8 +39,8 @@ jobs:
           if ! [[ "$major" =~ ^[0-9]+$ ]]; then
             echo "ERROR: Could not detect Java major version."; exit 1
           fi
-          if [ "$major" -lt 17 ]; then
-            echo "ERROR: Java 17+ required. Detected: $major"; exit 1
+          if [ "$major" -lt 21 ]; then
+            echo "ERROR: Java 21+ required for Gradle 9.3.1 and Robolectric API 36. Detected: $major"; exit 1
           fi
           echo "Java environment OK."
 
@@ -69,6 +69,14 @@ jobs:
             echo "ERROR: debug.keystore was not created."; exit 1
           fi
           echo "debug.keystore is present."
+
+      - name: Ensure Android SDK licenses
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -n "$SDK_ROOT" ] && [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
 
       - name: Run unit tests and lint
         id: test_and_lint
