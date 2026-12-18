@@ -87,16 +87,25 @@ class RadarViewModel(
       container.trainRepository.ensureSeeded()
       val entities = container.database.trainDao().getAllTrains()
       val routes = HashMap<String, List<GeoPoint>>(entities.size)
-      val lines = entities.map { entity ->
-        val poly = IndiaRailCatalog.decodePolyline(entity.polylineJson)
+      val polyCache = HashMap<String, Pair<List<GeoPoint>, DoubleArray>>()
+      val uniqueCorridors = LinkedHashMap<String, CorridorTrackLine>()
+      entities.forEach { entity ->
+        val (poly, cum) = polyCache.getOrPut(entity.polylineJson) {
+          val decoded = IndiaRailCatalog.decodePolyline(entity.polylineJson)
+          decoded to Haversine.cumulativeDistances(decoded)
+        }
         routes[entity.trainNumber] = poly
-        routeDistancesCache[entity.trainNumber] = poly to Haversine.cumulativeDistances(poly)
-        CorridorTrackLine(
-          corridorId = entity.corridorId,
-          electrification = entity.electrification,
-          points = poly,
-        )
+        routeDistancesCache[entity.trainNumber] = poly to cum
+        val key = "${entity.corridorId}_${entity.electrification}"
+        if (!uniqueCorridors.containsKey(key) && poly.size >= 2) {
+          uniqueCorridors[key] = CorridorTrackLine(
+            corridorId = entity.corridorId,
+            electrification = entity.electrification,
+            points = poly,
+          )
+        }
       }
+      val lines = uniqueCorridors.values.toList()
       withContext(Dispatchers.Main) {
         _uiState.update { it.copy(corridors = lines, trainRoutes = routes) }
       }
@@ -170,7 +179,7 @@ class RadarViewModel(
       }
       RadarFilter.DELAYED -> allTrains.filter { it.delayMinutes > 4 }.sortedByDescending { it.delayMinutes }
       RadarFilter.EXCEPTIONS -> allTrains.filter { it.exceptionType != TrainExceptionType.NONE }
-      RadarFilter.FASTEST_NOW -> allTrains.sortedByDescending { it.speedKmh }.take(15)
+      RadarFilter.FASTEST_NOW -> allTrains.sortedByDescending { it.speedKmh }
     }
   }
 
@@ -584,6 +593,10 @@ class RadarViewModel(
         it.copy(statusBannerMessage = "Logged ${train.trainNumber} to Rail Passport")
       }
     }
+  }
+
+  fun showStatusBanner(message: String) {
+    _uiState.update { it.copy(statusBannerMessage = message) }
   }
 
   fun dismissStatusBanner() {

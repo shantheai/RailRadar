@@ -91,10 +91,17 @@ import com.railradar.android.core.designsystem.IstAtmosphere
 import com.railradar.android.core.designsystem.LightingMode
 import com.railradar.android.core.designsystem.RailRadarColors
 import com.railradar.android.core.designsystem.TelemetryNumericStyle
+import com.railradar.android.core.geo.Haversine
+import com.railradar.android.core.geo.IndiaRailGeography
+import com.railradar.android.core.geo.RailGeoFeatureType
+import com.railradar.android.core.geo.TrackInterpolator
 import com.railradar.android.domain.model.ElectrificationType
 import com.railradar.android.domain.model.LiveTrainTelemetry
 import com.railradar.android.domain.model.TrainDetail
 import com.railradar.android.domain.usecase.ComputeEtaUseCase
+import java.util.Locale
+import kotlin.math.abs
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 private const val VIRTUAL_ASSET_HOST = "appassets.androidplatform.net"
@@ -140,14 +147,48 @@ fun Train3DSceneView(
   var sceneError by remember { mutableStateOf<String?>(null) }
   var useNative3DFallback by remember { mutableStateOf(false) }
   var scrubRatio by remember(train.trainNumber) { mutableFloatStateOf(train.routeProgressRatio) }
+  var isUserPreviewing by remember(train.trainNumber) { mutableStateOf(false) }
 
-  LaunchedEffect(train.routeProgressRatio) {
-    scrubRatio = train.routeProgressRatio
+  val routePoly = detail?.polyline.orEmpty()
+  val cumMeters = remember(detail?.trainNumber, routePoly) {
+    if (routePoly.size >= 2) Haversine.cumulativeDistances(routePoly) else DoubleArray(0)
+  }
+  val totalRouteMeters = remember(detail?.trainNumber, detail?.distanceKm, cumMeters) {
+    cumMeters.lastOrNull()?.takeIf { it > 100.0 }
+      ?: ((detail?.distanceKm?.coerceAtLeast(20) ?: 600) * 1000.0)
+  }
+  val projectedGeoFeatures = remember(detail?.trainNumber, routePoly, cumMeters) {
+    IndiaRailGeography.projectFeaturesOntoRoute(routePoly, cumMeters)
+  }
+  val haltRoutePositions = remember(detail?.trainNumber, detail?.halts, totalRouteMeters) {
+    val halts = detail?.halts.orEmpty()
+    val maxKm = halts.lastOrNull()?.distanceKm?.coerceAtLeast(1) ?: 1
+    halts.mapIndexed { idx, halt ->
+      val m = (halt.distanceKm.toDouble() / maxKm.toDouble()) * totalRouteMeters
+      Triple(halt, m, idx == 0 || idx == halts.lastIndex || (halt.platformNumber.toIntOrNull() ?: 1) >= 2)
+    }
+  }
+
+  LaunchedEffect(train.routeProgressRatio, isUserPreviewing, speedMultiplier) {
+    if (!isUserPreviewing && speedMultiplier == 1) {
+      scrubRatio = train.routeProgressRatio
+    }
+  }
+
+  LaunchedEffect(isPlaying, speedMultiplier, isUserPreviewing, train.trainNumber, totalRouteMeters) {
+    if (isPlaying && (speedMultiplier > 1 || isUserPreviewing) && train.speedKmh > 0 && totalRouteMeters > 100.0) {
+      while (true) {
+        delay(80L)
+        val mps = (train.speedKmh / 3.6) * speedMultiplier.coerceAtLeast(1)
+        val dRatio = ((mps * 0.08) / totalRouteMeters).toFloat()
+        scrubRatio = ((scrubRatio + dRatio) % 1.0f).coerceIn(0f, 1f)
+      }
+    }
   }
 
   LaunchedEffect(useNative3DFallback, sceneReady) {
     if (!useNative3DFallback && !sceneReady && !isInspection) {
-      kotlinx.coroutines.delay(2_800L)
+      delay(2_800L)
       if (!sceneReady) {
         Log.w("Rail3DWebView", "WebGL 3D scene timed out initializing; switching to native 3D renderer")
         useNative3DFallback = true
@@ -291,6 +332,68 @@ fun Train3DSceneView(
     }
   }
 
+  val origin = train.originCode.ifBlank { detail?.halts?.firstOrNull()?.stationCode ?: "---" }
+  val dest = train.destinationCode.ifBlank { detail?.halts?.lastOrNull()?.stationCode ?: "---" }
+  val corridorName = detail?.corridorName ?: ""
+  val etaClock = etaUseCase.formatEtaIst(train.nextStationEtaMillis)
+
+  val currentMeters = scrubRatio.toDouble() * totalRouteMeters
+  val liveSample = remember(scrubRatio, routePoly, cumMeters, train.latitude, train.longitude) {
+    if (routePoly.size >= 2 && cumMeters.isNotEmpty()) {
+      TrackInterpolator.sampleAlongPolyline(routePoly, cumMeters, scrubRatio)
+    } else {
+      null
+    }
+  }
+  val terrainProfile = remember(liveSample, train.elevationMeters, train.corridorId, corridorName) {
+    IndiaRailGeography.computeTerrainProfile(
+      latitude = liveSample?.latitude ?: train.latitude,
+      longitude = liveSample?.longitude ?: train.longitude,
+      elevationMeters = train.elevationMeters,
+      corridorId = train.corridorId,
+      corridorName = corridorName,
+    )
+  }
+
+  val activeStationTuple = haltRoutePositions.minByOrNull { abs(it.second - currentMeters) }
+  val stationDeltaMeters = activeStationTuple?.let { (it.second - currentMeters).toFloat() } ?: 9999f
+  val stationVisible = activeStationTuple != null && stationDeltaMeters in -220f..440f
+  val stationHasFob = activeStationTuple?.third ?: true
+
+  val upcomingHaltTuple = haltRoutePositions.firstOrNull { it.second >= currentMeters - 30.0 }
+    ?: haltRoutePositions.lastOrNull()
+  val displayStationCode = when {
+    stationVisible -> activeStationTuple!!.first.stationCode
+    upcomingHaltTuple != null -> upcomingHaltTuple.first.stationCode
+    else -> train.nextStationCode
+  }
+  val displayStationName = when {
+    stationVisible -> activeStationTuple!!.first.stationName
+    upcomingHaltTuple != null -> upcomingHaltTuple.first.stationName
+    else -> train.nextStationCode
+  }
+  val displayPlatform = when {
+    stationVisible -> activeStationTuple!!.first.platformNumber
+    upcomingHaltTuple != null -> upcomingHaltTuple.first.platformNumber
+    else -> train.platformNumber ?: "1"
+  }
+
+  val nearestRiver = projectedGeoFeatures
+    .filter { it.feature.type == RailGeoFeatureType.RIVER_BRIDGE || it.feature.type == RailGeoFeatureType.GHAT_VIADUCT }
+    .minByOrNull { abs(it.routeMeters - currentMeters) }
+  val riverDeltaMeters = nearestRiver?.let { (it.routeMeters - currentMeters).toFloat() } ?: 9999f
+  val riverVisible = nearestRiver != null && riverDeltaMeters in -220f..440f
+
+  val nearestRob = projectedGeoFeatures
+    .filter { it.feature.type == RailGeoFeatureType.ROAD_OVERBRIDGE }
+    .minByOrNull { abs(it.routeMeters - currentMeters) }
+  val robDeltaMeters = nearestRob?.let { (it.routeMeters - currentMeters).toFloat() } ?: 9999f
+  val robVisible = nearestRob != null && robDeltaMeters in -200f..440f
+
+  val upcomingGeo = projectedGeoFeatures.firstOrNull { it.routeMeters >= currentMeters - 40.0 }
+  val upcomingStationDistKm = upcomingHaltTuple?.let { ((it.second - currentMeters).coerceAtLeast(0.0) / 1000.0) }
+  val upcomingGeoDistKm = upcomingGeo?.let { ((it.routeMeters - currentMeters).coerceAtLeast(0.0) / 1000.0) }
+
   fun pushStateToJs(wv: WebView?) {
     if (wv == null || !sceneReady) return
     val payload = JSONObject().apply {
@@ -299,6 +402,19 @@ fun Train3DSceneView(
       put("rakeType", train.rakeType.name)
       put("electrified", electrified)
       put("corridorId", train.corridorId)
+      put("corridorName", corridorName)
+      put("nextStationCode", displayStationCode)
+      put("nextStationName", displayStationName)
+      put("nextPlatform", displayPlatform)
+      put("stationVisible", stationVisible)
+      put("stationDelta", stationDeltaMeters.toDouble())
+      put("stationHasFob", stationHasFob)
+      put("riverVisible", riverVisible)
+      put("riverDelta", riverDeltaMeters.toDouble())
+      put("robVisible", robVisible)
+      put("robDelta", robDeltaMeters.toDouble())
+      put("hillIntensity", terrainProfile.hillIntensity.toDouble())
+      put("routeProgressRatio", scrubRatio.toDouble())
       put("speedKmh", train.speedKmh)
       put("isNight", isNight)
       put("isPlaying", isPlaying)
@@ -313,6 +429,13 @@ fun Train3DSceneView(
     train.trainNumber,
     train.rakeType,
     train.speedKmh,
+    scrubRatio,
+    displayStationCode,
+    displayPlatform,
+    stationVisible,
+    riverVisible,
+    robVisible,
+    terrainProfile.hillIntensity,
     electrified,
     isNight,
     isPlaying,
@@ -328,12 +451,6 @@ fun Train3DSceneView(
       wv.evaluateJavascript("window.Rail3D && window.Rail3D.setCameraMode('${activeCamera.jsKey}');", null)
     }
   }
-
-  val origin = train.originCode.ifBlank { detail?.halts?.firstOrNull()?.stationCode ?: "---" }
-  val dest = train.destinationCode.ifBlank { detail?.halts?.lastOrNull()?.stationCode ?: "---" }
-  val nextHaltName = detail?.halts?.firstOrNull { it.stationCode == train.nextStationCode }?.stationName
-    ?: train.nextStationCode
-  val etaClock = etaUseCase.formatEtaIst(train.nextStationEtaMillis)
 
   val obsidianFill = Color(0xDB0A0F1A)
   val hairlineStroke = Color(0x22FFFFFF)
@@ -355,6 +472,15 @@ fun Train3DSceneView(
         isPlaying = isPlaying,
         playbackMultiplier = speedMultiplier,
         cameraMode = activeCamera,
+        scrubRatio = scrubRatio,
+        stationVisible = stationVisible,
+        stationDeltaMeters = stationDeltaMeters,
+        stationHasFob = stationHasFob,
+        riverVisible = riverVisible,
+        riverDeltaMeters = riverDeltaMeters,
+        robVisible = robVisible,
+        robDeltaMeters = robDeltaMeters,
+        hillIntensity = terrainProfile.hillIntensity,
         onOrbitGesture = {
           if (activeCamera != Train3DCameraAngle.ORBIT360) {
             activeCamera = Train3DCameraAngle.ORBIT360
@@ -608,6 +734,103 @@ fun Train3DSceneView(
         }
       }
 
+      // Live GPS Geography & Upcoming Crossing Strip (directly mirrors map GPS position)
+      val activeStructureLabel = when {
+        stationVisible -> "At ${activeStationTuple!!.first.stationName} · PF $displayPlatform"
+        riverVisible -> "Crossing ${nearestRiver!!.feature.name}"
+        robVisible -> "Passing under ${nearestRob!!.feature.name}"
+        upcomingGeo != null && (upcomingStationDistKm == null || (upcomingGeoDistKm ?: Double.MAX_VALUE) < upcomingStationDistKm) ->
+          String.format(Locale.US, "Next: %s · %.1f km", upcomingGeo.feature.name, upcomingGeoDistKm ?: 0.0)
+        upcomingHaltTuple != null ->
+          String.format(Locale.US, "Next: %s · %.1f km", upcomingHaltTuple.first.stationName, upcomingStationDistKm ?: 0.0)
+        else -> terrainProfile.regionLabel
+      }
+      val jumpTargetMeters: Double? = when {
+        stationVisible || riverVisible || robVisible -> null
+        upcomingGeo != null && (upcomingStationDistKm == null || (upcomingGeoDistKm ?: Double.MAX_VALUE) < upcomingStationDistKm) ->
+          upcomingGeo.routeMeters
+        upcomingHaltTuple != null -> upcomingHaltTuple.second
+        else -> null
+      }
+
+      Row(
+        modifier = Modifier
+          .align(Alignment.TopStart)
+          .statusBarsPadding()
+          .padding(top = 64.dp, start = 12.dp, end = 68.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Surface(
+          onClick = {
+            if (jumpTargetMeters != null && totalRouteMeters > 100.0) {
+              isUserPreviewing = true
+              val nextR = ((jumpTargetMeters - 135.0) / totalRouteMeters).toFloat().coerceIn(0f, 1f)
+              scrubRatio = nextR
+            }
+          },
+          enabled = jumpTargetMeters != null,
+          shape = RoundedCornerShape(12.dp),
+          color = obsidianFill,
+          border = BorderStroke(1.dp, hairlineStroke),
+          modifier = Modifier
+            .weight(1f, fill = false)
+            .minimumInteractiveComponentSize()
+            .testTag("3d_gps_geography_pill"),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Text(
+              text = terrainProfile.regionLabel,
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+              color = emeraldAccent,
+              maxLines = 1,
+            )
+            Text(
+              text = "·",
+              color = Color(0xFF64748B),
+              style = MaterialTheme.typography.labelSmall,
+            )
+            Text(
+              text = activeStructureLabel,
+              style = MaterialTheme.typography.labelSmall,
+              color = Color(0xFFE2E8F0),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+
+        if (isUserPreviewing || speedMultiplier > 1) {
+          Surface(
+            onClick = {
+              isUserPreviewing = false
+              speedMultiplier = 1
+              scrubRatio = train.routeProgressRatio
+            },
+            shape = RoundedCornerShape(12.dp),
+            color = amberAccent,
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .testTag("3d_reset_live_gps_pill"),
+          ) {
+            Box(
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+              contentAlignment = Alignment.Center,
+            ) {
+              Text(
+                text = "Live GPS",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = Color(0xFF0A0F1A),
+              )
+            }
+          }
+        }
+      }
+
       // Collapsible Right-Edge Vertical Railfan Camera Rail
       Surface(
         shape = RoundedCornerShape(18.dp),
@@ -725,7 +948,13 @@ fun Train3DSceneView(
           ) {
             Slider(
               value = scrubRatio.coerceIn(0f, 1f),
-              onValueChange = { scrubRatio = it },
+              onValueChange = { nextRatio ->
+                isUserPreviewing = true
+                scrubRatio = nextRatio
+                if (sceneReady) {
+                  webView?.evaluateJavascript("window.Rail3D && window.Rail3D.scrubTo($nextRatio);", null)
+                }
+              },
               colors = SliderDefaults.colors(
                 thumbColor = amberAccent,
                 activeTrackColor = amberAccent,
@@ -775,7 +1004,7 @@ fun Train3DSceneView(
 
               Column(modifier = Modifier.weight(1f)) {
                 Text(
-                  text = nextHaltName,
+                  text = displayStationName,
                   style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                   color = Color.White,
                   maxLines = 1,

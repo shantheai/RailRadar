@@ -69,7 +69,9 @@ class StationRepositoryImpl(
       val nowMinutesOfDay = nowIst.hour * 60 + nowIst.minute
       val maxWindowMinutes = windowHours.coerceIn(2, 24) * 60
 
+      val needle = "\"$upper\""
       val matched = allTrains.mapNotNull { train ->
+        if (!train.haltsJson.contains(needle, ignoreCase = true)) return@mapNotNull null
         val halts = IndiaRailCatalog.decodeHalts(train.haltsJson, train.initialProgressRatio)
         val haltIndex = halts.indexOfFirst { it.stationCode.equals(upper, ignoreCase = true) }
         if (haltIndex < 0) return@mapNotNull null
@@ -105,7 +107,7 @@ class StationRepositoryImpl(
         )
       }
 
-      matched.sortedBy { it.first }.map { it.second }
+      matched.sortedBy { it.first }.map { it.second }.take(60)
     }
 
   private fun parseMinutesOfDay(hhMm: String): Int? {
@@ -155,12 +157,30 @@ class StationRepositoryImpl(
     if (from.isBlank() || to.isBlank() || from == to) return@withContext emptyList()
 
     val trains = trainDao.getAllTrains()
-    val haltsByTrain = trains.associate { t ->
+    val fromNeedle = "\"$from\""
+    val toNeedle = "\"$to\""
+
+    val firstTrains = trains.mapNotNull { t ->
+      if (!t.haltsJson.contains(fromNeedle, ignoreCase = true)) return@mapNotNull null
+      t to IndiaRailCatalog.decodeHalts(t.haltsJson, 0f)
+    }
+    val secondTrains = trains.mapNotNull { t ->
+      if (!t.haltsJson.contains(toNeedle, ignoreCase = true)) return@mapNotNull null
       t to IndiaRailCatalog.decodeHalts(t.haltsJson, 0f)
     }
 
+    val secondByStop = HashMap<String, MutableList<Pair<com.railradar.android.data.local.TrainEntity, List<com.railradar.android.domain.model.StationHalt>>>>()
+    for (pair in secondTrains) {
+      val halts = pair.second
+      val toIdx = halts.indexOfFirst { it.stationCode == to }
+      if (toIdx <= 0) continue
+      for (i in 0 until toIdx) {
+        secondByStop.getOrPut(halts[i].stationCode) { mutableListOf() }.add(pair)
+      }
+    }
+
     val results = mutableListOf<MultiLegItinerary>()
-    for ((firstTrain, firstHalts) in haltsByTrain) {
+    for ((firstTrain, firstHalts) in firstTrains) {
       val fromIdx = firstHalts.indexOfFirst { it.stationCode == from }
       if (fromIdx < 0) continue
       val fromDepMin = parseMinutesOfDay(firstHalts[fromIdx].scheduledDeparture) ?: continue
@@ -168,13 +188,14 @@ class StationRepositoryImpl(
 
       for (viaIdx in (fromIdx + 1) until firstHalts.size) {
         val viaHalt = firstHalts[viaIdx]
+        val candidates = secondByStop[viaHalt.stationCode] ?: continue
         val viaArrMin = parseMinutesOfDay(viaHalt.scheduledArrival)
           ?: parseMinutesOfDay(viaHalt.scheduledDeparture)
           ?: continue
         val leg1ArrAbsMin = viaArrMin + (viaHalt.dayOffset * 1440)
         val leg1Min = (leg1ArrAbsMin - fromAbsMin).let { if (it < 0) it + 1440 else it }
 
-        for ((secondTrain, secondHalts) in haltsByTrain) {
+        for ((secondTrain, secondHalts) in candidates) {
           if (firstTrain.trainNumber == secondTrain.trainNumber) continue
           val viaIdx2 = secondHalts.indexOfFirst { it.stationCode == viaHalt.stationCode }
           val toIdx = secondHalts.indexOfFirst { it.stationCode == to }

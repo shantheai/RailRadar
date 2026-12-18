@@ -43,6 +43,9 @@ import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
 
 @Composable
 fun MapLibreRadarView(
@@ -60,6 +63,7 @@ fun MapLibreRadarView(
   controller: MapRadarController,
   onTrainSelected: (String) -> Unit,
   onStationSelected: (String) -> Unit,
+  onGeoFeatureSelected: (String) -> Unit = {},
   onUserPanStarted: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -89,6 +93,7 @@ fun MapLibreRadarView(
   val latestCameraMode by rememberUpdatedState(cameraMode)
   val latestOnTrainSelected by rememberUpdatedState(onTrainSelected)
   val latestOnStationSelected by rememberUpdatedState(onStationSelected)
+  val latestOnGeoFeatureSelected by rememberUpdatedState(onGeoFeatureSelected)
   val latestOnUserPanStarted by rememberUpdatedState(onUserPanStarted)
   val latestShowRegional by rememberUpdatedState(showRegionalNames)
   val latestIsOnline by rememberUpdatedState(isOnline)
@@ -175,6 +180,21 @@ fun MapLibreRadarView(
         val hitStation = stationHits.firstOrNull()?.getStringProperty("code")
         if (!hitStation.isNullOrBlank()) {
           latestOnStationSelected(hitStation)
+          return@addOnMapClickListener true
+        }
+
+        val crossingHits = map.queryRenderedFeatures(
+          screenPt,
+          RailStyleBuilder.LAYER_GEO_CROSSINGS_SYMBOL,
+          RailStyleBuilder.LAYER_GEO_CROSSINGS_LABEL,
+        )
+        val hitCrossing = crossingHits.firstOrNull()
+        val crossingName = hitCrossing?.getStringProperty("name")
+        if (!crossingName.isNullOrBlank()) {
+          val kind = hitCrossing.getStringProperty("featureType") ?: "Rail Structure"
+          val sub = hitCrossing.getStringProperty("subtitle") ?: ""
+          val msg = if (sub.isNotBlank()) "$kind · $crossingName ($sub)" else "$kind · $crossingName"
+          latestOnGeoFeatureSelected(msg)
           return@addOnMapClickListener true
         }
         false
@@ -308,29 +328,28 @@ fun MapLibreRadarView(
     )
   }
 
-  LaunchedEffect(
-    trains,
-    activeStyle,
-    selectedTrainNumber,
-    isNight,
-    cameraMode,
-    isActiveSurface,
-    batterySaver30Fps,
-  ) {
+  LaunchedEffect(activeStyle, isActiveSurface, batterySaver30Fps) {
     if (!isActiveSurface) return@LaunchedEffect
     val style = activeStyle ?: return@LaunchedEffect
-    if (!style.isFullyLoaded) return@LaunchedEffect
-    val now = android.os.SystemClock.elapsedRealtime()
-    val minFrameGap = if (batterySaver30Fps) 66L else 33L
-    if (now - lastFramePushMillis < minFrameGap) return@LaunchedEffect
-
-    val prepared = renderer.buildFrameGeoJson(
-      trains = latestTrains,
-      selectedTrainNumber = latestSelected,
-    )
-    renderer.applyPreparedFrame(style, prepared)
-    controller.applyCameraMode(latestCameraMode, latestTrains, reducedMotion)
-    lastFramePushMillis = android.os.SystemClock.elapsedRealtime()
+    snapshotFlow {
+      Triple(latestTrains, latestSelected, latestCameraMode)
+    }.conflate().collect { (frameTrains, selTrain, camMode) ->
+      if (!style.isFullyLoaded) return@collect
+      val prepared = renderer.buildFrameGeoJson(
+        trains = frameTrains,
+        selectedTrainNumber = selTrain,
+      )
+      renderer.applyPreparedFrame(style, prepared)
+      controller.applyCameraMode(camMode, frameTrains, reducedMotion)
+      lastFramePushMillis = android.os.SystemClock.elapsedRealtime()
+      val minFrameGap = when {
+        frameTrains.size > 1500 -> if (batterySaver30Fps) 550L else 320L
+        frameTrains.size > 300 -> if (batterySaver30Fps) 320L else 180L
+        batterySaver30Fps -> 66L
+        else -> 33L
+      }
+      delay(minFrameGap)
+    }
   }
 
   LaunchedEffect(isActiveSurface, mapView) {

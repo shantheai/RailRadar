@@ -123,18 +123,294 @@ object IndiaRailCatalog {
     if (existing != null && (cachedFromAssets || context == null)) {
       return existing
     }
-    val loaded = if (context != null) {
+    val rawLoaded = if (context != null) {
       readAssetCatalog(context, "india_rail_catalog.json")
         ?: readAssetCatalog(context, "india_rail_catalog.json.gz")
     } else {
       null
     }
-    if (loaded != null) {
+    if (rawLoaded != null) {
+      val expanded = expandPanIndiaFleet(rawLoaded, targetTrainCount = 3240)
       cachedFromAssets = true
-      cachedPayload = loaded
-      return loaded
+      cachedPayload = expanded
+      return expanded
     }
-    return existing ?: buildFallbackPayload().also { cachedPayload = it }
+    return existing ?: expandPanIndiaFleet(buildFallbackPayload(), targetTrainCount = 3240).also {
+      cachedPayload = it
+    }
+  }
+
+  private fun expandPanIndiaFleet(
+    payload: BundledCatalogPayload,
+    targetTrainCount: Int,
+  ): BundledCatalogPayload {
+    if (payload.trains.size >= targetTrainCount || payload.trains.isEmpty()) {
+      return payload
+    }
+
+    val stationsByCode = payload.stations.associateBy { it.code }
+    val usedNumbers = payload.trains.map { it.trainNumber }.toMutableSet()
+    val expanded = ArrayList<BundledTrainDto>(targetTrainCount + 64)
+    expanded.addAll(payload.trains)
+
+    fun nextUniqueNumber(preferredPrefix: Int, seed: Int): String {
+      var band = preferredPrefix.coerceIn(10, 97)
+      var candidate = (band * 1000) + ((seed * 37 + 11) % 900) + 100
+      var tries = 0
+      while (!usedNumbers.add(candidate.toString())) {
+        candidate += 1
+        tries += 1
+        if (tries >= 990) {
+          band = 10 + ((band - 9) % 88)
+          candidate = band * 1000 + 1
+          tries = 0
+        } else if (candidate >= (band + 1) * 1000) {
+          candidate = band * 1000 + 1
+        }
+      }
+      return candidate.toString()
+    }
+
+    fun shiftClock(hhMm: String, offsetMinutes: Int): String {
+      if (hhMm == "--" || !hhMm.contains(":")) return hhMm
+      val parts = hhMm.split(":")
+      val h = parts.getOrNull(0)?.toIntOrNull() ?: return hhMm
+      val m = parts.getOrNull(1)?.toIntOrNull() ?: return hhMm
+      val total = ((h * 60 + m + offsetMinutes) % 1440 + 1440) % 1440
+      return String.format(java.util.Locale.US, "%02d:%02d", total / 60, total % 60)
+    }
+
+    fun reverseHaltsAndWaypoints(
+      base: BundledTrainDto,
+      timeShiftMin: Int,
+      delayMin: Int,
+    ): Pair<List<GeoPoint>, List<SerializedHalt>> {
+      val revWaypoints = base.waypoints.asReversed()
+      val totalKm = base.distanceKm.coerceAtLeast(
+        base.halts.lastOrNull()?.distanceKm ?: 120,
+      )
+      val revHaltsRaw = base.halts.asReversed()
+      val revHalts = revHaltsRaw.mapIndexed { idx, h ->
+        val distFromNewOrigin = (totalKm - h.distanceKm).coerceAtLeast(0)
+        val arr = if (idx == 0) "--" else shiftClock(h.scheduledDeparture, timeShiftMin + idx * 45)
+        val dep = if (idx == revHaltsRaw.lastIndex) "--" else shiftClock(h.scheduledArrival, timeShiftMin + idx * 45 + 4)
+        h.copy(
+          scheduledArrival = if (arr == "--" && idx > 0) shiftClock("08:00", timeShiftMin + idx * 55) else arr,
+          scheduledDeparture = if (dep == "--" && idx < revHaltsRaw.lastIndex) shiftClock("08:05", timeShiftMin + idx * 55) else dep,
+          expectedDelayMinutes = delayMin,
+          platformNumber = ((idx + delayMin + 1) % 8 + 1).toString(),
+          distanceKm = distFromNewOrigin,
+          dayOffset = distFromNewOrigin / 900,
+        )
+      }
+      return revWaypoints to revHalts
+    }
+
+    // 1. Add natural return (Up/Down) pair for every bundled corridor train
+    for ((idx, base) in payload.trains.withIndex()) {
+      if (expanded.size >= targetTrainCount) break
+      if (base.halts.size < 2 || base.waypoints.size < 2) continue
+
+      val baseNumInt = base.trainNumber.toIntOrNull()
+      val pairNum = if (baseNumInt != null) {
+        val candidate = if (baseNumInt % 2 == 0) baseNumInt - 1 else baseNumInt + 1
+        if (usedNumbers.add(candidate.toString())) candidate.toString()
+        else nextUniqueNumber((baseNumInt / 1000).coerceIn(11, 29), idx + 7)
+      } else {
+        nextUniqueNumber(12, idx + 19)
+      }
+
+      val delayMin = if (idx % 9 == 0) ((idx % 4) + 1) * 6 else 0
+      val (revWaypoints, revHalts) = reverseHaltsAndWaypoints(base, (idx * 35) % 720, delayMin)
+      val origName = stationsByCode[base.destinationCode]?.name?.substringBefore(" Junction")?.substringBefore(" Central") ?: base.destinationCode
+      val destName = stationsByCode[base.originCode]?.name?.substringBefore(" Junction")?.substringBefore(" Central") ?: base.originCode
+      val serviceTitle = base.trainName.substringAfter(" - ", base.trainName)
+      val returnName = if (serviceTitle != base.trainName && !serviceTitle.contains("Express", ignoreCase = true)) {
+        "$origName - $destName Express"
+      } else {
+        "$origName - $destName ${serviceTitle.substringAfterLast(" ", "Express")}".trim()
+      }
+
+      expanded.add(
+        base.copy(
+          trainNumber = pairNum,
+          trainName = returnName,
+          originCode = base.destinationCode,
+          destinationCode = base.originCode,
+          initialProgressRatio = ((base.initialProgressRatio + 0.53f) % 0.94f).coerceIn(0.03f, 0.97f),
+          defaultDelayMinutes = delayMin,
+          waypoints = revWaypoints,
+          halts = revHalts,
+          reroutePolyline = base.reroutePolyline.asReversed(),
+        ),
+      )
+    }
+
+    // 2. Synthesize pan-India staggered trunk, regional Intercity, Superfast, MEMU, and DFC Freight runs
+    val serviceTiers = listOf(
+      Triple(RakeType.EXPRESS_LHB, "Superfast Express", 12),
+      Triple(RakeType.EXPRESS_ICF, "Mail Express", 15),
+      Triple(RakeType.EXPRESS_LHB, "Jan Shatabdi", 12),
+      Triple(RakeType.VANDE_BHARAT, "Vande Bharat", 22),
+      Triple(RakeType.EXPRESS_ICF, "MEMU Passenger", 65),
+      Triple(RakeType.RAJDHANI_LHB, "Sampark Kranti", 12),
+      Triple(RakeType.SHATABDI_LHB, "Tejas Intercity", 20),
+      Triple(RakeType.FREIGHT, "DFC Container Freight", 91),
+      Triple(RakeType.EXPRESS_LHB, "Humsafar Express", 22),
+      Triple(RakeType.EXPRESS_ICF, "Antyodaya Express", 19),
+    )
+
+    val baseList = payload.trains.filter { it.halts.size >= 2 && it.waypoints.size >= 2 }
+    var slot = 0
+    while (expanded.size < targetTrainCount && baseList.isNotEmpty()) {
+      val template = baseList[slot % baseList.size]
+      val tier = serviceTiers[(slot / baseList.size + slot) % serviceTiers.size]
+      val reverseDir = (slot % 2 == 1)
+      val (rakeType, classLabel, prefixBand) = tier
+
+      // Alternate between full corridor runs and regional sub-corridor legs so intermediate corridors stay dense
+      val useSubLeg = template.halts.size >= 4 && (slot % 3 != 0)
+      val rawHalts = if (reverseDir) template.halts.asReversed() else template.halts
+      val subHaltsBase = if (useSubLeg) {
+        val span = (rawHalts.size / 2).coerceAtLeast(2)
+        val start = (slot % (rawHalts.size - span + 1)).coerceAtLeast(0)
+        rawHalts.subList(start, (start + span).coerceAtMost(rawHalts.size))
+      } else {
+        rawHalts
+      }
+
+      val timeShift = ((slot * 47) % 1380)
+      val delayMin = when {
+        slot % 14 == 0 -> ((slot % 5) + 1) * 7
+        slot % 7 == 0 -> 4
+        else -> 0
+      }
+
+      val legOrigin = subHaltsBase.first()
+      val legDest = subHaltsBase.last()
+      val baseOriginKm = legOrigin.distanceKm
+
+      val legHalts = subHaltsBase.mapIndexed { idx, h ->
+        val relKm = kotlin.math.abs(h.distanceKm - baseOriginKm)
+        val arr = if (idx == 0) "--" else shiftClock(h.scheduledArrival.takeIf { it != "--" } ?: "07:20", timeShift)
+        val dep = if (idx == subHaltsBase.lastIndex) "--" else shiftClock(h.scheduledDeparture.takeIf { it != "--" } ?: "07:25", timeShift)
+        h.copy(
+          scheduledArrival = arr,
+          scheduledDeparture = dep,
+          expectedDelayMinutes = delayMin,
+          platformNumber = ((idx + slot) % 10 + 1).toString(),
+          distanceKm = relKm,
+          dayOffset = relKm / 900,
+        )
+      }
+
+      val legWaypoints = if (useSubLeg) {
+        legHalts.map { GeoPoint(it.latitude, it.longitude) }
+      } else if (reverseDir) {
+        template.waypoints.asReversed()
+      } else {
+        template.waypoints
+      }
+
+      val trainNo = nextUniqueNumber(prefixBand, slot + 101)
+      val origCity = legOrigin.stationName.substringBefore(" Junction").substringBefore(" Central").substringBefore(" Terminus")
+      val destCity = legDest.stationName.substringBefore(" Junction").substringBefore(" Central").substringBefore(" Terminus")
+      val avgSpeed = when (rakeType) {
+        RakeType.VANDE_BHARAT -> 94
+        RakeType.RAJDHANI_LHB -> 86
+        RakeType.SHATABDI_LHB -> 84
+        RakeType.FREIGHT -> 54
+        RakeType.EXPRESS_ICF -> 58
+        RakeType.EXPRESS_LHB -> 72
+      }
+      val maxSpeed = when (rakeType) {
+        RakeType.VANDE_BHARAT -> 160
+        RakeType.RAJDHANI_LHB, RakeType.SHATABDI_LHB -> 130
+        RakeType.FREIGHT -> 85
+        RakeType.EXPRESS_ICF -> 110
+        RakeType.EXPRESS_LHB -> 130
+      }
+
+      // Golden-ratio spacing ensures trains spread smoothly across all routes without bunching
+      val spreadProgress = (((slot * 0.6180339887f) + template.initialProgressRatio) % 0.94f + 0.03f)
+        .coerceIn(0.03f, 0.97f)
+
+      val legDistKm = legHalts.lastOrNull()?.distanceKm?.coerceAtLeast(45) ?: template.distanceKm
+      val excType = if (slot % 73 == 0 && template.reroutePolyline.size >= 2) "DIVERTED" else "NONE"
+      val excSummary = if (excType == "DIVERTED") "Track maintenance block · Running via chord diversion" else ""
+
+      expanded.add(
+        BundledTrainDto(
+          trainNumber = trainNo,
+          trainName = "$origCity - $destCity $classLabel",
+          rakeType = rakeType.name,
+          corridorId = template.corridorId,
+          corridorName = template.corridorName,
+          electrification = template.electrification,
+          originCode = legOrigin.stationCode,
+          destinationCode = legDest.stationCode,
+          averageSpeedKmh = avgSpeed,
+          maxSpeedKmh = maxSpeed,
+          distanceKm = legDistKm,
+          initialProgressRatio = spreadProgress,
+          defaultDelayMinutes = delayMin,
+          waypoints = legWaypoints,
+          halts = legHalts,
+          exceptionType = excType,
+          exceptionSummary = excSummary,
+          reroutePolyline = if (excType == "DIVERTED") template.reroutePolyline else emptyList(),
+          scenicHighlight = template.scenicHighlight,
+          maxGradientLabel = template.maxGradientLabel,
+        ),
+      )
+      slot++
+
+      // Every 4th slot, also add a direct regional connector between bundled stations so all 171 hubs have dense live traffic
+      if (expanded.size < targetTrainCount && slot % 4 == 0 && payload.stations.size >= 4) {
+        val stA = payload.stations[(slot * 7) % payload.stations.size]
+        val stB = payload.stations[(slot * 7 + 3 + (slot % 9)) % payload.stations.size]
+        if (stA.code != stB.code) {
+          val rawKm = (Haversine.distanceMeters(stA.latitude, stA.longitude, stB.latitude, stB.longitude) / 1000.0 * 1.15)
+            .toInt()
+            .coerceIn(60, 1400)
+          val regNo = nextUniqueNumber(50 + (slot % 45), slot + 503)
+          val regRake = if (slot % 5 == 0) RakeType.VANDE_BHARAT else if (slot % 3 == 0) RakeType.EXPRESS_ICF else RakeType.EXPRESS_LHB
+          val depTime = shiftClock("05:15", (slot * 23) % 1200)
+          val arrTime = shiftClock(depTime, (rawKm * 60 / 68).coerceIn(45, 960))
+          val cityA = stA.name.substringBefore(" Junction").substringBefore(" Central")
+          val cityB = stB.name.substringBefore(" Junction").substringBefore(" Central")
+          val suffix = when (regRake) {
+            RakeType.VANDE_BHARAT -> "Vande Bharat"
+            RakeType.EXPRESS_ICF -> "MEMU Express"
+            else -> "Intercity Exp"
+          }
+          expanded.add(
+            BundledTrainDto(
+              trainNumber = regNo,
+              trainName = "$cityA - $cityB $suffix",
+              rakeType = regRake.name,
+              corridorId = "${stA.zone.lowercase()}_${stB.zone.lowercase()}",
+              corridorName = "${stA.zone} - ${stB.zone} Regional Link",
+              electrification = ElectrificationType.AC_25KV.name,
+              originCode = stA.code,
+              destinationCode = stB.code,
+              averageSpeedKmh = if (regRake == RakeType.VANDE_BHARAT) 92 else 66,
+              maxSpeedKmh = if (regRake == RakeType.VANDE_BHARAT) 160 else 110,
+              distanceKm = rawKm,
+              initialProgressRatio = (((slot * 0.381966f) + 0.17f) % 0.92f + 0.04f).coerceIn(0.04f, 0.96f),
+              defaultDelayMinutes = if (slot % 12 == 0) 8 else 0,
+              waypoints = listOf(GeoPoint(stA.latitude, stA.longitude), GeoPoint(stB.latitude, stB.longitude)),
+              halts = listOf(
+                SerializedHalt(stA.code, stA.name, stA.regionalName, "--", depTime, 0, "1", 0, 0, stA.latitude, stA.longitude),
+                SerializedHalt(stB.code, stB.name, stB.regionalName, arrTime, "--", 0, "2", rawKm, rawKm / 900, stB.latitude, stB.longitude),
+              ),
+            ),
+          )
+        }
+      }
+    }
+
+    return payload.copy(trains = expanded)
   }
 
   private fun readAssetCatalog(context: Context, assetName: String): BundledCatalogPayload? {
@@ -190,9 +466,12 @@ object IndiaRailCatalog {
 
   fun buildSeedTrains(context: Context? = null): List<TrainEntity> {
     val payload = loadCatalog(context)
+    val coachesJsonCache = HashMap<RakeType, String>(RakeType.entries.size)
     return payload.trains.map { dto ->
       val rakeType = runCatching { RakeType.valueOf(dto.rakeType) }.getOrDefault(RakeType.EXPRESS_LHB)
-      val coaches = buildDefaultCoaches(rakeType)
+      val coachesJson = coachesJsonCache.getOrPut(rakeType) {
+        json.encodeToString(buildDefaultCoaches(rakeType))
+      }
       TrainEntity(
         trainNumber = dto.trainNumber,
         trainName = dto.trainName,
@@ -209,7 +488,7 @@ object IndiaRailCatalog {
         defaultDelayMinutes = dto.defaultDelayMinutes,
         polylineJson = json.encodeToString(dto.waypoints),
         haltsJson = json.encodeToString(dto.halts),
-        coachesJson = json.encodeToString(coaches),
+        coachesJson = coachesJson,
         exceptionType = dto.exceptionType,
         exceptionSummary = dto.exceptionSummary,
         reroutePolylineJson = json.encodeToString(dto.reroutePolyline),

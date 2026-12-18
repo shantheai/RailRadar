@@ -4,8 +4,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -13,11 +15,17 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Train
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -57,6 +65,7 @@ import com.railradar.android.core.designsystem.DelaySignalBadge
 import com.railradar.android.core.designsystem.LightingMode
 import com.railradar.android.core.designsystem.LocalRailRadarColors
 import com.railradar.android.core.designsystem.StationCodeChip
+import com.railradar.android.core.designsystem.TactileFilterPill
 import com.railradar.android.core.designsystem.TelemetryNumericStyle
 import com.railradar.android.domain.model.LiveTrainTelemetry
 import com.railradar.android.domain.model.NearMeSummary
@@ -100,6 +109,7 @@ fun RadarFilterBottomSheet(
   selectedFilter: RadarFilter,
   allTrains: List<LiveTrainTelemetry>,
   onSelectFilter: (RadarFilter) -> Unit,
+  onOpenAllLiveTrains: () -> Unit = {},
   onDismiss: () -> Unit,
 ) {
   val ext = LocalRailRadarColors.current
@@ -117,7 +127,22 @@ fun RadarFilterBottomSheet(
         .padding(horizontal = 16.dp, vertical = 8.dp),
       verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      Text("Filter live trains", style = MaterialTheme.typography.titleLarge)
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text("Filter live trains", style = MaterialTheme.typography.titleLarge)
+        TextButton(
+          onClick = {
+            onDismiss()
+            onOpenAllLiveTrains()
+          },
+          modifier = Modifier.testTag("view_all_live_trains_from_filter"),
+        ) {
+          Text(String.format(Locale.US, "All %,d trains", allTrains.size))
+        }
+      }
       RadarFilter.entries.forEach { filter ->
         val count = when (filter) {
           RadarFilter.ALL -> allTrains.size
@@ -130,7 +155,7 @@ fun RadarFilterBottomSheet(
           }
           RadarFilter.DELAYED -> allTrains.count { it.delayMinutes > 4 }
           RadarFilter.EXCEPTIONS -> allTrains.count { it.exceptionType != TrainExceptionType.NONE }
-          RadarFilter.FASTEST_NOW -> allTrains.size.coerceAtMost(15)
+          RadarFilter.FASTEST_NOW -> allTrains.size
         }
         val active = selectedFilter == filter
         Surface(
@@ -288,7 +313,7 @@ fun NearMeBottomSheet(
           color = ext.onSurfaceMuted,
         )
       } else {
-        summary.passingTrains.take(6).forEach { train ->
+        summary.passingTrains.forEach { train ->
           Surface(
             onClick = { onSelectTrain(train.trainNumber) },
             modifier = Modifier.fillMaxWidth(),
@@ -483,4 +508,174 @@ fun OsmCreditsDialog(onDismiss: () -> Unit) {
       }
     },
   )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AllLiveTrainsBottomSheet(
+  allTrains: List<LiveTrainTelemetry>,
+  selectedFilter: RadarFilter,
+  onSelectFilter: (RadarFilter) -> Unit,
+  onSelectTrain: (String) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val ext = LocalRailRadarColors.current
+  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  var query by remember { mutableStateOf("") }
+
+  val filteredTrains = remember(allTrains, selectedFilter, query) {
+    val byFilter = when (selectedFilter) {
+      RadarFilter.ALL -> allTrains
+      RadarFilter.VANDE_BHARAT -> allTrains.filter { it.rakeType == RakeType.VANDE_BHARAT }
+      RadarFilter.RAJDHANI_SHATABDI -> allTrains.filter {
+        it.rakeType == RakeType.RAJDHANI_LHB || it.rakeType == RakeType.SHATABDI_LHB
+      }
+      RadarFilter.EXPRESS -> allTrains.filter {
+        it.rakeType == RakeType.EXPRESS_LHB || it.rakeType == RakeType.EXPRESS_ICF
+      }
+      RadarFilter.DELAYED -> allTrains.filter { it.delayMinutes > 4 }.sortedByDescending { it.delayMinutes }
+      RadarFilter.EXCEPTIONS -> allTrains.filter { it.exceptionType != TrainExceptionType.NONE }
+      RadarFilter.FASTEST_NOW -> allTrains.sortedByDescending { it.speedKmh }
+    }
+    val q = query.trim()
+    if (q.isBlank()) {
+      byFilter
+    } else {
+      byFilter.filter { tr ->
+        tr.trainNumber.contains(q, ignoreCase = true) ||
+          tr.trainName.contains(q, ignoreCase = true) ||
+          tr.originCode.contains(q, ignoreCase = true) ||
+          tr.destinationCode.contains(q, ignoreCase = true) ||
+          tr.nextStationCode.contains(q, ignoreCase = true)
+      }
+    }
+  }
+
+  ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    sheetState = sheetState,
+    containerColor = MaterialTheme.colorScheme.surface,
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .fillMaxHeight(0.88f)
+        .imePadding()
+        .navigationBarsPadding()
+        .padding(horizontal = 16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column {
+          Text("Complete Live Train Directory", style = MaterialTheme.typography.titleLarge)
+          Text(
+            text = String.format(
+              Locale.US,
+              "Showing %,d of %,d active pan-India trains",
+              filteredTrains.size,
+              allTrains.size,
+            ),
+            style = TelemetryNumericStyle,
+            color = MaterialTheme.colorScheme.primary,
+          )
+        }
+        IconButton(onClick = onDismiss) {
+          Icon(
+            imageVector = Icons.Outlined.Close,
+            contentDescription = "Close live train directory",
+          )
+        }
+      }
+
+      OutlinedTextField(
+        value = query,
+        onValueChange = { query = it },
+        placeholder = { Text("Filter by train no, name, or station code") },
+        leadingIcon = {
+          Icon(imageVector = Icons.Outlined.Search, contentDescription = null)
+        },
+        trailingIcon = {
+          if (query.isNotEmpty()) {
+            IconButton(onClick = { query = "" }) {
+              Icon(imageVector = Icons.Outlined.Close, contentDescription = "Clear filter")
+            }
+          }
+        },
+        singleLine = true,
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("all_live_trains_search_input"),
+      )
+
+      LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(RadarFilter.entries, key = { it.name }) { filter ->
+          TactileFilterPill(
+            label = filter.label,
+            selected = selectedFilter == filter,
+            onClick = { onSelectFilter(filter) },
+          )
+        }
+      }
+
+      LazyColumn(
+        modifier = Modifier
+          .fillMaxWidth()
+          .weight(1f)
+          .testTag("all_live_trains_lazy_list"),
+        contentPadding = PaddingValues(bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        items(filteredTrains, key = { it.trainNumber }) { train ->
+          Surface(
+            onClick = {
+              onDismiss()
+              onSelectTrain(train.trainNumber)
+            },
+            shape = RoundedCornerShape(12.dp),
+            color = ext.surfaceElevated,
+            border = BorderStroke(1.dp, ext.glassStroke),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("directory_train_${train.trainNumber}"),
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.Train,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+              )
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = "${train.trainNumber} · ${train.trainName}",
+                  style = MaterialTheme.typography.titleSmall,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                  text = "${train.originCode} → ${train.destinationCode} · ${train.speedKmh} km/h · Next ${train.nextStationCode}",
+                  style = TelemetryNumericStyle,
+                  color = ext.onSurfaceMuted,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+              DelaySignalBadge(delayMinutes = train.delayMinutes)
+            }
+          }
+        }
+      }
+    }
+  }
 }

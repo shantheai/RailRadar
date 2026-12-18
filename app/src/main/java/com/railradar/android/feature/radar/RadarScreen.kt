@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -130,6 +131,7 @@ fun RadarScreen(
   var sheetExpanded by remember { mutableStateOf(false) }
   var dragAccumulator by remember { mutableFloatStateOf(0f) }
   var showCreditsDialog by remember { mutableStateOf(false) }
+  var showAllLiveTrainsSheet by remember { mutableStateOf(false) }
 
   val locationPermissionLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.RequestMultiplePermissions(),
@@ -235,9 +237,9 @@ fun RadarScreen(
                   )
                   Text(
                     text = if (state.selectedFilter == RadarFilter.ALL) {
-                      "${state.trains.size} live"
+                      String.format(Locale.US, "%,d live", state.trains.size)
                     } else {
-                      "${state.trains.size} · ${state.selectedFilter.label}"
+                      String.format(Locale.US, "%,d · %s", state.trains.size, state.selectedFilter.label)
                     },
                     style = TelemetryNumericStyle.copy(fontSize = 11.sp),
                     color = ext.onSurfaceMuted,
@@ -709,7 +711,23 @@ fun RadarScreen(
                     }
 
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                      items(state.trains.take(10), key = { it.trainNumber }) { train ->
+                      item(key = "all_live_trains_trigger") {
+                        TactileFilterPill(
+                          label = String.format(Locale.US, "All %,d", state.trains.size),
+                          selected = true,
+                          onClick = { showAllLiveTrainsSheet = true },
+                          leadingContent = {
+                            Icon(
+                              imageVector = Icons.Outlined.Train,
+                              contentDescription = null,
+                              modifier = Modifier.size(16.dp),
+                              tint = MaterialTheme.colorScheme.onPrimary,
+                            )
+                          },
+                          modifier = Modifier.testTag("all_live_trains_pill"),
+                        )
+                      }
+                      items(state.trains, key = { it.trainNumber }) { train ->
                         TactileFilterPill(
                           label = "${train.trainNumber} · ${train.speedKmh} km/h",
                           selected = false,
@@ -728,23 +746,41 @@ fun RadarScreen(
                     }
 
                     if (sheetExpanded) {
-                      Column(
+                      LazyColumn(
                         modifier = Modifier
                           .fillMaxWidth()
-                          .heightIn(max = 180.dp)
-                          .verticalScroll(rememberScrollState()),
+                          .heightIn(max = 280.dp)
+                          .testTag("expanded_complete_live_trains_list"),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                       ) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                          items(QuickJumps, key = { it.code }) { jump ->
-                            TactileFilterPill(
-                              label = jump.label,
-                              selected = (state.cameraMode as? CameraMode.CityOverview)?.code == jump.code,
-                              onClick = { viewModel.jumpToCityOrGhat(jump.code, jump.point, jump.zoom) },
-                            )
+                        item(key = "quick_jumps_row") {
+                          LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(QuickJumps, key = { it.code }) { jump ->
+                              TactileFilterPill(
+                                label = jump.label,
+                                selected = (state.cameraMode as? CameraMode.CityOverview)?.code == jump.code,
+                                onClick = { viewModel.jumpToCityOrGhat(jump.code, jump.point, jump.zoom) },
+                              )
+                            }
                           }
                         }
-                        state.trains.take(4).forEach { train ->
+                        item(key = "complete_live_header") {
+                          Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                          ) {
+                            Text(
+                              text = String.format(Locale.US, "All live trains (%,d)", state.trains.size),
+                              style = MaterialTheme.typography.titleSmall,
+                              color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            TextButton(onClick = { showAllLiveTrainsSheet = true }) {
+                              Text("Full directory")
+                            }
+                          }
+                        }
+                        items(state.trains, key = { it.trainNumber }) { train ->
                           Surface(
                             onClick = { viewModel.selectTrain(train.trainNumber, lockFollow = true, enter3D = true) },
                             shape = RoundedCornerShape(12.dp),
@@ -765,9 +801,11 @@ fun RadarScreen(
                                   overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                  text = "${train.speedKmh} km/h · Next ${train.nextStationCode}",
+                                  text = "${train.originCode} → ${train.destinationCode} · ${train.speedKmh} km/h · Next ${train.nextStationCode}",
                                   style = TelemetryNumericStyle,
                                   color = ext.onSurfaceMuted,
+                                  maxLines = 1,
+                                  overflow = TextOverflow.Ellipsis,
                                 )
                               }
                               DelaySignalBadge(delayMinutes = train.delayMinutes)
@@ -986,7 +1024,20 @@ fun RadarScreen(
       selectedFilter = state.selectedFilter,
       allTrains = state.allTrains,
       onSelectFilter = viewModel::onFilterSelected,
+      onOpenAllLiveTrains = { showAllLiveTrainsSheet = true },
       onDismiss = { viewModel.openFilterSheet(false) },
+    )
+  }
+
+  if (showAllLiveTrainsSheet) {
+    AllLiveTrainsBottomSheet(
+      allTrains = state.allTrains,
+      selectedFilter = state.selectedFilter,
+      onSelectFilter = viewModel::onFilterSelected,
+      onSelectTrain = { trainNo ->
+        viewModel.selectTrain(trainNo, lockFollow = true, enter3D = true)
+      },
+      onDismiss = { showAllLiveTrainsSheet = false },
     )
   }
 

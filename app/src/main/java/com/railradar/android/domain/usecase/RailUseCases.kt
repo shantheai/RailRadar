@@ -28,7 +28,7 @@ class ObserveLiveTrainsUseCase(
         }
         RadarFilter.DELAYED -> trains.filter { it.delayMinutes > 4 }.sortedByDescending { it.delayMinutes }
         RadarFilter.EXCEPTIONS -> trains.filter { it.exceptionType != TrainExceptionType.NONE }
-        RadarFilter.FASTEST_NOW -> trains.sortedByDescending { it.speedKmh }.take(15)
+        RadarFilter.FASTEST_NOW -> trains.sortedByDescending { it.speedKmh }
       }
     }
   }

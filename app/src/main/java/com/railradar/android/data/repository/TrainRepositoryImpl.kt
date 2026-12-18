@@ -111,7 +111,12 @@ class TrainRepositoryImpl(
       .flatMapLatest { (config, online) ->
         ensureSeeded()
         val trains = withContext(Dispatchers.IO) { trainDao.getAllTrains() }
-        val intervalMs = if (config.batterySaver30Fps) 33L else 16L
+        val intervalMs = when {
+          trains.size > 1500 -> if (config.batterySaver30Fps) 550L else 320L
+          trains.size > 300 -> if (config.batterySaver30Fps) 320L else 180L
+          config.batterySaver30Fps -> 33L
+          else -> 16L
+        }
         telemetryDataSource.streamTelemetry(
           trains = trains,
           frameIntervalMillis = intervalMs,
@@ -133,10 +138,10 @@ class TrainRepositoryImpl(
 
   private fun maybeRecordTelemetryObservations(frame: List<LiveTrainTelemetry>) {
     val now = System.currentTimeMillis()
-    if (frame.isEmpty() || now - lastObservationRecordedMillis < 120_000L) return
+    if (frame.isEmpty() || now - lastObservationRecordedMillis < 180_000L) return
     lastObservationRecordedMillis = now
     val todayKey = LocalDate.now(istZone).dayOfWeek.name.take(3)
-    val entities = frame.map {
+    val entities = frame.take(300).map {
       TelemetryObservationEntity(
         stationCode = it.nextStationCode,
         trainNumber = it.trainNumber,
@@ -208,7 +213,7 @@ class TrainRepositoryImpl(
         trainDao.searchLikeFallback("%$trimmed%")
       }
 
-    rows.map { fts ->
+    rows.take(40).map { fts ->
       SearchResultItem(
         id = "${fts.isStation}_${fts.codeOrNumber}",
         title = fts.title,

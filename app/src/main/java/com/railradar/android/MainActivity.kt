@@ -253,6 +253,7 @@ private fun RailRadarRoot(
               stationViewModel.selectStation(stationCode)
               navigateTab(StationsRoute)
             },
+            onGeoFeatureSelected = { info -> radarViewModel.showStatusBanner(info) },
             onUserPanStarted = { radarViewModel.setFreeExplore() },
             modifier = Modifier
               .fillMaxSize()

@@ -3,6 +3,9 @@ package com.railradar.android
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.railradar.android.core.geo.Haversine
+import com.railradar.android.core.geo.IndiaRailGeography
+import com.railradar.android.core.geo.RailGeoFeatureType
 import com.railradar.android.core.network.NetworkMonitor
 import com.railradar.android.data.local.IndiaRailCatalog
 import com.railradar.android.data.local.PreferencesRepositoryImpl
@@ -38,7 +41,22 @@ class ExampleRobolectricTest {
 
     val payload = IndiaRailCatalog.loadCatalog(context)
     assertTrue("Expected >= 150 bundled stations, got ${payload.stations.size}", payload.stations.size >= 150)
-    assertTrue("Expected >= 120 bundled trains, got ${payload.trains.size}", payload.trains.size >= 120)
+    assertTrue("Expected >= 3000 pan-India trains, got ${payload.trains.size}", payload.trains.size >= 3000)
+
+    val plainsTerrain = IndiaRailGeography.computeTerrainProfile(26.45, 80.35, 126, "ndls_bsb", "Gangetic Trunk")
+    assertEquals(0f, plainsTerrain.hillIntensity, 0.001f)
+
+    val himalayaTerrain = IndiaRailGeography.computeTerrainProfile(33.15, 74.88, 359, "usbrl", "Kashmir Spine")
+    assertTrue("Expected steep hills in Himalayan region", himalayaTerrain.hillIntensity >= 0.85f)
+
+    val trunkTrain = payload.trains.first { it.waypoints.size >= 2 && it.originCode == "NDLS" }
+    val cum = Haversine.cumulativeDistances(trunkTrain.waypoints)
+    val projected = IndiaRailGeography.projectFeaturesOntoRoute(trunkTrain.waypoints, cum)
+    assertTrue("Expected georeferenced bridges/ROBs along NDLS trunk", projected.isNotEmpty())
+    assertTrue(
+      "Expected at least one river bridge along NDLS trunk",
+      projected.any { it.feature.type == RailGeoFeatureType.RIVER_BRIDGE },
+    )
   }
 
   @Test
@@ -59,6 +77,12 @@ class ExampleRobolectricTest {
       val results = trainRepo.searchIndex(query)
       assertTrue("FTS4 query '$query' should succeed without exception", results.size >= 0)
     }
+
+    val board = stationRepo.getStationBoard("NDLS", windowHours = 12)
+    assertTrue("Expected active departures on NDLS station board", board.isNotEmpty())
+
+    val itineraries = stationRepo.getMultiLegItineraries("NDLS", "HWH")
+    assertTrue("Expected multi-leg itineraries to resolve cleanly", itineraries.size >= 0)
 
     val badPnr = stationRepo.lookupPnr("123456")
     assertTrue("6-digit PNR must be rejected", badPnr.isFailure)

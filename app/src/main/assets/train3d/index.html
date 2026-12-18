@@ -53,6 +53,19 @@
     rakeType: "VANDE_BHARAT",
     electrified: true,
     corridorId: "ndls_bsb",
+    corridorName: "Gangetic Trunk",
+    nextStationCode: "CNB",
+    nextStationName: "Kanpur Central",
+    nextPlatform: "1",
+    stationVisible: false,
+    stationDelta: 9999,
+    stationHasFob: true,
+    riverVisible: false,
+    riverDelta: 9999,
+    robVisible: false,
+    robDelta: 9999,
+    hillIntensity: 0.0,
+    routeProgressRatio: 0.25,
     speedKmh: 96,
     isNight: true,
     isPlaying: true,
@@ -68,7 +81,6 @@
     return { w: w, h: h };
   }
 
-  // Use antialias: false by default to avoid MSAA FBO crashes on Android emulator / SwiftShader WebGL2
   var renderer;
   try {
     renderer = new THREE.WebGLRenderer({
@@ -99,10 +111,10 @@
   document.body.appendChild(renderer.domElement);
 
   var scene = new THREE.Scene();
-  var fog = new THREE.FogExp2(0x28324e, 0.0038);
+  var fog = new THREE.FogExp2(0x28324e, 0.0032);
   scene.fog = fog;
 
-  var camera = new THREE.PerspectiveCamera(46, lastW / lastH, 0.4, 520);
+  var camera = new THREE.PerspectiveCamera(46, lastW / lastH, 0.4, 580);
   camera.position.set(4.5, 11.5, -142.0);
   var camLookAt = new THREE.Vector3(0, 2.2, 26);
   var targetCamPos = new THREE.Vector3(4.5, 11.5, -142.0);
@@ -113,7 +125,7 @@
   var orbitRadius = 42;
   var orbitCenter = new THREE.Vector3(0, 2.2, -52);
 
-  var hemiLight = new THREE.HemisphereLight(0xbcd0f7, 0x354738, 1.5);
+  var hemiLight = new THREE.HemisphereLight(0xbcd0f7, 0x354738, 1.55);
   scene.add(hemiLight);
 
   var sunLight = new THREE.DirectionalLight(0xffe8ce, 1.55);
@@ -151,102 +163,488 @@
       "}"
     ].join("\n")
   });
-  var skyDome = new THREE.Mesh(new THREE.SphereGeometry(380, 16, 12), skyMat);
+  var skyDome = new THREE.Mesh(new THREE.SphereGeometry(430, 16, 12), skyMat);
   scene.add(skyDome);
 
-  // Ground plane
-  var groundMat = new THREE.MeshLambertMaterial({ color: 0x415946 });
-  var groundPlane = new THREE.Mesh(new THREE.PlaneGeometry(720, 720), groundMat);
+  // Ground plane slightly below terrain river surface
+  var groundMat = new THREE.MeshLambertMaterial({ color: 0x3b5441 });
+  var groundPlane = new THREE.Mesh(new THREE.PlaneGeometry(820, 820), groundMat);
   groundPlane.rotation.x = -Math.PI / 2;
-  groundPlane.position.y = -0.04;
+  groundPlane.position.y = -0.06;
   scene.add(groundPlane);
 
-  // Lightweight trapezoidal ballast embankment without ExtrudeGeometry overhead
+  // Distant low-poly horizon hills / ghat ridge ring
+  var hillsGroup = new THREE.Group();
+  var hillMat = new THREE.MeshLambertMaterial({ color: 0x2c4239, flatShading: true });
+  var hillGeo = new THREE.ConeGeometry(34, 24, 6);
+  var hillNodes = [];
+  for (var hi = 0; hi < 14; hi++) {
+    var ang = (hi / 14) * Math.PI * 2;
+    var rad = 185 + ((hi * 29) % 55);
+    var hMesh = new THREE.Mesh(hillGeo, hillMat);
+    var hScaleX = 1.2 + ((hi * 7) % 5) * 0.25;
+    var hScaleY = 0.8 + ((hi * 11) % 6) * 0.22;
+    hMesh.scale.set(hScaleX, hScaleY, 1.1);
+    hMesh.position.set(Math.cos(ang) * rad, 8 * hScaleY, Math.sin(ang) * rad - 30);
+    hMesh.rotation.y = hi * 0.7;
+    hillsGroup.add(hMesh);
+    hillNodes.push({ mesh: hMesh, baseScaleY: hScaleY });
+  }
+  scene.add(hillsGroup);
+
+  // Track ballast segments (Main Track x=0 & Parallel Track x=5.2), dynamically split around riverZ gap
+  var UNIT_LEN = 100.0;
   var ballastTopMat = new THREE.MeshLambertMaterial({ color: 0x6f757e });
-  var ballastTop = new THREE.Mesh(new THREE.BoxGeometry(4.3, 0.56, 520), ballastTopMat);
-  ballastTop.position.set(0, 0.28, -40);
-  scene.add(ballastTop);
-
   var ballastSlopeMat = new THREE.MeshLambertMaterial({ color: 0x575d66 });
-  var ballastBase = new THREE.Mesh(new THREE.BoxGeometry(6.6, 0.24, 520), ballastSlopeMat);
-  ballastBase.position.set(0, 0.12, -40);
-  scene.add(ballastBase);
+  var unitBallastTopGeo = new THREE.BoxGeometry(4.2, 0.56, UNIT_LEN);
+  var unitBallastBaseGeo = new THREE.BoxGeometry(6.3, 0.24, UNIT_LEN);
 
-  var roadMat = new THREE.MeshLambertMaterial({ color: 0x3e4754 });
-  var serviceRoad = new THREE.Mesh(new THREE.BoxGeometry(4.0, 0.03, 520), roadMat);
-  serviceRoad.position.set(9.4, 0.01, -40);
-  serviceRoad.rotation.y = 0.03;
-  scene.add(serviceRoad);
+  var ballastTopAhead = new THREE.Mesh(unitBallastTopGeo, ballastTopMat);
+  var ballastTopBehind = new THREE.Mesh(unitBallastTopGeo, ballastTopMat);
+  var ballastBaseAhead = new THREE.Mesh(unitBallastBaseGeo, ballastSlopeMat);
+  var ballastBaseBehind = new THREE.Mesh(unitBallastBaseGeo, ballastSlopeMat);
+  var ballast2TopAhead = new THREE.Mesh(unitBallastTopGeo, ballastTopMat);
+  var ballast2TopBehind = new THREE.Mesh(unitBallastTopGeo, ballastTopMat);
+  var ballast2BaseAhead = new THREE.Mesh(unitBallastBaseGeo, ballastSlopeMat);
+  var ballast2BaseBehind = new THREE.Mesh(unitBallastBaseGeo, ballastSlopeMat);
+  scene.add(
+    ballastTopAhead, ballastTopBehind, ballastBaseAhead, ballastBaseBehind,
+    ballast2TopAhead, ballast2TopBehind, ballast2BaseAhead, ballast2BaseBehind
+  );
 
-  // Use MeshLambertMaterial instead of PBR MeshStandardMaterial for faster SwiftShader/GPU shaders
+  // Dual steel rails for Main Track (x=0) and Parallel Down/Up Track (x=5.2)
   var railMat = new THREE.MeshLambertMaterial({ color: 0xd8dfea });
-  var railGeo = new THREE.BoxGeometry(0.12, 0.15, 520);
-  var leftRail = new THREE.Mesh(railGeo, railMat);
-  leftRail.position.set(-0.84, 0.70, -40);
-  scene.add(leftRail);
-  var rightRail = new THREE.Mesh(railGeo, railMat);
-  rightRail.position.set(0.84, 0.70, -40);
-  scene.add(rightRail);
+  var railGeo = new THREE.BoxGeometry(0.12, 0.15, 560);
+  var PARALLEL_X = 5.2;
+  [-0.84, 0.84, PARALLEL_X - 0.84, PARALLEL_X + 0.84].forEach(function (rx) {
+    var rail = new THREE.Mesh(railGeo, railMat);
+    rail.position.set(rx, 0.70, -10);
+    scene.add(rail);
+  });
 
-  // Instanced sleepers: 1 GPU draw call instead of 300 separate Mesh objects
+  // Instanced sleepers: Main Track + Parallel Track (2 GPU draw calls total)
   var sleeperSpacing = 0.95;
-  var sleeperCount = 240;
+  var sleeperCount = 260;
   var sleeperSpan = sleeperCount * sleeperSpacing;
   var sleeperGeo = new THREE.BoxGeometry(2.65, 0.14, 0.26);
   var sleeperMat = new THREE.MeshLambertMaterial({ color: 0x979691 });
   var sleeperInst = new THREE.InstancedMesh(sleeperGeo, sleeperMat, sleeperCount);
+  var sleeper2Inst = new THREE.InstancedMesh(sleeperGeo, sleeperMat, sleeperCount);
   var sleeperZ = new Float32Array(sleeperCount);
   var dummy = new THREE.Object3D();
   for (var si = 0; si < sleeperCount; si++) {
-    sleeperZ[si] = 60 - si * sleeperSpacing;
+    sleeperZ[si] = 85 - si * sleeperSpacing;
     dummy.position.set(0, 0.59, sleeperZ[si]);
     dummy.updateMatrix();
     sleeperInst.setMatrixAt(si, dummy.matrix);
+    dummy.position.set(PARALLEL_X, 0.59, sleeperZ[si]);
+    dummy.updateMatrix();
+    sleeper2Inst.setMatrixAt(si, dummy.matrix);
   }
   sleeperInst.instanceMatrix.needsUpdate = true;
+  sleeper2Inst.instanceMatrix.needsUpdate = true;
   scene.add(sleeperInst);
+  scene.add(sleeper2Inst);
 
-  // OHE masts & catenary
+  // 25 kV AC OHE Masts & Twin Catenary Wires covering both tracks
   var oheGroup = new THREE.Group();
   var mastMat = new THREE.MeshLambertMaterial({ color: 0x737d8f });
   var wireMat = new THREE.MeshBasicMaterial({ color: 0x222b3b });
-  var mastGeo = new THREE.BoxGeometry(0.16, 6.4, 0.16);
+  var mastGeo = new THREE.BoxGeometry(0.18, 6.6, 0.18);
   var armGeo = new THREE.BoxGeometry(2.9, 0.09, 0.09);
   var stayGeo = new THREE.BoxGeometry(3.15, 0.07, 0.07);
   var mastSpacing = 40;
-  var mastCount = 10;
+  var mastCount = 11;
   var mastSpan = mastSpacing * mastCount;
   var oheMasts = [];
   for (var mi = 0; mi < mastCount; mi++) {
     var unit = new THREE.Group();
-    var post = new THREE.Mesh(mastGeo, mastMat);
-    post.position.set(-2.85, 3.2, 0);
-    unit.add(post);
+    var postL = new THREE.Mesh(mastGeo, mastMat);
+    postL.position.set(-2.65, 3.3, 0);
+    unit.add(postL);
+    var armL = new THREE.Mesh(armGeo, mastMat);
+    armL.position.set(-1.3, 5.15, 0);
+    unit.add(armL);
+    var stayL = new THREE.Mesh(stayGeo, mastMat);
+    stayL.position.set(-1.35, 5.65, 0);
+    stayL.rotation.z = 0.25;
+    unit.add(stayL);
 
-    var arm = new THREE.Mesh(armGeo, mastMat);
-    arm.position.set(-1.4, 5.15, 0);
-    unit.add(arm);
+    var postR = new THREE.Mesh(mastGeo, mastMat);
+    postR.position.set(PARALLEL_X + 2.65, 3.3, 0);
+    unit.add(postR);
+    var armR = new THREE.Mesh(armGeo, mastMat);
+    armR.position.set(PARALLEL_X + 1.3, 5.15, 0);
+    unit.add(armR);
+    var stayR = new THREE.Mesh(stayGeo, mastMat);
+    stayR.position.set(PARALLEL_X + 1.35, 5.65, 0);
+    stayR.rotation.z = -0.25;
+    unit.add(stayR);
 
-    var stay = new THREE.Mesh(stayGeo, mastMat);
-    stay.position.set(-1.45, 5.65, 0);
-    stay.rotation.z = 0.26;
-    unit.add(stay);
-
-    unit.position.z = 80 - mi * mastSpacing;
+    unit.position.z = 95 - mi * mastSpacing;
     oheGroup.add(unit);
     oheMasts.push(unit);
   }
-
-  var contactWire = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.035, 520), wireMat);
-  contactWire.position.set(0, 5.08, -40);
-  oheGroup.add(contactWire);
-
-  var catenaryWire = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.03, 520), wireMat);
-  catenaryWire.position.set(0, 5.75, -40);
-  oheGroup.add(catenaryWire);
+  [0, PARALLEL_X].forEach(function (wx) {
+    var contactWire = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.035, 560), wireMat);
+    contactWire.position.set(wx, 5.08, -10);
+    oheGroup.add(contactWire);
+    var catenaryWire = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.03, 560), wireMat);
+    catenaryWire.position.set(wx, 5.75, -10);
+    oheGroup.add(catenaryWire);
+  });
   scene.add(oheGroup);
 
-  // Lightweight parallax foliage (36 shared-geometry units)
+  // =========================================================================
+  // 3D RAILWAY STATION COMPLEX (Platforms, Canopies, FOB, Nameboard, Lights)
+  // Positioned strictly by live GPS route proximity (no fake repeating loops)
+  // =========================================================================
+  var stationZ = 9999.0;
+  var riverZ = 9999.0;
+  var robZ = 9999.0;
+
+  var stationGroup = new THREE.Group();
+  var platformMat = new THREE.MeshLambertMaterial({ color: 0x7b8494 });
+  var platformWallMat = new THREE.MeshLambertMaterial({ color: 0x475060 });
+  var tactileYellowMat = new THREE.MeshLambertMaterial({ color: 0xfacc15 });
+  var shedSteelMat = new THREE.MeshLambertMaterial({ color: 0x5c687a });
+  var shedRoofMat = new THREE.MeshLambertMaterial({ color: 0x6d7c91 });
+  var buildingMat = new THREE.MeshLambertMaterial({ color: 0x995d47 });
+  var trimMat = new THREE.MeshLambertMaterial({ color: 0xe3d6c4 });
+  var lampGlowMat = new THREE.MeshBasicMaterial({ color: 0xffe49e });
+  var fobSteelMat = new THREE.MeshLambertMaterial({ color: 0x8795a8 });
+
+  // Main Platform (left of main track)
+  var pfMain = new THREE.Mesh(new THREE.BoxGeometry(5.2, 1.24, 92), platformMat);
+  pfMain.position.set(-4.95, 0.62, 0);
+  stationGroup.add(pfMain);
+
+  var pfMainApron = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.24, 92), platformWallMat);
+  pfMainApron.position.set(-2.36, 0.62, 0);
+  stationGroup.add(pfMainApron);
+
+  var pfMainYellow = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.04, 92), tactileYellowMat);
+  pfMainYellow.position.set(-2.55, 1.25, 0);
+  stationGroup.add(pfMainYellow);
+
+  // Island Platform (right of parallel track)
+  var pfIsland = new THREE.Mesh(new THREE.BoxGeometry(4.6, 1.24, 92), platformMat);
+  pfIsland.position.set(PARALLEL_X + 4.75, 0.62, 0);
+  stationGroup.add(pfIsland);
+
+  var pfIslandYellow = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.04, 92), tactileYellowMat);
+  pfIslandYellow.position.set(PARALLEL_X + 2.65, 1.25, 0);
+  stationGroup.add(pfIslandYellow);
+
+  // Platform Shelter Columns, Pitched Canopies & Warm Platform Lamps
+  var pillarGeo = new THREE.BoxGeometry(0.24, 3.8, 0.24);
+  var lampGeo = new THREE.BoxGeometry(0.55, 0.14, 0.28);
+  var canopyLeftRoof = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.18, 54), shedRoofMat);
+  canopyLeftRoof.position.set(-4.8, 4.95, 0);
+  canopyLeftRoof.rotation.z = -0.10;
+  stationGroup.add(canopyLeftRoof);
+
+  var canopyRightRoof = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.18, 54), shedRoofMat);
+  canopyRightRoof.position.set(PARALLEL_X + 4.65, 4.95, 0);
+  canopyRightRoof.rotation.z = 0.10;
+  stationGroup.add(canopyRightRoof);
+
+  [-22, -11, 0, 11, 22].forEach(function (pz) {
+    var colL = new THREE.Mesh(pillarGeo, shedSteelMat);
+    colL.position.set(-4.8, 3.1, pz);
+    stationGroup.add(colL);
+
+    var lampL = new THREE.Mesh(lampGeo, lampGlowMat);
+    lampL.position.set(-3.8, 4.76, pz);
+    stationGroup.add(lampL);
+
+    var colR = new THREE.Mesh(pillarGeo, shedSteelMat);
+    colR.position.set(PARALLEL_X + 4.65, 3.1, pz);
+    stationGroup.add(colR);
+
+    var lampR = new THREE.Mesh(lampGeo, lampGlowMat);
+    lampR.position.set(PARALLEL_X + 3.65, 4.76, pz);
+    stationGroup.add(lampR);
+  });
+
+  // Terracotta Indian Railway Station Building behind main platform
+  var stBldg = new THREE.Mesh(new THREE.BoxGeometry(5.2, 5.2, 34), buildingMat);
+  stBldg.position.set(-9.6, 2.6, 0);
+  stationGroup.add(stBldg);
+
+  var stCornice = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.48, 34.4), trimMat);
+  stCornice.position.set(-9.6, 5.25, 0);
+  stationGroup.add(stCornice);
+
+  var stPortico = new THREE.Mesh(new THREE.BoxGeometry(2.4, 3.4, 10), trimMat);
+  stPortico.position.set(-7.1, 1.7, 0);
+  stationGroup.add(stPortico);
+
+  var stWinStrip = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.25, 24), lampGlowMat);
+  stWinStrip.position.set(-6.98, 3.4, 0);
+  stationGroup.add(stWinStrip);
+
+  // Foot-Over-Bridge (FOB) spanning both tracks & platforms at z = 0
+  var fobGroup = new THREE.Group();
+  var fobDeck = new THREE.Mesh(new THREE.BoxGeometry(21.5, 0.35, 2.6), platformMat);
+  fobDeck.position.set(2.4, 7.05, 0);
+  fobGroup.add(fobDeck);
+
+  var fobRoof = new THREE.Mesh(new THREE.BoxGeometry(21.8, 0.16, 3.0), shedRoofMat);
+  fobRoof.position.set(2.4, 9.25, 0);
+  fobGroup.add(fobRoof);
+
+  var fobRailGeo = new THREE.BoxGeometry(21.5, 0.95, 0.12);
+  var fobRailFront = new THREE.Mesh(fobRailGeo, fobSteelMat);
+  fobRailFront.position.set(2.4, 7.68, 1.25);
+  fobGroup.add(fobRailFront);
+  var fobRailBack = new THREE.Mesh(fobRailGeo, fobSteelMat);
+  fobRailBack.position.set(2.4, 7.68, -1.25);
+  fobGroup.add(fobRailBack);
+
+  [-6.4, PARALLEL_X + 5.8].forEach(function (fx) {
+    var tower = new THREE.Mesh(new THREE.BoxGeometry(1.6, 7.2, 2.6), fobSteelMat);
+    tower.position.set(fx, 3.6, 0);
+    fobGroup.add(tower);
+  });
+  stationGroup.add(fobGroup);
+
+  // Dynamic Indian Railways Yellow/Black Station Nameboard (CanvasTexture)
+  var boardCanvas = document.createElement("canvas");
+  boardCanvas.width = 256;
+  boardCanvas.height = 128;
+  var boardCtx = boardCanvas.getContext("2d");
+  var boardTex = new THREE.CanvasTexture(boardCanvas);
+  var boardFaceMat = new THREE.MeshBasicMaterial({ map: boardTex });
+  var boardBackMat = new THREE.MeshLambertMaterial({ color: 0xfacc15 });
+  var lastBoardKey = "";
+
+  function updateStationNameboard() {
+    var stName = (state.nextStationName || state.nextStationCode || "JUNCTION").toUpperCase();
+    var stCode = (state.nextStationCode || "IND").toUpperCase();
+    var pf = state.nextPlatform || "1";
+    var key = stName + "|" + stCode + "|" + pf;
+    if (key === lastBoardKey || !boardCtx) return;
+    lastBoardKey = key;
+
+    boardCtx.fillStyle = "#FACC15";
+    boardCtx.fillRect(0, 0, 256, 128);
+    boardCtx.strokeStyle = "#111827";
+    boardCtx.lineWidth = 6;
+    boardCtx.strokeRect(5, 5, 246, 118);
+
+    boardCtx.fillStyle = "#111827";
+    boardCtx.textAlign = "center";
+    boardCtx.font = "bold 24px sans-serif";
+    var title = stName.length > 16 ? stName.slice(0, 15) + "…" : stName;
+    boardCtx.fillText(title, 128, 52);
+
+    boardCtx.font = "bold 22px monospace";
+    boardCtx.fillText(stCode + "  ·  PF " + pf, 128, 94);
+    boardTex.needsUpdate = true;
+  }
+
+  var boardGeo = new THREE.BoxGeometry(0.18, 1.55, 3.6);
+  var boardPostGeo = new THREE.BoxGeometry(0.14, 2.2, 0.14);
+  [36, -36].forEach(function (bz) {
+    var sign = new THREE.Mesh(boardGeo, [
+      boardFaceMat, boardFaceMat, boardBackMat, boardBackMat, boardBackMat, boardBackMat
+    ]);
+    sign.position.set(-4.3, 3.1, bz);
+    stationGroup.add(sign);
+
+    [-1.4, 1.4].forEach(function (dz) {
+      var sp = new THREE.Mesh(boardPostGeo, shedSteelMat);
+      sp.position.set(-4.3, 2.0, bz + dz);
+      stationGroup.add(sp);
+    });
+  });
+  updateStationNameboard();
+  stationGroup.position.z = stationZ;
+  stationGroup.visible = false;
+  scene.add(stationGroup);
+
+  // =========================================================================
+  // 3D RIVER, RIVERBANKS, CONCRETE PIERS & WARREN STEEL TRUSS BRIDGE
+  // =========================================================================
+  var riverGroup = new THREE.Group();
+  var waterMat = new THREE.MeshLambertMaterial({ color: 0x1e6b9c });
+  var rippleMat = new THREE.MeshBasicMaterial({
+    color: 0x93d5ff,
+    transparent: true,
+    opacity: 0.30
+  });
+  var bankSandMat = new THREE.MeshLambertMaterial({ color: 0x7c745c });
+  var pierConcreteMat = new THREE.MeshLambertMaterial({ color: 0x677180 });
+  var bridgeSteelMat = new THREE.MeshLambertMaterial({ color: 0x566475 });
+  var bridgeDeckMat = new THREE.MeshLambertMaterial({ color: 0x2a323d });
+
+  // Flowing river channel perpendicular under the bridge (y = +0.02 above ground)
+  var waterMesh = new THREE.Mesh(new THREE.BoxGeometry(760, 0.06, 66), waterMat);
+  waterMesh.position.set(0, 0.02, 0);
+  riverGroup.add(waterMesh);
+
+  // Animated water ripple streaks drifting along +X
+  var ripples = [];
+  var rippleGeo = new THREE.BoxGeometry(28, 0.02, 1.4);
+  for (var ri = 0; ri < 10; ri++) {
+    var rp = new THREE.Mesh(rippleGeo, rippleMat);
+    rp.position.set(-140 + ri * 34, 0.06, ((ri * 19) % 52) - 26);
+    riverGroup.add(rp);
+    ripples.push(rp);
+  }
+
+  // Sandy/stone riverbank edges & masonry bridge abutments on both shores (z = ±34)
+  [-34, 34].forEach(function (bz) {
+    var shore = new THREE.Mesh(new THREE.BoxGeometry(760, 0.36, 5.2), bankSandMat);
+    shore.position.set(0, 0.16, bz);
+    riverGroup.add(shore);
+
+    [0, PARALLEL_X].forEach(function (tx) {
+      var abut = new THREE.Mesh(new THREE.BoxGeometry(4.8, 1.15, 3.6), pierConcreteMat);
+      abut.position.set(tx, 0.35, bz);
+      riverGroup.add(abut);
+    });
+  });
+
+  // Heavy concrete piers standing inside the river
+  var pierGeo = new THREE.BoxGeometry(3.2, 0.95, 3.8);
+  [-20, 0, 20].forEach(function (pz) {
+    [0, PARALLEL_X].forEach(function (tx) {
+      var pier = new THREE.Mesh(pierGeo, pierConcreteMat);
+      pier.position.set(tx, 0.22, pz);
+      riverGroup.add(pier);
+    });
+  });
+
+  // Steel open bridge deck under both tracks
+  [0, PARALLEL_X].forEach(function (tx) {
+    var deck = new THREE.Mesh(new THREE.BoxGeometry(3.5, 0.22, 68), bridgeDeckMat);
+    deck.position.set(tx, 0.44, 0);
+    riverGroup.add(deck);
+  });
+
+  // Warren Steel Truss Girders (3 longitudinal truss walls flanking Main & Parallel tracks)
+  var girderTopGeo = new THREE.BoxGeometry(0.32, 0.32, 68);
+  var trussPostGeo = new THREE.BoxGeometry(0.28, 5.9, 0.28);
+  var trussDiagGeo = new THREE.BoxGeometry(0.20, 7.6, 0.20);
+  var portalBeamGeo = new THREE.BoxGeometry(10.0, 0.32, 0.30);
+
+  [-2.25, 2.55, PARALLEL_X + 2.35].forEach(function (gx) {
+    var topChord = new THREE.Mesh(girderTopGeo, bridgeSteelMat);
+    topChord.position.set(gx, 6.25, 0);
+    riverGroup.add(topChord);
+
+    var botChord = new THREE.Mesh(girderTopGeo, bridgeSteelMat);
+    botChord.position.set(gx, 0.65, 0);
+    riverGroup.add(botChord);
+  });
+
+  [-30, -20, -10, 0, 10, 20, 30].forEach(function (tz, tIdx) {
+    [-2.25, 2.55, PARALLEL_X + 2.35].forEach(function (gx) {
+      var vPost = new THREE.Mesh(trussPostGeo, bridgeSteelMat);
+      vPost.position.set(gx, 3.45, tz);
+      riverGroup.add(vPost);
+
+      if (tIdx < 6) {
+        var diag = new THREE.Mesh(trussDiagGeo, bridgeSteelMat);
+        diag.position.set(gx, 3.45, tz + 5);
+        diag.rotation.x = (tIdx % 2 === 0 ? 1 : -1) * 0.72;
+        riverGroup.add(diag);
+      }
+    });
+
+    var portal = new THREE.Mesh(portalBeamGeo, bridgeSteelMat);
+    portal.position.set(PARALLEL_X * 0.5 + 0.05, 6.25, tz);
+    riverGroup.add(portal);
+  });
+
+  riverGroup.position.z = riverZ;
+  riverGroup.visible = false;
+  scene.add(riverGroup);
+
+  // =========================================================================
+  // 3D HIGHWAY ROAD OVERBRIDGE (ROB) ABOVE 25kV OHE CLEARANCE
+  // =========================================================================
+  var robGroup = new THREE.Group();
+  var roadDeckMat = new THREE.MeshLambertMaterial({ color: 0x2b313c });
+  var barrierMat = new THREE.MeshLambertMaterial({ color: 0x94a3b8 });
+  var dashMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+  var gantryGreenMat = new THREE.MeshLambertMaterial({ color: 0x15803d });
+
+  var robDeck = new THREE.Mesh(new THREE.BoxGeometry(92, 0.72, 11.2), roadDeckMat);
+  robDeck.position.set(2.5, 7.25, 0);
+  robGroup.add(robDeck);
+
+  [-5.25, 5.25].forEach(function (bz) {
+    var barrier = new THREE.Mesh(new THREE.BoxGeometry(92, 0.92, 0.42), barrierMat);
+    barrier.position.set(2.5, 8.05, bz);
+    robGroup.add(barrier);
+  });
+
+  for (var di = -38; di <= 42; di += 8) {
+    var dash = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.04, 0.28), dashMat);
+    dash.position.set(di, 7.64, 0);
+    robGroup.add(dash);
+  }
+
+  [-11.5, 15.0, -28.0, 32.0].forEach(function (px) {
+    var rPier = new THREE.Mesh(new THREE.BoxGeometry(2.2, 7.1, 8.4), pierConcreteMat);
+    rPier.position.set(px, 3.55, 0);
+    robGroup.add(rPier);
+  });
+
+  [-18, 0, 18].forEach(function (lx) {
+    var pole = new THREE.Mesh(new THREE.BoxGeometry(0.18, 3.6, 0.18), shedSteelMat);
+    pole.position.set(lx, 9.6, -4.8);
+    robGroup.add(pole);
+    var sLamp = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.16, 0.35), lampGlowMat);
+    sLamp.position.set(lx, 11.35, -4.2);
+    robGroup.add(sLamp);
+  });
+
+  var hwyBoard = new THREE.Mesh(new THREE.BoxGeometry(7.2, 1.5, 0.25), gantryGreenMat);
+  hwyBoard.position.set(2.6, 9.8, -5.25);
+  robGroup.add(hwyBoard);
+
+  robGroup.position.z = robZ;
+  robGroup.visible = false;
+  scene.add(robGroup);
+
+  // =========================================================================
+  // TRACKSIDE 3-ASPECT COLOUR LIGHT SIGNALS
+  // =========================================================================
+  var signalGroup = new THREE.Group();
+  var signalPlinthMat = new THREE.MeshLambertMaterial({ color: 0x64748b });
+  var signalBodyMat = new THREE.MeshLambertMaterial({ color: 0x1e293b });
+  var greenSignalMat = new THREE.MeshBasicMaterial({ color: 0x10b981 });
+  var amberSignalMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+  var signalMastGeo = new THREE.BoxGeometry(0.16, 4.4, 0.16);
+  var signalHeadGeo = new THREE.BoxGeometry(0.46, 1.05, 0.34);
+  var signalLensGeo = new THREE.BoxGeometry(0.22, 0.22, 0.08);
+  var signals = [];
+  var signalSpan = 480;
+  for (var sigi = 0; sigi < 4; sigi++) {
+    var sg = new THREE.Group();
+    var plinth = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.4, 0.8), signalPlinthMat);
+    plinth.position.y = 0.2;
+    sg.add(plinth);
+    var smast = new THREE.Mesh(signalMastGeo, signalBodyMat);
+    smast.position.y = 2.4;
+    sg.add(smast);
+    var shead = new THREE.Mesh(signalHeadGeo, signalBodyMat);
+    shead.position.set(0, 4.2, 0);
+    sg.add(shead);
+    var lens = new THREE.Mesh(signalLensGeo, sigi % 3 === 0 ? amberSignalMat : greenSignalMat);
+    lens.position.set(0, 4.35, -0.19);
+    sg.add(lens);
+    sg.position.set(-3.35, 0, 120 - sigi * 120);
+    signalGroup.add(sg);
+    signals.push(sg);
+  }
+  scene.add(signalGroup);
+
+  // Lightweight parallax foliage (positioned safely outside tracks and platforms)
   var foliageGroup = new THREE.Group();
   var trunkMat = new THREE.MeshLambertMaterial({ color: 0x543e2e });
   var leafMat1 = new THREE.MeshLambertMaterial({ color: 0x336d35, flatShading: true });
@@ -256,18 +654,19 @@
   var canopyGeo = new THREE.IcosahedronGeometry(1.75, 0);
 
   var foliageItems = [];
-  var foliageSpan = 340;
-  for (var ti = 0; ti < 36; ti++) {
+  var foliageSpan = 360;
+  for (var ti = 0; ti < 34; ti++) {
     var fItem = new THREE.Group();
     var isLeft = ti % 2 === 0;
     var lane = ti % 3;
-    var xBase = (isLeft ? -1 : 1) * (9.0 + lane * 9.0 + ((ti * 13) % 6));
-    var zBase = 85 - (ti / 36) * foliageSpan;
+    var xBase = isLeft
+      ? -(15.5 + lane * 9.5 + ((ti * 13) % 7))
+      : (16.5 + lane * 9.5 + ((ti * 13) % 7));
+    var zBase = 105 - (ti / 34) * foliageSpan;
     if (ti % 3 !== 0) {
       var trunk = new THREE.Mesh(trunkGeo, trunkMat);
       trunk.position.y = 0.9;
       fItem.add(trunk);
-
       var c1 = new THREE.Mesh(canopyGeo, ti % 2 === 0 ? leafMat1 : leafMat2);
       c1.position.y = 2.5;
       c1.scale.set(1.15, 0.9, 1.15);
@@ -289,7 +688,7 @@
   var trainGroup = new THREE.Group();
   scene.add(trainGroup);
 
-  // Shared materials and geometries across rolling stock to keep memory tiny
+  // Shared rolling stock geometries & materials
   var windowMat = new THREE.MeshLambertMaterial({
     color: 0xffd27d,
     emissive: 0xffb946,
@@ -344,7 +743,6 @@
     var frame = new THREE.Mesh(bogieFrameGeo, bogieMat);
     frame.position.set(0, 0.96, zPos);
     parent.add(frame);
-
     [-0.95, 0.95].forEach(function (dz) {
       var w = new THREE.Mesh(wheelGeo, wheelMat);
       w.position.set(0, 0.88, zPos + dz);
@@ -356,17 +754,14 @@
     var p = new THREE.Group();
     p.position.set(0, yRoof, zPos);
     p.add(new THREE.Mesh(pantoBaseGeo, pantoMat));
-
     var lowerArm = new THREE.Mesh(pantoArmGeo, pantoMat);
     lowerArm.position.set(0, 0.4, 0.28);
     lowerArm.rotation.x = 0.65;
     p.add(lowerArm);
-
     var upperArm = new THREE.Mesh(pantoArmGeo, pantoMat);
     upperArm.position.set(0, 0.92, -0.05);
     upperArm.rotation.x = -0.68;
     p.add(upperArm);
-
     var bow = new THREE.Mesh(pantoBowGeo, pantoMat);
     bow.position.set(0, 1.25, 0.25);
     p.add(bow);
@@ -393,7 +788,6 @@
     var width = 2.95;
     var bodyH = 2.75;
     var yBase = 1.15;
-
     var shellMat = isLead && !isAero ? mats.loco : mats.body;
 
     addBogie(coach, -5.0);
@@ -403,7 +797,6 @@
       var wagon = new THREE.Mesh(new THREE.BoxGeometry(2.85, 2.15, 13.8), mats.body);
       wagon.position.set(0, yBase + 1.08, 0);
       coach.add(wagon);
-
       var cargo = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.45, 13.0), bogieMat);
       cargo.position.set(0, yBase + 2.15, 0);
       coach.add(cargo);
@@ -437,7 +830,6 @@
         var winL = new THREE.Mesh(winPaneGeo, windowMat);
         winL.position.set(-width * 0.5 - 0.005, yBase + 1.98, wz);
         coach.add(winL);
-
         var winR = new THREE.Mesh(winPaneGeo, windowMat);
         winR.position.set(width * 0.5 + 0.005, yBase + 1.98, wz);
         coach.add(winR);
@@ -461,50 +853,40 @@
       if (isAero) {
         var noseGroup = new THREE.Group();
         noseGroup.position.set(0, yBase + 0.2, 4.7);
-
         var noseHull = new THREE.Mesh(new THREE.BoxGeometry(width - 0.08, 2.25, 3.3), shellMat);
         noseHull.position.set(0, 1.15, 1.25);
         noseHull.rotation.x = 0.28;
         noseGroup.add(noseHull);
-
         var noseTip = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.44, 2.1, 12), shellMat);
         noseTip.rotation.x = Math.PI * 0.5;
         noseTip.scale.set(1.0, 1.0, 0.78);
         noseTip.position.set(0, 0.92, 2.65);
         noseGroup.add(noseTip);
-
         var blueApron = new THREE.Mesh(new THREE.BoxGeometry(width - 0.14, 0.72, 2.85), mats.stripe);
         blueApron.position.set(0, 0.42, 1.9);
         noseGroup.add(blueApron);
-
         var windshield = new THREE.Mesh(new THREE.BoxGeometry(width - 0.34, 0.84, 1.55), darkGlassMat);
         windshield.position.set(0, 1.72, 1.72);
         windshield.rotation.x = 0.42;
         noseGroup.add(windshield);
-
         var hlGeo = new THREE.BoxGeometry(0.42, 0.20, 0.15);
         var hl1 = new THREE.Mesh(hlGeo, headlightGlowMat);
         hl1.position.set(-0.88, 0.78, 3.38);
         noseGroup.add(hl1);
-
         var hl2 = new THREE.Mesh(hlGeo, headlightGlowMat);
         hl2.position.set(0.88, 0.78, 3.38);
         noseGroup.add(hl2);
-
         var hlTop = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.22, 0.15), headlightGlowMat);
         hlTop.position.set(0, 2.35, 1.05);
         noseGroup.add(hlTop);
-
         coach.add(noseGroup);
       } else {
         var cabGlass = new THREE.Mesh(new THREE.BoxGeometry(width - 0.45, 0.72, 0.12), darkGlassMat);
         cabGlass.position.set(0, yBase + 2.08, length * 0.5 + 0.04);
         coach.add(cabGlass);
-
         var fStripe = new THREE.Mesh(new THREE.BoxGeometry(width + 0.03, 0.55, 0.12), mats.stripe);
         fStripe.position.set(0, yBase + 0.78, length * 0.5 + 0.03);
         coach.add(fStripe);
-
         var lGeo = new THREE.BoxGeometry(0.38, 0.22, 0.12);
         var l1 = new THREE.Mesh(lGeo, headlightGlowMat);
         l1.position.set(-0.82, yBase + 1.15, length * 0.5 + 0.05);
@@ -514,7 +896,6 @@
         coach.add(l2);
       }
     }
-
     return coach;
   }
 
@@ -532,19 +913,16 @@
     };
     var coachCount = 9;
     var pitch = 15.8;
-
     for (var i = 0; i < coachCount; i++) {
       var c = buildCoachMesh(i, coachCount, state.rakeType, state.electrified, mats);
       c.position.z = -i * pitch;
       trainGroup.add(c);
-
       if (i < coachCount - 1) {
         var gw = new THREE.Mesh(gangwayGeo, gangwayMat);
         gw.position.set(0, 2.45, -i * pitch - pitch * 0.5);
         trainGroup.add(gw);
       }
     }
-
     var beamShape = new THREE.ConeGeometry(4.2, 24, 12, 1, true);
     beamShape.rotateX(-Math.PI / 2);
     beamMesh = new THREE.Mesh(beamShape, beamMat);
@@ -554,30 +932,151 @@
   }
 
   function applyAtmosphere() {
+    var cid = ((state.corridorId || "") + " " + (state.corridorName || "")).toLowerCase();
+    var isMountain = cid.indexOf("konkan") >= 0 || cid.indexOf("ghat") >= 0 ||
+      cid.indexOf("usbrl") >= 0 || cid.indexOf("kalka") >= 0 || cid.indexOf("nilgiri") >= 0;
+
     if (state.isNight) {
       skyUniforms.topColor.value.setHex(0x1b2647);
       skyUniforms.bottomColor.value.setHex(0x465573);
-      fog.color.setHex(0x3a4763);
-      fog.density = 0.0038;
-      groundMat.color.setHex(0x415946);
-      hemiLight.intensity = 1.5;
+      fog.color.setHex(0x36435e);
+      fog.density = 0.0031;
+      groundMat.color.setHex(isMountain ? 0x2f4b3e : 0x3b5441);
+      hillMat.color.setHex(0x23343b);
+      waterMat.color.setHex(0x13456b);
+      rippleMat.opacity = 0.24;
+      hemiLight.intensity = 1.55;
       sunLight.intensity = 1.45;
       sunLight.color.setHex(0xdbe8ff);
       windowMat.emissiveIntensity = 1.0;
+      lampGlowMat.color.setHex(0xffe49e);
       beamMat.opacity = 0.24;
     } else {
       skyUniforms.topColor.value.setHex(0x3a82d6);
       skyUniforms.bottomColor.value.setHex(0xb8d7f5);
       fog.color.setHex(0x9fc5ea);
-      fog.density = 0.0025;
-      groundMat.color.setHex(0x4e7445);
-      hemiLight.intensity = 1.75;
+      fog.density = 0.0022;
+      groundMat.color.setHex(isMountain ? 0x3f6b40 : 0x4e7445);
+      hillMat.color.setHex(0x385747);
+      waterMat.color.setHex(0x1e76ab);
+      rippleMat.opacity = 0.38;
+      hemiLight.intensity = 1.8;
       sunLight.intensity = 1.95;
       sunLight.color.setHex(0xfff4e0);
-      windowMat.emissiveIntensity = 0.12;
+      windowMat.emissiveIntensity = 0.14;
+      lampGlowMat.color.setHex(0xfef3c7);
       beamMat.opacity = 0.03;
     }
+
+    var hInt = Math.max(0.0, Math.min(1.0, Number(state.hillIntensity || 0)));
+    hillsGroup.visible = hInt > 0.06;
+    if (hillsGroup.visible) {
+      var hillBoost = 0.45 + 1.55 * hInt;
+      for (var hi = 0; hi < hillNodes.length; hi++) {
+        var sy = hillNodes[hi].baseScaleY * hillBoost;
+        hillNodes[hi].mesh.scale.y = sy;
+        hillNodes[hi].mesh.position.y = 8 * sy;
+      }
+    }
     oheGroup.visible = !!state.electrified;
+  }
+
+  function updateBallastSplit() {
+    var zMin = -270;
+    var zMax = 290;
+    var hasRiverGap = !!state.riverVisible && riverZ > -260 && riverZ < 300;
+    var gapStart = hasRiverGap ? Math.max(zMin, Math.min(zMax, riverZ - 34.0)) : zMax;
+    var gapEnd = hasRiverGap ? Math.max(zMin, Math.min(zMax, riverZ + 34.0)) : zMax;
+
+    var lenBehind = Math.max(0.01, gapStart - zMin);
+    var centerBehind = (zMin + gapStart) * 0.5;
+    var lenAhead = hasRiverGap ? Math.max(0.01, zMax - gapEnd) : 0.0;
+    var centerAhead = (gapEnd + zMax) * 0.5;
+
+    ballastTopBehind.visible = lenBehind > 0.5;
+    ballastBaseBehind.visible = lenBehind > 0.5;
+    ballastTopBehind.scale.z = lenBehind / UNIT_LEN;
+    ballastTopBehind.position.set(0, 0.28, centerBehind);
+    ballastBaseBehind.scale.z = lenBehind / UNIT_LEN;
+    ballastBaseBehind.position.set(0, 0.12, centerBehind);
+
+    ballastTopAhead.visible = lenAhead > 0.5;
+    ballastBaseAhead.visible = lenAhead > 0.5;
+    ballastTopAhead.scale.z = Math.max(0.01, lenAhead / UNIT_LEN);
+    ballastTopAhead.position.set(0, 0.28, centerAhead);
+    ballastBaseAhead.scale.z = Math.max(0.01, lenAhead / UNIT_LEN);
+    ballastBaseAhead.position.set(0, 0.12, centerAhead);
+
+    ballast2TopBehind.visible = lenBehind > 0.5;
+    ballast2BaseBehind.visible = lenBehind > 0.5;
+    ballast2TopBehind.scale.z = lenBehind / UNIT_LEN;
+    ballast2TopBehind.position.set(PARALLEL_X, 0.28, centerBehind);
+    ballast2BaseBehind.scale.z = lenBehind / UNIT_LEN;
+    ballast2BaseBehind.position.set(PARALLEL_X, 0.12, centerBehind);
+
+    ballast2TopAhead.visible = lenAhead > 0.5;
+    ballast2BaseAhead.visible = lenAhead > 0.5;
+    ballast2TopAhead.scale.z = Math.max(0.01, lenAhead / UNIT_LEN);
+    ballast2TopAhead.position.set(PARALLEL_X, 0.28, centerAhead);
+    ballast2BaseAhead.scale.z = Math.max(0.01, lenAhead / UNIT_LEN);
+    ballast2BaseAhead.position.set(PARALLEL_X, 0.12, centerAhead);
+  }
+
+  function syncGpsStructures() {
+    stationGroup.position.z = stationZ;
+    stationGroup.visible = !!state.stationVisible && stationZ > -220 && stationZ < 440;
+    fobGroup.visible = state.stationHasFob !== false;
+
+    riverGroup.position.z = riverZ;
+    riverGroup.visible = !!state.riverVisible && riverZ > -220 && riverZ < 440;
+
+    robGroup.position.z = robZ;
+    robGroup.visible = !!state.robVisible && robZ > -200 && robZ < 440;
+
+    updateBallastSplit();
+  }
+
+  function advanceScenery(step) {
+    for (var i = 0; i < sleeperCount; i++) {
+      sleeperZ[i] -= step;
+      while (sleeperZ[i] < 85 - sleeperSpan) sleeperZ[i] += sleeperSpan;
+      while (sleeperZ[i] > 85) sleeperZ[i] -= sleeperSpan;
+      dummy.position.set(0, 0.59, sleeperZ[i]);
+      dummy.updateMatrix();
+      sleeperInst.setMatrixAt(i, dummy.matrix);
+      dummy.position.set(PARALLEL_X, 0.59, sleeperZ[i]);
+      dummy.updateMatrix();
+      sleeper2Inst.setMatrixAt(i, dummy.matrix);
+    }
+    sleeperInst.instanceMatrix.needsUpdate = true;
+    sleeper2Inst.instanceMatrix.needsUpdate = true;
+
+    for (var mi = 0; mi < oheMasts.length; mi++) {
+      oheMasts[mi].position.z -= step;
+      while (oheMasts[mi].position.z < 95 - mastSpan) oheMasts[mi].position.z += mastSpan;
+      while (oheMasts[mi].position.z > 95) oheMasts[mi].position.z -= mastSpan;
+    }
+
+    for (var si = 0; si < signals.length; si++) {
+      signals[si].position.z -= step;
+      while (signals[si].position.z < 120 - signalSpan) signals[si].position.z += signalSpan;
+      while (signals[si].position.z > 120) signals[si].position.z -= signalSpan;
+    }
+
+    if (state.stationVisible) stationZ -= step;
+    if (state.riverVisible) riverZ -= step;
+    if (state.robVisible) robZ -= step;
+    syncGpsStructures();
+
+    for (var fi = 0; fi < foliageItems.length; fi++) {
+      var item = foliageItems[fi];
+      item.position.z -= step;
+      while (item.position.z < 105 - foliageSpan) item.position.z += foliageSpan;
+      while (item.position.z > 105) item.position.z -= foliageSpan;
+      var inRiver = riverGroup.visible && Math.abs(item.position.z - riverZ) <= 38;
+      var inStation = stationGroup.visible && Math.abs(item.position.z - stationZ) <= 52;
+      item.visible = !inRiver && !inStation;
+    }
   }
 
   function setCameraTargetForMode(mode) {
@@ -589,18 +1088,18 @@
         break;
       case "BERTH":
       case "WINDOW":
-        targetCamPos.set(1.66, 3.15, -24.5);
-        targetLookAt.set(13.5, 2.35, 20.0);
+        targetCamPos.set(-1.66, 3.15, -24.5);
+        targetLookAt.set(-14.5, 2.35, 20.0);
         break;
       case "TRACKSIDE":
       case "SIDE":
         targetCamPos.set(-19.5, 6.8, -14.0);
-        targetLookAt.set(0, 2.2, -32.0);
+        targetLookAt.set(1.5, 2.2, -32.0);
         break;
       case "DRONE":
       case "AERIAL":
         targetCamPos.set(-28.0, 38.0, -16.0);
-        targetLookAt.set(0, 0.8, -56.0);
+        targetLookAt.set(2.0, 0.8, -56.0);
         break;
       case "ORBIT360":
       case "ORBIT":
@@ -614,7 +1113,7 @@
       case "CHASE":
       default:
         targetCamPos.set(4.5, 11.5, -142.0);
-        targetLookAt.set(0, 2.2, 26.0);
+        targetLookAt.set(0.8, 2.2, 26.0);
         break;
     }
   }
@@ -682,15 +1181,22 @@
     new ResizeObserver(syncRendererSize).observe(document.body);
   }
 
+  var lastScrubRatio = state.routeProgressRatio;
   window.Rail3D = {
     updateState: function (jsonStr) {
       try {
         var next = typeof jsonStr === "string" ? JSON.parse(jsonStr) : jsonStr;
         var needRebuild = next.rakeType !== state.rakeType || next.electrified !== state.electrified;
-        var needAtmo = next.isNight !== state.isNight || next.electrified !== state.electrified;
+        var needAtmo = next.isNight !== state.isNight || next.electrified !== state.electrified ||
+          next.corridorId !== state.corridorId || next.hillIntensity !== state.hillIntensity;
         Object.assign(state, next);
+        if (typeof next.stationDelta === "number") stationZ = next.stationDelta;
+        if (typeof next.riverDelta === "number") riverZ = next.riverDelta;
+        if (typeof next.robDelta === "number") robZ = next.robDelta;
         if (needRebuild) rebuildTrain();
         if (needAtmo) applyAtmosphere();
+        syncGpsStructures();
+        updateStationNameboard();
       } catch (err) {
         reportError("Rail3D.updateState error: " + (err && err.message ? err.message : err));
       }
@@ -698,11 +1204,19 @@
     setCameraMode: function (mode) {
       state.cameraMode = mode;
       setCameraTargetForMode(mode);
+    },
+    scrubTo: function (ratio) {
+      var delta = (Number(ratio) - lastScrubRatio) * 1600.0;
+      lastScrubRatio = Number(ratio);
+      if (isFinite(delta) && Math.abs(delta) > 0.01) {
+        advanceScenery(delta);
+      }
     }
   };
 
   rebuildTrain();
   applyAtmosphere();
+  updateBallastSplit();
   setCameraTargetForMode(state.cameraMode);
   camera.position.copy(targetCamPos);
   camLookAt.copy(targetLookAt);
@@ -716,39 +1230,19 @@
     requestAnimationFrame(animate);
     try {
       syncRendererSize();
-
       var dt = Math.min((now - lastTime) * 0.001, 0.05);
       lastTime = now;
 
       if (state.isPlaying && state.speedKmh > 0) {
         var metersPerSec = (state.speedKmh / 3.6) * (state.playbackMultiplier || 1);
-        var step = metersPerSec * dt;
-
-        for (var i = 0; i < sleeperCount; i++) {
-          sleeperZ[i] -= step;
-          if (sleeperZ[i] < 60 - sleeperSpan) {
-            sleeperZ[i] += sleeperSpan;
-          }
-          dummy.position.set(0, 0.59, sleeperZ[i]);
-          dummy.updateMatrix();
-          sleeperInst.setMatrixAt(i, dummy.matrix);
-        }
-        sleeperInst.instanceMatrix.needsUpdate = true;
-
-        for (var mi = 0; mi < oheMasts.length; mi++) {
-          oheMasts[mi].position.z -= step;
-          if (oheMasts[mi].position.z < 80 - mastSpan) {
-            oheMasts[mi].position.z += mastSpan;
-          }
-        }
-        for (var fi = 0; fi < foliageItems.length; fi++) {
-          foliageItems[fi].position.z -= step;
-          if (foliageItems[fi].position.z < 85 - foliageSpan) {
-            foliageItems[fi].position.z += foliageSpan;
-          }
-        }
-
+        advanceScenery(metersPerSec * dt);
         trainGroup.position.y = Math.sin(now * 0.011) * 0.014;
+      }
+
+      // River current shimmer motion across X
+      for (var ri = 0; ri < ripples.length; ri++) {
+        ripples[ri].position.x += 12.0 * dt;
+        if (ripples[ri].position.x > 160) ripples[ri].position.x -= 320;
       }
 
       setCameraTargetForMode(state.cameraMode);

@@ -6,6 +6,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import com.railradar.android.core.geo.IndiaRailGeography
+import com.railradar.android.core.geo.RailGeoFeatureType
 import com.railradar.android.domain.model.GeoPoint
 import com.railradar.android.domain.model.RakeType
 import com.railradar.android.domain.model.StationInfo
@@ -45,6 +47,7 @@ object RailStyleBuilder {
   const val SOURCE_CORRIDORS = "railradar-corridors-src"
   const val SOURCE_REROUTES = "railradar-reroutes-src"
   const val SOURCE_STATIONS = "railradar-stations-src"
+  const val SOURCE_GEO_CROSSINGS = "railradar-geo-crossings-src"
   const val SOURCE_TRAIN_MARKERS = "railradar-train-markers-src"
 
   const val LAYER_TERRAIN_HILLSHADE = "railradar-terrain-hillshade"
@@ -55,6 +58,8 @@ object RailStyleBuilder {
   const val LAYER_REROUTES_LINE = "railradar-reroutes-line"
   const val LAYER_STATIONS_CIRCLE = "railradar-stations-circle"
   const val LAYER_STATIONS_LABEL = "railradar-stations-label"
+  const val LAYER_GEO_CROSSINGS_SYMBOL = "railradar-geo-crossings-symbol"
+  const val LAYER_GEO_CROSSINGS_LABEL = "railradar-geo-crossings-label"
   const val LAYER_INDIA_CITIES_LABEL = "railradar-india-cities-label"
   const val LAYER_TRAIN_SYMBOLS = "railradar-train-symbols"
   const val LAYER_TRAIN_LABEL = "railradar-train-label"
@@ -65,6 +70,9 @@ object RailStyleBuilder {
   const val ICON_COASTAL = "train_icon_coastal"
   const val ICON_FREIGHT = "train_icon_freight"
   const val ICON_SELECTED = "train_icon_selected"
+  const val ICON_RIVER_BRIDGE = "infra_river_bridge"
+  const val ICON_ROAD_OVERBRIDGE = "infra_road_overbridge"
+  const val ICON_GHAT_VIADUCT = "infra_ghat_viaduct"
 
   private data class MajorCitySeed(val name: String, val lat: Double, val lon: Double)
 
@@ -157,6 +165,7 @@ object RailStyleBuilder {
       applyDarkAtmosphericBaseTint(style)
     }
     registerTrainBitmaps(style)
+    registerInfraBitmaps(style)
 
     val corridorCollection = FeatureCollection.fromFeatures(
       corridors.mapNotNull { line ->
@@ -185,6 +194,23 @@ object RailStyleBuilder {
       },
     )
 
+    val crossingCollection = FeatureCollection.fromFeatures(
+      IndiaRailGeography.allFeatures.map { geo ->
+        val iconId = when (geo.type) {
+          RailGeoFeatureType.RIVER_BRIDGE -> ICON_RIVER_BRIDGE
+          RailGeoFeatureType.ROAD_OVERBRIDGE -> ICON_ROAD_OVERBRIDGE
+          RailGeoFeatureType.GHAT_VIADUCT -> ICON_GHAT_VIADUCT
+        }
+        Feature.fromGeometry(Point.fromLngLat(geo.longitude, geo.latitude)).apply {
+          addStringProperty("id", geo.id)
+          addStringProperty("name", geo.name)
+          addStringProperty("subtitle", geo.subtitle)
+          addStringProperty("featureType", geo.type.displayTag)
+          addStringProperty("iconId", iconId)
+        }
+      },
+    )
+
     val cityCollection = FeatureCollection.fromFeatures(
       MajorCities.map { city ->
         Feature.fromGeometry(Point.fromLngLat(city.lon, city.lat)).apply {
@@ -207,9 +233,10 @@ object RailStyleBuilder {
     upsertGeoJsonSource(style, SOURCE_INDIA_BORDER, buildIndiaBorderLineFeatureCollection())
     upsertGeoJsonSource(style, SOURCE_INDIA_CITIES, cityCollection)
     upsertGeoJsonSource(style, SOURCE_CORRIDORS, corridorCollection)
-    upsertGeoJsonSource(style, SOURCE_REROUTES, FeatureCollection.fromFeatures(emptyArray()))
+    ensureGeoJsonSourceExists(style, SOURCE_REROUTES)
     upsertGeoJsonSource(style, SOURCE_STATIONS, stationCollection)
-    upsertGeoJsonSource(style, SOURCE_TRAIN_MARKERS, FeatureCollection.fromFeatures(emptyArray()))
+    upsertGeoJsonSource(style, SOURCE_GEO_CROSSINGS, crossingCollection)
+    ensureGeoJsonSourceExists(style, SOURCE_TRAIN_MARKERS)
 
     if (isOnline && style.getSource(SOURCE_TERRAIN_DEM) != null && style.getLayer(LAYER_TERRAIN_HILLSHADE) == null) {
       style.addLayer(
@@ -314,17 +341,17 @@ object RailStyleBuilder {
       style.addLayer(
         CircleLayer(LAYER_STATIONS_CIRCLE, SOURCE_STATIONS).withProperties(
           PropertyFactory.circleColor(if (isNight) "#0F172A" else "#FFFFFF"),
-          PropertyFactory.circleStrokeColor(if (isNight) "#64748B" else "#475569"),
-          PropertyFactory.circleStrokeWidth(1.2f),
+          PropertyFactory.circleStrokeColor(if (isNight) "#38BDF8" else "#334155"),
+          PropertyFactory.circleStrokeWidth(1.3f),
           PropertyFactory.circleRadius(
             Expression.switchCase(
-              Expression.get("major"), Expression.literal(3.4f),
-              Expression.literal(2.2f),
+              Expression.get("major"), Expression.literal(3.6f),
+              Expression.literal(2.4f),
             ),
           ),
-          PropertyFactory.circleOpacity(0.85f),
+          PropertyFactory.circleOpacity(0.90f),
         ).apply {
-          minZoom = 5.4f
+          minZoom = 4.2f
         },
       )
     }
@@ -338,10 +365,48 @@ object RailStyleBuilder {
           PropertyFactory.textOffset(arrayOf(0f, 1.25f)),
           PropertyFactory.textColor(if (isNight) "#CBD5E1" else "#1E293B"),
           PropertyFactory.textHaloColor(if (isNight) "#0B1324" else "#F8FAFC"),
-          PropertyFactory.textHaloWidth(1.4f),
+          PropertyFactory.textHaloWidth(1.5f),
           PropertyFactory.textAllowOverlap(false),
         ).apply {
-          minZoom = 6.8f
+          minZoom = 5.4f
+        },
+      )
+    }
+
+    if (style.getLayer(LAYER_GEO_CROSSINGS_SYMBOL) == null) {
+      style.addLayer(
+        SymbolLayer(LAYER_GEO_CROSSINGS_SYMBOL, SOURCE_GEO_CROSSINGS).withProperties(
+          PropertyFactory.iconImage(Expression.get("iconId")),
+          PropertyFactory.iconAllowOverlap(false),
+          PropertyFactory.iconIgnorePlacement(false),
+          PropertyFactory.iconSize(
+            Expression.interpolate(
+              Expression.linear(),
+              Expression.zoom(),
+              Expression.stop(4.5, 0.36f),
+              Expression.stop(7.0, 0.56f),
+              Expression.stop(11.0, 0.80f),
+            ),
+          ),
+        ).apply {
+          minZoom = 4.8f
+        },
+      )
+    }
+
+    if (includeTextLabels && style.getLayer(LAYER_GEO_CROSSINGS_LABEL) == null) {
+      style.addLayer(
+        SymbolLayer(LAYER_GEO_CROSSINGS_LABEL, SOURCE_GEO_CROSSINGS).withProperties(
+          PropertyFactory.textField(Expression.get("name")),
+          PropertyFactory.textFont(arrayOf("Noto Sans Regular")),
+          PropertyFactory.textSize(9.5f),
+          PropertyFactory.textOffset(arrayOf(0f, 1.45f)),
+          PropertyFactory.textColor(if (isNight) "#7DD3FC" else "#0369A1"),
+          PropertyFactory.textHaloColor(if (isNight) "#0A0F1A" else "#FFFFFF"),
+          PropertyFactory.textHaloWidth(1.5f),
+          PropertyFactory.textAllowOverlap(false),
+        ).apply {
+          minZoom = 6.6f
         },
       )
     }
@@ -377,10 +442,10 @@ object RailStyleBuilder {
             Expression.interpolate(
               Expression.linear(),
               Expression.zoom(),
-              Expression.stop(3.8, 0.44f),
-              Expression.stop(5.5, 0.56f),
-              Expression.stop(8.0, 0.72f),
-              Expression.stop(11.5, 0.90f),
+              Expression.stop(3.8, 0.22f),
+              Expression.stop(5.5, 0.34f),
+              Expression.stop(8.0, 0.54f),
+              Expression.stop(11.5, 0.84f),
             ),
           ),
         ),
@@ -432,6 +497,69 @@ object RailStyleBuilder {
     ensureImage(style, ICON_COASTAL, buildIsometricTrainBitmap(0xFF10B981.toInt(), 0xFFD1FAE5.toInt(), aero = false))
     ensureImage(style, ICON_FREIGHT, buildIsometricTrainBitmap(0xFF64748B.toInt(), 0xFFCBD5E1.toInt(), aero = false))
     ensureImage(style, ICON_SELECTED, buildIsometricTrainBitmap(0xFF3B82F6.toInt(), 0xFFFDE68A.toInt(), aero = true, selectedHalo = true))
+  }
+
+  private fun registerInfraBitmaps(style: Style) {
+    ensureImage(style, ICON_RIVER_BRIDGE, buildCrossingBadgeBitmap(0xFF0284C7.toInt(), 0xFF7DD3FC.toInt(), "BRIDGE"))
+    ensureImage(style, ICON_ROAD_OVERBRIDGE, buildCrossingBadgeBitmap(0xFFD97706.toInt(), 0xFFFDE68A.toInt(), "ROB"))
+    ensureImage(style, ICON_GHAT_VIADUCT, buildCrossingBadgeBitmap(0xFF059669.toInt(), 0xFF6EE7B7.toInt(), "GHAT"))
+  }
+
+  private fun buildCrossingBadgeBitmap(bgColor: Int, strokeColor: Int, tag: String): Bitmap {
+    val size = 56
+    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    val cx = size / 2f
+    val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = bgColor
+      style = Paint.Style.FILL
+    }
+    val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = strokeColor
+      style = Paint.Style.STROKE
+      strokeWidth = 3f
+    }
+    val glyph = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.WHITE
+      style = Paint.Style.STROKE
+      strokeWidth = 3f
+      strokeCap = Paint.Cap.ROUND
+    }
+    canvas.drawCircle(cx, cx, 23f, fill)
+    canvas.drawCircle(cx, cx, 23f, ring)
+
+    when (tag) {
+      "BRIDGE" -> {
+        // Bridge deck + double arch + water wave
+        canvas.drawLine(14f, 23f, 42f, 23f, glyph)
+        val arch = Path().apply {
+          moveTo(16f, 32f)
+          quadTo(22f, 24f, 28f, 32f)
+          quadTo(34f, 24f, 40f, 32f)
+        }
+        canvas.drawPath(arch, glyph)
+        canvas.drawLine(16f, 37f, 40f, 37f, glyph)
+      }
+      "ROB" -> {
+        // Overpass cross-deck
+        canvas.drawLine(15f, 24f, 41f, 24f, glyph)
+        canvas.drawLine(20f, 24f, 20f, 38f, glyph)
+        canvas.drawLine(36f, 24f, 36f, 38f, glyph)
+        canvas.drawLine(14f, 33f, 42f, 33f, glyph)
+      }
+      else -> {
+        // Mountain viaduct peak + arch
+        val peak = Path().apply {
+          moveTo(14f, 36f)
+          lineTo(24f, 18f)
+          lineTo(31f, 27f)
+          lineTo(36f, 21f)
+          lineTo(42f, 36f)
+        }
+        canvas.drawPath(peak, glyph)
+      }
+    }
+    return bmp
   }
 
   private fun ensureImage(style: Style, id: String, bitmap: Bitmap) {
@@ -570,6 +698,12 @@ object RailStyleBuilder {
       existing.setGeoJson(data)
     } else {
       style.addSource(GeoJsonSource(id, data))
+    }
+  }
+
+  private fun ensureGeoJsonSourceExists(style: Style, id: String) {
+    if (style.getSource(id) == null) {
+      style.addSource(GeoJsonSource(id, FeatureCollection.fromFeatures(emptyArray())))
     }
   }
 

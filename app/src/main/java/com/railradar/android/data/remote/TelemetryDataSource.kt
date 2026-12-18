@@ -147,11 +147,21 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
     isOnline: Boolean,
   ): Flow<Pair<DataSourceMode, List<LiveTrainTelemetry>>> = flow {
     val stationsByCode = IndiaRailCatalog.stations.associateBy { it.code }
+    val polyCache = HashMap<String, Pair<List<GeoPoint>, DoubleArray>>()
     val corridors = trains.map { entity ->
-      val poly = IndiaRailCatalog.decodePolyline(entity.polylineJson)
-      val reroutePoly = IndiaRailCatalog.decodePolyline(entity.reroutePolylineJson)
-      val cum = Haversine.cumulativeDistances(poly)
-      val rerouteCum = if (reroutePoly.size >= 2) Haversine.cumulativeDistances(reroutePoly) else DoubleArray(0)
+      val (poly, cum) = polyCache.getOrPut(entity.polylineJson) {
+        val p = IndiaRailCatalog.decodePolyline(entity.polylineJson)
+        p to Haversine.cumulativeDistances(p)
+      }
+      val (reroutePoly, rerouteCum) = if (entity.reroutePolylineJson.length <= 2) {
+        emptyList<GeoPoint>() to DoubleArray(0)
+      } else {
+        polyCache.getOrPut(entity.reroutePolylineJson) {
+          val rp = IndiaRailCatalog.decodePolyline(entity.reroutePolylineJson)
+          val rc = if (rp.size >= 2) Haversine.cumulativeDistances(rp) else DoubleArray(0)
+          rp to rc
+        }
+      }
       val halts = IndiaRailCatalog.decodeHalts(entity.haltsJson, entity.initialProgressRatio)
       val totalMeters = cum.lastOrNull()?.coerceAtLeast(1000.0) ?: 1000.0
       val maxKm = halts.lastOrNull()?.distanceKm?.coerceAtLeast(1) ?: 1
@@ -180,7 +190,7 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
 
     while (currentCoroutineContext().isActive) {
       val now = System.currentTimeMillis()
-      val elapsed = (now - lastTickMillis).coerceIn(16L, 250L)
+      val elapsed = (now - lastTickMillis).coerceIn(16L, 800L)
       lastTickMillis = now
 
       if (apiEndpoint.isNotBlank() && isOnline && now - lastApiPollMillis >= 15_000L) {
