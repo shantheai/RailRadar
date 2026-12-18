@@ -61,6 +61,7 @@ fun MapLibreRadarView(
   var mapInstance by remember { mutableStateOf<MapLibreMap?>(null) }
   var activeStyle by remember { mutableStateOf<Style?>(null) }
   var fallbackLoaded by remember { mutableStateOf(false) }
+  var loadedStyleKey by remember { mutableStateOf<Pair<Boolean, Boolean>?>(null) }
 
   val latestTrains by rememberUpdatedState(trains)
   val latestSelected by rememberUpdatedState(selectedTrainNumber)
@@ -155,32 +156,35 @@ fun MapLibreRadarView(
           fallbackLoaded = true
           map.setStyle(RailStyleBuilder.offlineFallbackStyleBuilder(isNight)) { style ->
             activeStyle = style
-            RailStyleBuilder.attachRailOverlays(style, isNight, corridors, stations)
+            RailStyleBuilder.attachRailOverlays(style, isNight, corridors, stations, includeTextLabels = false)
           }
         }
-      }
-
-      fallbackLoaded = false
-      map.setStyle(RailStyleBuilder.styleBuilder(isNight, isOnline)) { style ->
-        activeStyle = style
-        RailStyleBuilder.attachRailOverlays(style, isNight, corridors, stations)
       }
     }
   }
 
   LaunchedEffect(isNight, isOnline, mapInstance) {
     val map = mapInstance ?: return@LaunchedEffect
+    val nextKey = isNight to isOnline
+    if (loadedStyleKey == nextKey) return@LaunchedEffect
+    loadedStyleKey = nextKey
     fallbackLoaded = false
     map.setStyle(RailStyleBuilder.styleBuilder(isNight, isOnline)) { style ->
       activeStyle = style
-      RailStyleBuilder.attachRailOverlays(style, isNight, corridors, stations)
+      RailStyleBuilder.attachRailOverlays(style, isNight, corridors, stations, includeTextLabels = isOnline)
       RailStyleBuilder.updateAtmosphereLighting(style, isNight)
     }
   }
 
   LaunchedEffect(activeStyle, corridors, stations) {
     val style = activeStyle ?: return@LaunchedEffect
-    RailStyleBuilder.attachRailOverlays(style, isNight, corridors, stations)
+    RailStyleBuilder.attachRailOverlays(
+      style = style,
+      isNight = isNight,
+      corridors = corridors,
+      stations = stations,
+      includeTextLabels = isOnline && !fallbackLoaded,
+    )
   }
 
   LaunchedEffect(trains, activeStyle, selectedTrainNumber, isNight, cameraMode) {

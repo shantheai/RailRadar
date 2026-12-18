@@ -95,6 +95,7 @@ object RailStyleBuilder {
     isNight: Boolean,
     corridors: List<CorridorTrackLine>,
     stations: List<StationInfo>,
+    includeTextLabels: Boolean = true,
   ) {
     val corridorCollection = FeatureCollection.fromFeatures(
       corridors.mapNotNull { line ->
@@ -186,10 +187,11 @@ object RailStyleBuilder {
       )
     }
 
-    if (style.getLayer(LAYER_STATIONS_LABEL) == null) {
+    if (includeTextLabels && style.getLayer(LAYER_STATIONS_LABEL) == null) {
       style.addLayer(
         SymbolLayer(LAYER_STATIONS_LABEL, SOURCE_STATIONS).withProperties(
           PropertyFactory.textField(Expression.get("code")),
+          PropertyFactory.textFont(arrayOf("Noto Sans Regular")),
           PropertyFactory.textSize(10.5f),
           PropertyFactory.textOffset(arrayOf(0f, 1.3f)),
           PropertyFactory.textColor(if (isNight) "#F1F5F9" else "#0F172A"),
@@ -234,10 +236,11 @@ object RailStyleBuilder {
       )
     }
 
-    if (style.getLayer(LAYER_TRAIN_LABEL) == null) {
+    if (includeTextLabels && style.getLayer(LAYER_TRAIN_LABEL) == null) {
       style.addLayer(
         SymbolLayer(LAYER_TRAIN_LABEL, SOURCE_TRAIN_MARKERS).withProperties(
           PropertyFactory.textField(Expression.get("label")),
+          PropertyFactory.textFont(arrayOf("Noto Sans Regular")),
           PropertyFactory.textSize(10.0f),
           PropertyFactory.textOffset(arrayOf(0f, -1.45f)),
           PropertyFactory.textColor(if (isNight) "#F8FAFC" else "#0F172A"),
