@@ -46,8 +46,6 @@ class UnifiedMapController {
     val view = webView
     if (view != null && isReady) {
       view.post { view.evaluateJavascript(script, null) }
-    } else if (view != null) {
-      view.post { view.evaluateJavascript(script, null) }
     } else {
       if (pendingQueue.size < 40) pendingQueue.addLast(script)
     }

@@ -24,6 +24,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.railRadarDataStore: DataStore<Preferences> by preferencesDataStore(name = "railradar_prefs")
@@ -106,22 +107,41 @@ class PreferencesRepositoryImpl(private val context: Context) : PreferencesRepos
     val ACTIVE_JOURNEY_DEST = stringPreferencesKey("active_journey_dest")
   }
 
+  @Volatile
+  private var cachedActiveJourney: Pair<String, String> = "" to ""
+
+  private fun maskKeyHint(key: String): String {
+    if (key.isBlank()) return ""
+    return if (key.length <= 4) "••••" else "••••${key.takeLast(4)}"
+  }
+
+  fun getCachedActiveJourney(): Pair<String, String> = cachedActiveJourney
+
+  suspend fun getDecryptedApiKey(): String {
+    val prefs = context.railRadarDataStore.data.first()
+    return prefs[Keys.CUSTOM_API_KEY_ENC]?.let { ApiKeyCrypto.decrypt(it) }.orEmpty()
+  }
+
   override fun observePreferences(): Flow<UserPreferencesState> =
     context.railRadarDataStore.data.map { prefs ->
       val modeName = prefs[Keys.LIGHTING_MODE] ?: LightingMode.NIGHT_CAB.name
       val mode = runCatching { LightingMode.valueOf(modeName) }.getOrDefault(LightingMode.NIGHT_CAB)
       val decryptedKey = prefs[Keys.CUSTOM_API_KEY_ENC]?.let { ApiKeyCrypto.decrypt(it) } ?: ""
+      val activeTrain = prefs[Keys.ACTIVE_JOURNEY_TRAIN] ?: ""
+      val activeDest = prefs[Keys.ACTIVE_JOURNEY_DEST] ?: ""
+      cachedActiveJourney = activeTrain to activeDest
       UserPreferencesState(
         lightingMode = mode,
         batterySaver30Fps = prefs[Keys.BATTERY_SAVER_30FPS] ?: false,
         customApiEndpoint = prefs[Keys.CUSTOM_API_ENDPOINT] ?: "",
-        customApiKey = decryptedKey,
+        customApiKeyHint = maskKeyHint(decryptedKey),
+        hasCustomApiKey = decryptedKey.isNotEmpty(),
         mysteryStreak = prefs[Keys.MYSTERY_STREAK] ?: 0,
         lastSyncMillis = prefs[Keys.LAST_SYNC_MILLIS] ?: 0L,
         hasRequestedInitialLocation = prefs[Keys.HAS_REQUESTED_INITIAL_LOCATION] ?: false,
         showRegionalNames = prefs[Keys.SHOW_REGIONAL_NAMES] ?: true,
-        activeJourneyTrainNumber = prefs[Keys.ACTIVE_JOURNEY_TRAIN] ?: "",
-        activeJourneyDestinationCode = prefs[Keys.ACTIVE_JOURNEY_DEST] ?: "",
+        activeJourneyTrainNumber = activeTrain,
+        activeJourneyDestinationCode = activeDest,
       )
     }
 
@@ -142,13 +162,22 @@ class PreferencesRepositoryImpl(private val context: Context) : PreferencesRepos
         return Result.failure(IllegalArgumentException("Live API endpoint must be a valid https:// URL"))
       }
     }
-    val encryptedKey = if (cleanKey.isNotEmpty()) ApiKeyCrypto.encrypt(cleanKey) else ""
-    if (cleanKey.isNotEmpty() && encryptedKey.isEmpty()) {
-      return Result.failure(IllegalStateException("Android Keystore encryption unavailable on this device"))
+    val encryptedKey = if (cleanKey.isNotEmpty()) {
+      ApiKeyCrypto.encrypt(cleanKey).also { enc ->
+        if (enc.isEmpty()) {
+          return Result.failure(IllegalStateException("Android Keystore encryption unavailable on this device"))
+        }
+      }
+    } else {
+      null
     }
     context.railRadarDataStore.edit {
       it[Keys.CUSTOM_API_ENDPOINT] = cleanUrl
-      it[Keys.CUSTOM_API_KEY_ENC] = encryptedKey
+      if (cleanUrl.isEmpty()) {
+        it[Keys.CUSTOM_API_KEY_ENC] = ""
+      } else if (encryptedKey != null) {
+        it[Keys.CUSTOM_API_KEY_ENC] = encryptedKey
+      }
       it.remove(Keys.LEGACY_API_KEY)
     }
     return Result.success(Unit)
@@ -167,6 +196,7 @@ class PreferencesRepositoryImpl(private val context: Context) : PreferencesRepos
   }
 
   override suspend fun setActiveJourney(trainNumber: String, destinationCode: String) {
+    cachedActiveJourney = trainNumber to destinationCode
     context.railRadarDataStore.edit {
       it[Keys.ACTIVE_JOURNEY_TRAIN] = trainNumber
       it[Keys.ACTIVE_JOURNEY_DEST] = destinationCode

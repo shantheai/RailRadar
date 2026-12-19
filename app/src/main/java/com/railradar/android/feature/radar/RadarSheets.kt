@@ -345,7 +345,8 @@ fun TelemetrySettingsBottomSheet(
   batterySaver30Fps: Boolean,
   showRegionalNames: Boolean,
   customApiEndpoint: String,
-  customApiKey: String,
+  customApiKeyHint: String,
+  hasCustomApiKey: Boolean,
   apiConfigError: String?,
   onSelectLighting: (LightingMode) -> Unit,
   onToggleBatterySaver: (Boolean) -> Unit,
@@ -355,7 +356,7 @@ fun TelemetrySettingsBottomSheet(
   onDismiss: () -> Unit,
 ) {
   var endpointInput by remember(customApiEndpoint) { mutableStateOf(customApiEndpoint) }
-  var apiKeyInput by remember(customApiKey) { mutableStateOf(customApiKey) }
+  var apiKeyInput by remember { mutableStateOf("") }
   var keyVisible by remember { mutableStateOf(false) }
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -433,6 +434,11 @@ fun TelemetrySettingsBottomSheet(
         value = apiKeyInput,
         onValueChange = { apiKeyInput = it },
         label = { Text("Optional Bearer API key (Keystore-encrypted)") },
+        placeholder = {
+          if (hasCustomApiKey) {
+            Text("Saved ($customApiKeyHint) · leave blank to keep")
+          }
+        },
         singleLine = true,
         visualTransformation = if (keyVisible) VisualTransformation.None else PasswordVisualTransformation(),
         trailingIcon = {
@@ -452,7 +458,7 @@ fun TelemetrySettingsBottomSheet(
           .fillMaxWidth()
           .heightIn(min = 48.dp),
       ) {
-        Text("Refresh offline timetable cache")
+        Text("Check telemetry endpoint health")
       }
 
       Row(

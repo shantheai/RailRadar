@@ -170,11 +170,27 @@ fun StationBoardScreen(
       modifier = Modifier.padding(horizontal = 16.dp),
       verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-      Text(
-        text = "Live station board",
-        style = MaterialTheme.typography.headlineLarge,
-        color = MaterialTheme.colorScheme.onSurface,
-      )
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Text(
+          text = "Live station board",
+          style = MaterialTheme.typography.headlineLarge,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+        Surface(
+          shape = MaterialTheme.shapes.extraSmall,
+          color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+        ) {
+          Text(
+            text = "DEMO · ≈ EST",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+          )
+        }
+      }
       if (selectedStation != null) {
         val regional = if (state.showRegionalNames && selectedStation.regionalName.isNotBlank()) {
           " · ${selectedStation.regionalName}"
@@ -357,7 +373,7 @@ fun StationBoardScreen(
                   horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                   Text(
-                    text = "PF ${entry.platformNumber}",
+                    text = "PF ≈${entry.platformNumber}",
                     style = TelemetryNumericStyle.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface,
                   )

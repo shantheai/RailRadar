@@ -6,10 +6,32 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import kotlinx.coroutines.flow.Flow
 
+data class TrainBoardRow(
+  val trainNumber: String,
+  val trainName: String,
+  val rakeType: String,
+  val originCode: String,
+  val destinationCode: String,
+  val initialProgressRatio: Float,
+  val haltsJson: String,
+  val coachesJson: String,
+  val exceptionType: String,
+)
+
 @Dao
 interface TrainDao {
   @Query("SELECT * FROM trains ORDER BY trainNumber ASC")
   suspend fun getAllTrains(): List<TrainEntity>
+
+  @Query(
+    """
+    SELECT trainNumber, trainName, rakeType, originCode, destinationCode,
+           initialProgressRatio, haltsJson, coachesJson, exceptionType
+    FROM trains
+    ORDER BY trainNumber ASC
+    """
+  )
+  suspend fun getAllTrainBoardRows(): List<TrainBoardRow>
 
   @Query("SELECT * FROM trains WHERE trainNumber = :trainNumber LIMIT 1")
   suspend fun getTrainByNumber(trainNumber: String): TrainEntity?
@@ -61,11 +83,14 @@ interface TrainDao {
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertTelemetryObservations(items: List<TelemetryObservationEntity>)
 
-  @Query("SELECT * FROM telemetry_observations WHERE stationCode = :stationCode ORDER BY recordedAtMillis DESC LIMIT 250")
+  @Query("SELECT * FROM telemetry_observations WHERE stationCode = :stationCode ORDER BY recordedAtMillis DESC LIMIT 500")
   suspend fun getObservationsForStation(stationCode: String): List<TelemetryObservationEntity>
 
   @Query("SELECT COUNT(*) FROM telemetry_observations WHERE stationCode = :stationCode AND dayKey = :dayKey")
   suspend fun countObservationsForDay(stationCode: String, dayKey: String): Int
+
+  @Query("DELETE FROM telemetry_observations WHERE recordedAtMillis < :cutoffMillis")
+  suspend fun pruneObservations(cutoffMillis: Long): Int
 }
 
 @Dao

@@ -120,6 +120,9 @@ object IndiaRailCatalog {
   @Volatile
   private var cachedFromAssets: Boolean = false
 
+  @Volatile
+  private var cachedVerifiedTrackNumbers: Set<String> = emptySet()
+
   fun loadCatalog(context: Context? = null): BundledCatalogPayload {
     val existing = cachedPayload
     if (existing != null && (cachedFromAssets || context == null)) {
@@ -134,10 +137,12 @@ object IndiaRailCatalog {
     if (rawLoaded != null) {
       val expanded = expandPanIndiaFleet(rawLoaded, targetTrainCount = 3480)
       cachedFromAssets = true
+      cachedVerifiedTrackNumbers = expanded.trains.asSequence().filter { it.isVerifiedTrack }.map { it.trainNumber }.toSet()
       cachedPayload = expanded
       return expanded
     }
     return existing ?: expandPanIndiaFleet(buildFallbackPayload(), targetTrainCount = 3480).also {
+      cachedVerifiedTrackNumbers = it.trains.asSequence().filter { dto -> dto.isVerifiedTrack }.map { dto -> dto.trainNumber }.toSet()
       cachedPayload = it
     }
   }
@@ -469,11 +474,9 @@ object IndiaRailCatalog {
       )
     }
 
-  private val verifiedTrackNumbers: Set<String>
-    get() = loadCatalog().trains.asSequence().filter { it.isVerifiedTrack }.map { it.trainNumber }.toSet()
-
   fun isTrainVerifiedTrack(trainNumber: String): Boolean {
-    return loadCatalog().trains.firstOrNull { it.trainNumber == trainNumber }?.isVerifiedTrack == true
+    if (cachedPayload == null) loadCatalog()
+    return trainNumber in cachedVerifiedTrackNumbers
   }
 
   val landmarks: List<RailwayLandmark>

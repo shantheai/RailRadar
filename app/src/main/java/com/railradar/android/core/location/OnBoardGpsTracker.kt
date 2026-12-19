@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.location.Location
 import android.os.Build
 import android.os.Looper
+import android.telephony.CellInfo
 import android.telephony.CellInfoGsm
 import android.telephony.CellInfoLte
 import android.telephony.CellInfoNr
@@ -28,9 +29,13 @@ import com.railradar.android.domain.model.GeoPoint
 import com.railradar.android.domain.model.StationInfo
 import java.util.Locale
 import kotlin.coroutines.resume
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 @Immutable
@@ -67,6 +72,32 @@ class OnBoardGpsTracker(private val context: Context) {
 
   private val fusedClient = LocationServices.getFusedLocationProviderClient(context)
   private val settingsClient = LocationServices.getSettingsClient(context)
+  private val cellScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+  @Volatile
+  private var cachedCellDetails: Pair<String, String> = "Cell standby" to ""
+
+  @Volatile
+  private var lastCellRefreshMillis: Long = 0L
+
+  @Volatile
+  private var cellRefreshInFlight: Boolean = false
+
+  private fun getCachedCellTowerDetails(): Pair<String, String> {
+    val now = System.currentTimeMillis()
+    if (!cellRefreshInFlight && now - lastCellRefreshMillis >= 10_000L) {
+      cellRefreshInFlight = true
+      cellScope.launch {
+        try {
+          cachedCellDetails = readCellTowerDetails()
+          lastCellRefreshMillis = System.currentTimeMillis()
+        } finally {
+          cellRefreshInFlight = false
+        }
+      }
+    }
+    return cachedCellDetails
+  }
 
   fun hasLocationPermission(): Boolean {
     val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
@@ -139,13 +170,14 @@ class OnBoardGpsTracker(private val context: Context) {
     activeCorridorPolyline: List<GeoPoint> = emptyList(),
   ): Flow<OnBoardTelemetrySample> = callbackFlow {
     if (!hasLocationPermission()) {
+      val initialCell = getCachedCellTowerDetails()
       trySend(
         OnBoardTelemetrySample(
           hasPermission = false,
           isTracking = false,
           sourceLabel = "Permission needed",
-          cellTowerSummary = readCellTowerDetails().first,
-          mccMncLacCid = readCellTowerDetails().second,
+          cellTowerSummary = initialCell.first,
+          mccMncLacCid = initialCell.second,
         ),
       )
       awaitClose {}
@@ -156,7 +188,7 @@ class OnBoardGpsTracker(private val context: Context) {
     var accumulatedMeters = 0.0
     val corridorCum = Haversine.cumulativeDistances(activeCorridorPolyline)
 
-    val initialCell = readCellTowerDetails()
+    val initialCell = getCachedCellTowerDetails()
     trySend(
       OnBoardTelemetrySample(
         hasPermission = true,
@@ -205,7 +237,7 @@ class OnBoardGpsTracker(private val context: Context) {
           null
         }
 
-        val cell = readCellTowerDetails()
+        val cell = getCachedCellTowerDetails()
         val source = if (loc.accuracy <= 50f) "GPS Lock" else "Cell + Coarse GNSS"
         trySend(
           OnBoardTelemetrySample(
@@ -230,7 +262,7 @@ class OnBoardGpsTracker(private val context: Context) {
     runCatching {
       fusedClient.requestLocationUpdates(request, callback, Looper.getMainLooper())
     }.onFailure {
-      val cell = readCellTowerDetails()
+      val cell = getCachedCellTowerDetails()
       trySend(
         OnBoardTelemetrySample(
           hasPermission = true,
@@ -260,7 +292,7 @@ class OnBoardGpsTracker(private val context: Context) {
         val op = tm.networkOperatorName.takeIf { it.isNotBlank() } ?: "Offline Radio"
         "$op · 0 towers visible" to ""
       } else {
-        val strongest = cells.first()
+        val strongest = cells.maxByOrNull { cellDbm(it) } ?: cells.first()
         when (strongest) {
           is CellInfoNr -> {
             val id = strongest.cellIdentity as? android.telephony.CellIdentityNr
@@ -308,5 +340,13 @@ class OnBoardGpsTracker(private val context: Context) {
         }
       }
     }.getOrElse { "Cellular standby" to "" }
+  }
+
+  private fun cellDbm(info: CellInfo): Int = when (info) {
+    is CellInfoNr -> info.cellSignalStrength.dbm
+    is CellInfoLte -> info.cellSignalStrength.dbm
+    is CellInfoWcdma -> info.cellSignalStrength.dbm
+    is CellInfoGsm -> info.cellSignalStrength.dbm
+    else -> Int.MIN_VALUE
   }
 }

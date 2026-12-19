@@ -68,6 +68,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -125,6 +126,7 @@ fun RadarScreen(
   modifier: Modifier = Modifier,
 ) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
+  val context = LocalContext.current
   val ext = LocalRailRadarColors.current
   val reducedMotion = LocalReducedMotion.current
   var pendingRecenter by remember { mutableStateOf(false) }
@@ -162,7 +164,9 @@ fun RadarScreen(
           val req = IntentSenderRequest.Builder(event.exception.resolution).build()
           gpsResolutionLauncher.launch(req)
         }
-        is RadarUiEvent.OpenExactAlarmSettings -> Unit
+        is RadarUiEvent.OpenExactAlarmSettings -> {
+          runCatching { context.startActivity(event.intent) }
+        }
       }
     }
   }
@@ -1187,7 +1191,8 @@ fun RadarScreen(
       batterySaver30Fps = state.batterySaver30Fps,
       showRegionalNames = state.showRegionalNames,
       customApiEndpoint = state.customApiEndpoint,
-      customApiKey = state.customApiKey,
+      customApiKeyHint = state.customApiKeyHint,
+      hasCustomApiKey = state.hasCustomApiKey,
       apiConfigError = state.apiConfigError,
       onSelectLighting = viewModel::setLightingMode,
       onToggleBatterySaver = viewModel::setBatterySaver30Fps,

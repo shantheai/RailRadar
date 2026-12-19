@@ -11,8 +11,6 @@ import com.railradar.android.data.remote.RailSyncWorker
 import com.railradar.android.data.repository.PassportRepositoryImpl
 import com.railradar.android.data.repository.StationRepositoryImpl
 import com.railradar.android.data.repository.TrainRepositoryImpl
-import com.railradar.android.domain.usecase.ComputeEtaUseCase
-import com.railradar.android.domain.usecase.ObserveLiveTrainsUseCase
 import org.maplibre.android.MapLibre
 
 class RailRadarContainer(application: Application) {
@@ -46,11 +44,6 @@ class RailRadarContainer(application: Application) {
     PassportRepositoryImpl(database.passportDao())
   }
 
-  val observeLiveTrainsUseCase: ObserveLiveTrainsUseCase by lazy {
-    ObserveLiveTrainsUseCase(trainRepository)
-  }
-
-  val computeEtaUseCase: ComputeEtaUseCase by lazy { ComputeEtaUseCase() }
   val gpsTracker: OnBoardGpsTracker by lazy { OnBoardGpsTracker(application) }
   val alarmScheduler: DestinationAlarmScheduler by lazy { DestinationAlarmScheduler(application) }
 

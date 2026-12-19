@@ -20,6 +20,10 @@ class RailSyncWorker(
 
   override suspend fun doWork(): Result {
     val app = applicationContext as? RailRadarApp ?: return Result.failure()
+    runCatching {
+      val cutoff = System.currentTimeMillis() - (8L * 24L * 60L * 60L * 1000L)
+      app.container.database.trainDao().pruneObservations(cutoff)
+    }
     return when (app.container.trainRepository.refreshTelemetryCache()) {
       SyncOutcome.Success, SyncOutcome.NotModified -> Result.success()
       is SyncOutcome.Offline -> Result.retry()

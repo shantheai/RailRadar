@@ -66,7 +66,10 @@ data class LiveTrainTelemetry(
   val isVerifiedTrack: Boolean = false,
 ) {
   val isNotRunning: Boolean
-    get() = exceptionType.stopsTrain || speedKmh <= 0
+    get() = exceptionType.stopsTrain
+
+  val isHalted: Boolean
+    get() = !isNotRunning && speedKmh <= 0
 }
 
 @Immutable
@@ -320,7 +323,6 @@ sealed interface CameraMode {
   data class ScenicCabRide(
     val trainNumber: String,
     val pitch: Double = 62.0,
-    val isGoogle3DMap: Boolean = false,
   ) : CameraMode
   data class CityOverview(val code: String, val center: GeoPoint, val zoom: Double = 12.2, val bearing: Float = 0f) : CameraMode
 }

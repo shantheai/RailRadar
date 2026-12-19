@@ -129,4 +129,82 @@ class ExampleRobolectricTest {
 
     dataSource.close()
   }
+
+  @Test
+  fun `audit regressions - halted vs not running, NL exceptions, PNR URL segments, and ISO dayKey pruning`() = runTest {
+    // B-4: Halted delayed train stays in DELAYED and is NOT classified as NOT_RUNNING
+    val haltedDelayed = com.railradar.android.domain.model.LiveTrainTelemetry(
+      trainNumber = "12951",
+      trainName = "Tejas Rajdhani",
+      rakeType = com.railradar.android.domain.model.RakeType.RAJDHANI_LHB,
+      latitude = 21.1,
+      longitude = 79.0,
+      bearingDegrees = 0f,
+      speedKmh = 0,
+      delayMinutes = 18,
+      nextStationCode = "NGP",
+      nextStationEtaMillis = 0L,
+      platformNumber = "1",
+      routeProgressRatio = 0.4f,
+      lastUpdatedMillis = System.currentTimeMillis(),
+      exceptionType = TrainExceptionType.NONE,
+    )
+    val cancelled = haltedDelayed.copy(trainNumber = "12952", exceptionType = TrainExceptionType.CANCELLED)
+    val diverted = haltedDelayed.copy(trainNumber = "12953", speedKmh = 80, exceptionType = TrainExceptionType.DIVERTED)
+
+    assertTrue(haltedDelayed.isHalted)
+    assertTrue(!haltedDelayed.isNotRunning)
+    assertTrue(cancelled.isNotRunning)
+    val pool = listOf(haltedDelayed, cancelled, diverted)
+    assertEquals(listOf("12951", "12953"), pool.filteredBy(RadarFilter.DELAYED).map { it.trainNumber })
+    assertEquals(listOf("12952"), pool.filteredBy(RadarFilter.NOT_RUNNING).map { it.trainNumber })
+    assertEquals(listOf("12952", "12953"), pool.filteredBy(RadarFilter.EXCEPTIONS).map { it.trainNumber })
+
+    // B-9: NL exceptions/diverted query agrees with EXCEPTIONS chip
+    val nlpExc = NaturalLanguageRailQuery.parse("cancelled trains", emptyList(), pool)
+    assertNotNull(nlpExc)
+    assertEquals(RadarFilter.EXCEPTIONS, nlpExc!!.filter)
+    assertEquals(listOf("12952", "12953"), nlpExc.matchedTrains.map { it.trainNumber })
+
+    // B-15: PNR URL builder checks path segments instead of naive substring match
+    assertEquals(
+      "https://api.pnroute.example.com/v1/pnr/4521890312",
+      KtorAndSimulatedTelemetryDataSource.buildPnrUrl("https://api.pnroute.example.com/v1", "4521890312"),
+    )
+    assertEquals(
+      "https://api.rail.example.com/v1/pnr/4521890312",
+      KtorAndSimulatedTelemetryDataSource.buildPnrUrl("https://api.rail.example.com/v1/pnr/", "4521890312"),
+    )
+
+    // B-2: ISO date keys keep weeks separate and pruneObservations removes stale rows
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val roomDb = Room.inMemoryDatabaseBuilder(context, RailDatabase::class.java)
+      .allowMainThreadQueries()
+      .build()
+    db = roomDb
+    val dao = roomDb.trainDao()
+    val now = System.currentTimeMillis()
+    val oldMs = now - (10L * 24L * 60L * 60L * 1000L)
+    val todayKey = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).toString()
+    val oldKey = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).minusDays(10).toString()
+
+    dao.insertTelemetryObservations(
+      listOf(
+        com.railradar.android.data.local.TelemetryObservationEntity(stationCode = "NDLS", trainNumber = "22436", dayKey = oldKey, delayMinutes = 25, recordedAtMillis = oldMs),
+        com.railradar.android.data.local.TelemetryObservationEntity(stationCode = "NDLS", trainNumber = "22436", dayKey = todayKey, delayMinutes = 2, recordedAtMillis = now),
+      ),
+    )
+    val pruned = dao.pruneObservations(now - (8L * 24L * 60L * 60L * 1000L))
+    assertEquals(1, pruned)
+
+    val netMonitor = NetworkMonitor(context)
+    val prefs = PreferencesRepositoryImpl(context)
+    val dataSource = KtorAndSimulatedTelemetryDataSource()
+    val trainRepo = TrainRepositoryImpl(context, dao, dataSource, prefs, netMonitor)
+    val stationRepo = StationRepositoryImpl(dao, roomDb.passportDao(), trainRepo, prefs, dataSource, netMonitor)
+    val stats = stationRepo.getSevenDayPunctuality("NDLS")
+    assertEquals(1, stats.size)
+    assertEquals(100, stats.first().onTimePercent)
+    dataSource.close()
+  }
 }

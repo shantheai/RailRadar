@@ -190,7 +190,7 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
 
     while (currentCoroutineContext().isActive) {
       val now = System.currentTimeMillis()
-      val elapsed = (now - lastTickMillis).coerceIn(16L, 800L)
+      val elapsed = (now - lastTickMillis).coerceIn(16L, 2_000L)
       lastTickMillis = now
 
       if (apiEndpoint.isNotBlank() && isOnline && now - lastApiPollMillis >= 15_000L) {
@@ -314,9 +314,13 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
         val etaMillis = remote?.nextStationEtaMillis?.takeIf { it > 0L }
           ?: if (liveSpeed <= 0) 0L else (now + ((remainingMeters / (liveSpeed / 3.6)) * 1000.0).toLong())
 
-        val prevStElev = stationsByCode[corridor.haltCodes.getOrElse((nextIdx - 1).coerceAtLeast(0)) { "" }]?.elevationMeters ?: 120
+        val prevHaltIdx = (nextIdx - 1).coerceAtLeast(0)
+        val prevStElev = stationsByCode[corridor.haltCodes.getOrElse(prevHaltIdx) { "" }]?.elevationMeters ?: 120
         val nextStElev = stationsByCode[nextCode]?.elevationMeters ?: 120
         val blendedElev = (prevStElev + ((nextStElev - prevStElev) * 0.5)).toInt()
+        val segMeters = (corridor.haltDistancesMeters.getOrElse(nextIdx) { corridor.totalMeters } -
+          corridor.haltDistancesMeters.getOrElse(prevHaltIdx) { 0.0 }).coerceAtLeast(5_000.0)
+        val segKm = (segMeters / 1000.0).toInt().coerceAtLeast(5)
 
         LiveTrainTelemetry(
           trainNumber = corridor.train.trainNumber,
@@ -341,8 +345,9 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
           isLiveApiFeed = isLiveConnected,
           elevationMeters = blendedElev,
           gradientLabel = corridor.train.maxGradientLabel.ifBlank {
-            TrackInterpolator.estimateGradientMetersPerKm(prevStElev, nextStElev, 120)
+            TrackInterpolator.estimateGradientMetersPerKm(prevStElev, nextStElev, segKm)
           },
+          isVerifiedTrack = IndiaRailCatalog.isTrainVerifiedTrack(corridor.train.trainNumber),
         )
       }
 
@@ -399,7 +404,7 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
       return Result.failure(IllegalStateException("No valid https:// PNR endpoint configured"))
     }
     val base = apiEndpoint.trim().trimEnd('/')
-    val pnrUrl = if (base.contains("pnr", ignoreCase = true)) "$base/$pnrNumber" else "$base/pnr/$pnrNumber"
+    val pnrUrl = buildPnrUrl(base, pnrNumber)
     return runCatching {
       val response = httpClient.get(pnrUrl) {
         if (apiKey.isNotBlank()) {
@@ -415,5 +420,15 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
 
   override fun close() {
     runCatching { httpClient.close() }
+  }
+
+  companion object {
+    internal fun buildPnrUrl(baseEndpoint: String, pnrNumber: String): String {
+      val cleanBase = baseEndpoint.trim().trimEnd('/')
+      val parsed = runCatching { URI(cleanBase) }.getOrNull()
+      val segments = parsed?.path?.split('/')?.filter { it.isNotBlank() }.orEmpty()
+      val endsOrHasPnrSegment = segments.any { it.equals("pnr", ignoreCase = true) }
+      return if (endsOrHasPnrSegment) "$cleanBase/$pnrNumber" else "$cleanBase/pnr/$pnrNumber"
+    }
   }
 }

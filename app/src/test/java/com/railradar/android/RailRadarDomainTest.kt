@@ -24,7 +24,7 @@ class RailRadarDomainTest {
   }
 
   @Test
-  fun trackInterpolator_buildsRealProportionCoachesAndSkipsPreStartPileUp() {
+  fun trackInterpolator_advancesClampsAtDestinationAndProjects() {
     val polyline = listOf(
       GeoPoint(18.9398, 72.8355),
       GeoPoint(18.7557, 73.4091),
@@ -39,29 +39,14 @@ class RailRadarDomainTest {
     )
     assertTrue(nextProgress > 0.35f)
 
-    // Mid-run builds full rake with 4-layer geometries and real dimensions
-    val rake = TrackInterpolator.buildArticulatedRake(
-      polyline = polyline,
-      cumulativeMeters = cum,
-      headProgressRatio = 0.6f,
-      coachCount = 6,
-      readabilityScale = 1.0,
-      aerodynamicNose = true,
+    // B-12: Reaching destination clamps at 1.0 instead of teleporting to 0.0
+    val arrived = TrackInterpolator.advanceProgress(
+      currentProgressRatio = 0.9999f,
+      speedKmh = 160,
+      totalRouteMeters = cum.last(),
+      elapsedMillis = 60_000L,
     )
-    assertEquals(6, rake.size)
-    assertTrue(rake.first().isLocomotive)
-    assertEquals(6, rake.first().bodyCorners.size)
-    assertEquals(5, rake.last().bodyCorners.size)
-    assertEquals(5, rake.first().roofAcCorners.size)
-
-    // At route start (0.0001), trailing coaches with coachRatio < 0f are skipped instead of stacking
-    val startRake = TrackInterpolator.buildArticulatedRake(
-      polyline = polyline,
-      cumulativeMeters = cum,
-      headProgressRatio = 0.0f,
-      coachCount = 6,
-    )
-    assertEquals(1, startRake.size)
+    assertEquals(1.0f, arrived, 0.0001f)
 
     // Projecting near intermediate waypoint returns valid progress ratio
     val proj = TrackInterpolator.projectPointOntoPolyline(polyline, cum, 18.7557, 73.4091)

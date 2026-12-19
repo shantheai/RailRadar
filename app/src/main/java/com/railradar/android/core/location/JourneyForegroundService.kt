@@ -47,7 +47,20 @@ class JourneyForegroundService : Service() {
       ACTION_START -> {
         val trainNumber = intent.getStringExtra(EXTRA_TRAIN_NO).orEmpty()
         val destCode = intent.getStringExtra(EXTRA_DEST_CODE).orEmpty()
+        if (trainNumber.isBlank()) {
+          stopSelf()
+          return START_NOT_STICKY
+        }
         startOngoingJourneyTracking(trainNumber, destCode)
+      }
+      else -> {
+        val app = applicationContext as? RailRadarApp
+        val cached = app?.container?.preferencesRepository?.getCachedActiveJourney()
+        if (app == null || cached == null || cached.first.isBlank()) {
+          stopSelf()
+          return START_NOT_STICKY
+        }
+        startOngoingJourneyTracking(cached.first, cached.second)
       }
     }
     return START_STICKY
@@ -63,7 +76,7 @@ class JourneyForegroundService : Service() {
       speedKmh = 0,
       delayMin = 0,
       nextStation = destCode.ifBlank { "--" },
-      platform = "1",
+      platform = "—",
     )
 
     try {
@@ -136,6 +149,7 @@ class JourneyForegroundService : Service() {
             )
             if (distMeters <= alarm.geofenceRadiusMeters.toDouble()) {
               triggeredAlarmIds.add(alarm.id)
+              runCatching { app.container.passportRepository.toggleAlarm(alarm.id, active = false) }
               val distKm = distMeters / 1000.0
               postArrivalWakeNotification(
                 context = this@JourneyForegroundService,

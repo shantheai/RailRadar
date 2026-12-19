@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -42,6 +43,12 @@ import org.json.JSONObject
 
 private const val VIRTUAL_ASSET_HOST = "appassets.androidplatform.net"
 private const val MAP_ENGINE_URL = "https://$VIRTUAL_ASSET_HOST/assets/mapengine/index.html"
+private val ALLOWED_ENGINE_ASSETS = mapOf(
+  "mapengine/index.html" to "text/html",
+  "mapengine/maplibre-gl.js" to "application/javascript",
+  "mapengine/maplibre-gl.css" to "text/css",
+  "mapengine/three.min.js" to "application/javascript",
+)
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -74,13 +81,17 @@ fun UnifiedMapEngineView(
   val lifecycleOwner = LocalLifecycleOwner.current
   val isInspection = LocalInspectionMode.current
   var mapReady by remember { mutableStateOf(false) }
+  var webViewEpoch by remember { mutableIntStateOf(0) }
+  val sentFullTrainSnapshot = remember(webViewEpoch) { mutableStateOf(false) }
+  val lastSentTrainSignatures = remember(webViewEpoch) { HashMap<String, String>(4096) }
+  val lastSentSelectedTrain = remember(webViewEpoch) { mutableStateOf<String?>(null) }
 
   if (isInspection) {
     Box(modifier = modifier.fillMaxSize())
     return
   }
 
-  val webView = remember(context) {
+  val webView = remember(context, webViewEpoch) {
     WebView(context).apply {
       layoutParams = ViewGroup.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -110,19 +121,16 @@ fun UnifiedMapEngineView(
           val uri = request.url
           if (uri.scheme == "https" && uri.host == VIRTUAL_ASSET_HOST) {
             val assetPath = uri.path?.removePrefix("/assets/")?.trimStart('/') ?: return null
-            val mime = when {
-              assetPath.endsWith(".html") -> "text/html"
-              assetPath.endsWith(".js") -> "application/javascript"
-              assetPath.endsWith(".css") -> "text/css"
-              assetPath.endsWith(".json") -> "application/json"
-              assetPath.endsWith(".png") -> "image/png"
-              else -> "application/octet-stream"
+            if (assetPath.equals("favicon.ico", ignoreCase = true)) {
+              return WebResourceResponse("image/x-icon", "UTF-8", 204, "No Content", emptyMap(), null)
+            }
+            val mime = ALLOWED_ENGINE_ASSETS[assetPath] ?: run {
+              Log.w("RailMapEngine", "Blocked non-allowlisted asset: $assetPath")
+              return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), null)
             }
             return runCatching {
               val stream = context.assets.open(assetPath)
-              WebResourceResponse(mime, "UTF-8", stream).apply {
-                responseHeaders = mapOf("Access-Control-Allow-Origin" to "*")
-              }
+              WebResourceResponse(mime, "UTF-8", stream)
             }.onFailure {
               Log.e("RailMapEngine", "Asset missing: $assetPath", it)
             }.getOrNull()
@@ -132,7 +140,12 @@ fun UnifiedMapEngineView(
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
           Log.e("RailMapEngine", "WebView renderer gone (didCrash=${detail.didCrash()})")
-          onEngineError("Map renderer restarted")
+          view.post {
+            mapReady = false
+            controller.detach()
+            webViewEpoch += 1
+            onEngineError("Map renderer restarted")
+          }
           return true
         }
       }
@@ -273,14 +286,55 @@ fun UnifiedMapEngineView(
     )
   }
 
-  // Stream ALL 3,480 trains cleanly off the main thread
-  LaunchedEffect(mapReady, trains, selectedTrainNumber) {
+  // P-1: Stream initial full GeoJSON once, then compact per-train coordinate delta arrays
+  LaunchedEffect(mapReady, trains, selectedTrainNumber, webViewEpoch) {
     if (!mapReady) return@LaunchedEffect
-    val jsonStr = withContext(Dispatchers.Default) {
-      buildTrainsGeoJson(trains, selectedTrainNumber)
+    val countChanged = trains.size != lastSentTrainSignatures.size
+    val selectionChanged = selectedTrainNumber != lastSentSelectedTrain.value
+    if (!sentFullTrainSnapshot.value || countChanged) {
+      val (jsonStr, signatures) = withContext(Dispatchers.Default) {
+        val sigs = HashMap<String, String>(trains.size)
+        trains.forEach { tr ->
+          val isSel = tr.trainNumber == selectedTrainNumber
+          sigs[tr.trainNumber] = "${tr.latitude},${tr.longitude},${tr.bearingDegrees.toInt()},${tr.speedKmh},${tr.isNotRunning},$isSel"
+        }
+        buildTrainsGeoJson(trains, selectedTrainNumber) to sigs
+      }
+      lastSentTrainSignatures.clear()
+      lastSentTrainSignatures.putAll(signatures)
+      lastSentSelectedTrain.value = selectedTrainNumber
+      sentFullTrainSnapshot.value = true
+      val quoted = JSONObject.quote(jsonStr)
+      webView.evaluateJavascript("window.RailMapEngine && window.RailMapEngine.setTrains($quoted);", null)
+    } else {
+      val deltaPayload = withContext(Dispatchers.Default) {
+        val arr = JSONArray()
+        trains.forEach { tr ->
+          val isSel = tr.trainNumber == selectedTrainNumber
+          val sig = "${tr.latitude},${tr.longitude},${tr.bearingDegrees.toInt()},${tr.speedKmh},${tr.isNotRunning},$isSel"
+          if (selectionChanged || lastSentTrainSignatures[tr.trainNumber] != sig) {
+            lastSentTrainSignatures[tr.trainNumber] = sig
+            arr.put(
+              JSONArray()
+                .put(tr.trainNumber)
+                .put(tr.latitude)
+                .put(tr.longitude)
+                .put(tr.bearingDegrees.toDouble())
+                .put(tr.speedKmh)
+                .put(if (tr.isNotRunning) 1 else 0)
+                .put(if (isSel) 1 else 0)
+                .put(trainMarkerColor(tr, isSel)),
+            )
+          }
+        }
+        if (arr.length() > 0) arr.toString() else null
+      }
+      lastSentSelectedTrain.value = selectedTrainNumber
+      if (deltaPayload != null) {
+        val quoted = JSONObject.quote(deltaPayload)
+        webView.evaluateJavascript("window.RailMapEngine && window.RailMapEngine.updateTrainsDelta($quoted);", null)
+      }
     }
-    val quoted = JSONObject.quote(jsonStr)
-    webView.evaluateJavascript("window.RailMapEngine && window.RailMapEngine.setTrains($quoted);", null)
   }
 
   // Stream selected train's curved route & active 3D articulated train telemetry
@@ -409,6 +463,18 @@ private fun buildPassportGeoJson(
   return JSONObject().put("type", "FeatureCollection").put("features", features).toString()
 }
 
+private fun trainMarkerColor(tr: LiveTrainTelemetry, isSel: Boolean): String = when {
+  isSel -> "#FFFFFF"
+  tr.isNotRunning -> "#EF4444"
+  tr.isHalted -> "#FB923C"
+  tr.rakeType == RakeType.VANDE_BHARAT -> "#38BDF8"
+  tr.rakeType == RakeType.RAJDHANI_LHB -> "#F43F5E"
+  tr.rakeType == RakeType.SHATABDI_LHB -> "#3B82F6"
+  tr.rakeType == RakeType.EXPRESS_LHB -> "#F59E0B"
+  tr.rakeType == RakeType.EXPRESS_ICF -> "#10B981"
+  else -> "#94A3B8"
+}
+
 private fun buildTrainsGeoJson(
   trains: List<LiveTrainTelemetry>,
   selectedTrainNumber: String?,
@@ -416,17 +482,12 @@ private fun buildTrainsGeoJson(
   val features = JSONArray()
   trains.forEach { tr ->
     val isSel = tr.trainNumber == selectedTrainNumber
-    val color = when {
-      isSel -> "#FFFFFF"
-      tr.isNotRunning -> "#EF4444"
-      tr.rakeType == RakeType.VANDE_BHARAT -> "#38BDF8"
-      tr.rakeType == RakeType.RAJDHANI_LHB -> "#F43F5E"
-      tr.rakeType == RakeType.SHATABDI_LHB -> "#3B82F6"
-      tr.rakeType == RakeType.EXPRESS_LHB -> "#F59E0B"
-      tr.rakeType == RakeType.EXPRESS_ICF -> "#10B981"
-      else -> "#94A3B8"
+    val color = trainMarkerColor(tr, isSel)
+    val label = when {
+      tr.isNotRunning -> "${tr.trainNumber} · Stopped"
+      tr.isHalted -> "${tr.trainNumber} · Halted"
+      else -> "${tr.trainNumber} · ${tr.speedKmh}"
     }
-    val label = if (tr.isNotRunning) "${tr.trainNumber} · Stopped" else "${tr.trainNumber} · ${tr.speedKmh}"
     val feat = JSONObject()
       .put("type", "Feature")
       .put("geometry", JSONObject().put("type", "Point").put("coordinates", JSONArray().put(tr.longitude).put(tr.latitude)))

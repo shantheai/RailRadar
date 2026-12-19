@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no" />
   <title>RailRadar Real 3D Map Engine</title>
+  <link rel="icon" href="data:," />
   <link rel="stylesheet" href="./maplibre-gl.css" />
   <style>
     html, body, #map {
@@ -1031,11 +1032,15 @@
             activeTarget.bearing = s.bearing;
           }
         } else if (isFollowActive && followedTrain && !followedTrain.isNotRunning && followedTrain.speedKmh > 0 && dtSec > 0) {
-          const speedMps = (followedTrain.speedKmh / 3.6) * (replaySpeedMult || 1);
+          // B-13: Single clock authority — extrapolate gently off Kotlin's lastUpdateMs without drifting the base anchor
+          const anchorMs = followedTrain.lastUpdateMs || nowMs;
+          const sinceUpdateSec = Math.min(0.6, Math.max(0.0, (nowMs - anchorMs) / 1000.0));
+          const baseProg = typeof followedTrain.baseProgress === 'number' ? followedTrain.baseProgress : followedTrain.progress;
+          const speedMps = (followedTrain.speedKmh / 3.6);
           if (followedTrain.polyline && followedTrain.polyline.length >= 2 && followedCumMeters.length >= 2) {
             const total = followedCumMeters[followedCumMeters.length - 1] || 1;
-            const dMeters = (followedTrain.progress * total) + speedMps * dtSec;
-            followedTrain.progress = Math.max(0, Math.min(0.9999, dMeters / total));
+            const dMeters = (baseProg * total) + speedMps * sinceUpdateSec;
+            followedTrain.progress = Math.max(0, Math.min(1.0, dMeters / total));
             const s = samplePolylineAtDist(followedTrain.polyline, followedCumMeters, followedTrain.progress * total);
             if (s) {
               followedTrain.lat = s.lat;
@@ -1334,9 +1339,12 @@
       if (e && e.originalEvent && !isReplayActive) {
         if (followCamMode === 'ORBIT360') {
           orbitAngleOffset += 0;
-        } else if (!isFollowActive) {
-          bridgeCall('onUserPanStarted');
         }
+        // B-7: Always honour user drag so follow mode yields to FreeExplore immediately
+        if (isFollowActive) {
+          isFollowActive = false;
+        }
+        bridgeCall('onUserPanStarted');
       }
     });
 
@@ -1443,8 +1451,46 @@
     setTrains: function (jsonStr) {
       try {
         trainsGeoJson = typeof jsonStr === 'string' ? JSON.parse(jsonStr) : jsonStr;
+        window._railTrainFeatureIndex = new Map();
+        if (trainsGeoJson && Array.isArray(trainsGeoJson.features)) {
+          for (let i = 0; i < trainsGeoJson.features.length; i++) {
+            const f = trainsGeoJson.features[i];
+            if (f && f.properties && f.properties.trainNumber) {
+              window._railTrainFeatureIndex.set(String(f.properties.trainNumber), f);
+            }
+          }
+        }
         if (map && styleReady) addOrUpdateSource(SRC_TRAINS, trainsGeoJson);
       } catch (e) { console.warn('setTrains err', e); }
+    },
+
+    updateTrainsDelta: function (rowsJson) {
+      try {
+        if (!trainsGeoJson || !Array.isArray(trainsGeoJson.features) || !window._railTrainFeatureIndex) return;
+        const rows = typeof rowsJson === 'string' ? JSON.parse(rowsJson) : rowsJson;
+        if (!Array.isArray(rows) || rows.length === 0) return;
+        const idx = window._railTrainFeatureIndex;
+        let dirty = false;
+        for (let i = 0; i < rows.length; i++) {
+          const r = rows[i];
+          const tNo = String(r[0]);
+          const f = idx.get(tNo);
+          if (!f) continue;
+          const lat = r[1], lon = r[2], bearing = r[3], speed = r[4], notRunning = Boolean(r[5]), sel = Boolean(r[6]), color = r[7];
+          f.geometry.coordinates[0] = lon;
+          f.geometry.coordinates[1] = lat;
+          f.properties.bearing = bearing;
+          f.properties.notRunning = notRunning;
+          f.properties.selected = sel;
+          if (color) f.properties.color = color;
+          f.properties.label = notRunning ? (tNo + ' · Stopped') : (tNo + ' · ' + speed);
+          dirty = true;
+        }
+        if (dirty && map && styleReady) {
+          const src = map.getSource(SRC_TRAINS);
+          if (src && typeof src.setData === 'function') src.setData(trainsGeoJson);
+        }
+      } catch (e) { console.warn('updateTrainsDelta err', e); }
     },
 
     setUserLocation: function (lat, lon) {
@@ -1465,6 +1511,7 @@
         if (!p) return;
         const poly = Array.isArray(p.polyline) ? p.polyline : [];
         const isSameTrain = followedTrain && followedTrain.trainNumber === p.trainNumber;
+        const prog = typeof p.progress === 'number' ? p.progress : 0;
         followedTrain = {
           trainNumber: p.trainNumber,
           rakeType: p.rakeType || 'EXPRESS_LHB',
@@ -1472,15 +1519,16 @@
           lon: p.lon,
           bearing: p.bearing || 0,
           speedKmh: p.speedKmh || 0,
-          progress: typeof p.progress === 'number' ? p.progress : 0,
+          progress: prog,
+          baseProgress: prog,
+          lastUpdateMs: performance.now(),
           isNotRunning: Boolean(p.isNotRunning),
           polyline: poly
         };
         if (!isSameTrain || followedCumMeters.length !== poly.length) {
           followedCumMeters = buildCumMeters(poly);
         }
-        isFollowActive = true;
-        isReplayActive = false;
+        // B-7: Do NOT force isFollowActive = true here; enterFollowMode/exitFollowMode own follow lock state
         if (map) {
           map.triggerRepaint();
         }

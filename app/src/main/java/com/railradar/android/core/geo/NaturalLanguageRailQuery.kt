@@ -55,7 +55,7 @@ object NaturalLanguageRailQuery {
       q.contains("not running") || q.contains("stopped") -> RadarFilter.NOT_RUNNING
       q.contains("vande") -> RadarFilter.VANDE_BHARAT
       q.contains("rajdhani") || q.contains("shatabdi") -> RadarFilter.RAJDHANI_SHATABDI
-      q.contains("cancelled") || q.contains("diverted") -> RadarFilter.EXCEPTIONS
+      q.contains("cancelled") || q.contains("diverted") || q.contains("exception") -> RadarFilter.EXCEPTIONS
       q.contains("delayed") || q.contains("late") -> RadarFilter.DELAYED
       q.contains("fastest") -> RadarFilter.FASTEST_NOW
       q.contains("express") -> RadarFilter.EXPRESS
@@ -108,7 +108,9 @@ object NaturalLanguageRailQuery {
     else if (q.contains("freight")) pool = pool.filter { it.rakeType == RakeType.FREIGHT }
     else if (filter == RadarFilter.DELAYED) pool = pool.filter { !it.isNotRunning && it.delayMinutes > 4 }
     else if (filter == RadarFilter.NOT_RUNNING) pool = pool.filter { it.isNotRunning }
-    else if (filter == RadarFilter.EXCEPTIONS) pool = pool.filter { it.exceptionType.isSevere }
+    else if (filter == RadarFilter.EXCEPTIONS) {
+      pool = pool.filter { it.exceptionType != com.railradar.android.domain.model.TrainExceptionType.NONE }
+    }
 
     if (focusPoint != null) {
       val maxKm = if (regionCodes.isNotEmpty()) 480.0 else 220.0

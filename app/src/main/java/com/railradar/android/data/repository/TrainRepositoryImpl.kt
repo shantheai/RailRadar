@@ -56,8 +56,13 @@ class TrainRepositoryImpl(
   @Volatile
   private var lastObservationRecordedMillis = 0L
 
+  @Volatile
+  private var isCatalogSeeded = false
+
   suspend fun ensureSeeded() {
+    if (isCatalogSeeded) return
     seedMutex.withLock {
+      if (isCatalogSeeded) return
       withContext(Dispatchers.IO) {
         val trains = IndiaRailCatalog.buildSeedTrains(appContext)
         val stations = IndiaRailCatalog.stations
@@ -91,6 +96,7 @@ class TrainRepositoryImpl(
           }
           trainDao.insertFtsEntries(ftsEntries)
         }
+        isCatalogSeeded = true
       }
     }
   }
@@ -98,20 +104,22 @@ class TrainRepositoryImpl(
   private data class TelemetryStreamConfig(
     val batterySaver30Fps: Boolean,
     val apiEndpoint: String,
-    val apiKey: String,
+    val hasApiKey: Boolean,
+    val apiKeyHint: String,
   )
 
   @OptIn(ExperimentalCoroutinesApi::class)
   private val sharedLiveTrains: StateFlow<List<LiveTrainTelemetry>> =
     combine(
       preferencesRepository.observePreferences()
-        .map { TelemetryStreamConfig(it.batterySaver30Fps, it.customApiEndpoint, it.customApiKey) }
+        .map { TelemetryStreamConfig(it.batterySaver30Fps, it.customApiEndpoint, it.hasCustomApiKey, it.customApiKeyHint) }
         .distinctUntilChanged(),
       networkMonitor.isOnline,
     ) { config, online -> config to online }
       .flatMapLatest { (config, online) ->
         ensureSeeded()
         val trains = withContext(Dispatchers.IO) { trainDao.getAllTrains() }
+        val apiKey = if (config.hasApiKey) preferencesRepository.getDecryptedApiKey() else ""
         val intervalMs = when {
           trains.size > 1500 -> if (config.batterySaver30Fps) 550L else 320L
           trains.size > 300 -> if (config.batterySaver30Fps) 320L else 180L
@@ -122,7 +130,7 @@ class TrainRepositoryImpl(
           trains = trains,
           frameIntervalMillis = intervalMs,
           apiEndpoint = config.apiEndpoint,
-          apiKey = config.apiKey,
+          apiKey = apiKey,
           isOnline = online,
         ).map { (mode, frame) ->
           dataSourceMode.value = mode
@@ -141,7 +149,7 @@ class TrainRepositoryImpl(
     val now = System.currentTimeMillis()
     if (frame.isEmpty() || now - lastObservationRecordedMillis < 180_000L) return
     lastObservationRecordedMillis = now
-    val todayKey = LocalDate.now(istZone).dayOfWeek.name.take(3)
+    val todayKey = LocalDate.now(istZone).toString()
     val entities = frame.take(300).map {
       TelemetryObservationEntity(
         stationCode = it.nextStationCode,
@@ -234,7 +242,7 @@ class TrainRepositoryImpl(
     val currentPrefs = preferencesRepository.observePreferences().first()
 
     val endpoint = currentPrefs.customApiEndpoint
-    val apiKey = currentPrefs.customApiKey
+    val apiKey = if (currentPrefs.hasCustomApiKey) preferencesRepository.getDecryptedApiKey() else ""
     val outcome = telemetryDataSource.fetchSyncSnapshot(endpoint, apiKey)
     if (outcome is SyncOutcome.Success || outcome is SyncOutcome.NotModified) {
       preferencesRepository.updateLastSyncMillis(System.currentTimeMillis())

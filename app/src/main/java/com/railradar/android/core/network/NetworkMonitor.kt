@@ -9,12 +9,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 
-sealed interface AppResult<out T> {
-  data class Success<T>(val data: T) : AppResult<T>
-  data class Error(val message: String, val cause: Throwable? = null) : AppResult<Nothing>
-  data object Loading : AppResult<Nothing>
-}
-
 class NetworkMonitor(context: Context) {
   private val connectivityManager =
     context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager

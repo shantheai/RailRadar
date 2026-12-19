@@ -140,7 +140,6 @@ private fun RailRadarRoot(
   val exploreViewModel: ExploreViewModel = viewModel(factory = ExploreViewModel.factory(container))
 
   val radarState by radarViewModel.uiState.collectAsStateWithLifecycle()
-  val mapTrains by radarViewModel.mapTrainsFlow.collectAsStateWithLifecycle()
   val isRadarActive = currentDestination?.hasRoute(RadarRoute::class) ?: true
   val hideNavChrome = isRadarActive && radarState.is3DSceneActive
 
@@ -233,51 +232,22 @@ private fun RailRadarRoot(
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
-          val ambientHour = radarState.scrubbedHour ?: run {
+          val liveIstMinuteBucket = remember(radarState.scrubbedHour) {
             val now = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Kolkata"))
             now.hour + now.minute / 60f
           }
-          UnifiedMapEngineView(
-            trains = mapTrains,
-            corridors = radarState.corridors,
-            trainRoutes = radarState.trainRoutes,
-            stations = radarState.stations,
-            stationDelays = radarState.stationDelays,
-            passportJourneys = radarState.passportJourneys,
-            selectedTrainNumber = radarState.selectedTrainNumber,
-            mapStyle = radarState.mapStyle,
+          val ambientHour = radarState.scrubbedHour ?: liveIstMinuteBucket
+          RadarMapHost(
+            radarViewModel = radarViewModel,
+            radarState = radarState,
             isNight = ext.isDark,
             ambientHour = ambientHour,
-            isOnline = radarState.isOnline,
-            showRegionalNames = radarState.showRegionalNames,
-            showPassportOverlay = radarState.showPassportOverlay,
-            showDelayOverlay = radarState.showDelayOverlay,
-            isActiveSurface = isRadarActive,
-            controller = mapController,
-            onTrainSelected = { trainNo ->
-              radarViewModel.selectTrain(trainNo, lockFollow = true, enter3D = true)
-            },
+            isRadarActive = isRadarActive,
+            mapController = mapController,
             onStationSelected = { stationCode ->
               stationViewModel.selectStation(stationCode)
               navigateTab(StationsRoute)
             },
-            onMapLongPress = { point ->
-              radarViewModel.onMapLongPressed(point)
-            },
-            onPassingPlace = { info ->
-              radarViewModel.updatePassingPlace(info)
-            },
-            onUserPanStarted = {
-              if (!radarState.is3DSceneActive) {
-                radarViewModel.setFreeExplore()
-              }
-            },
-            onEngineError = { err ->
-              radarViewModel.showStatusBanner(err)
-            },
-            modifier = Modifier
-              .fillMaxSize()
-              .testTag("radar_map_canvas"),
           )
 
           NavHost(
@@ -356,4 +326,54 @@ private fun RailRadarRoot(
       }
     }
   }
+}
+
+@Composable
+private fun RadarMapHost(
+  radarViewModel: RadarViewModel,
+  radarState: com.railradar.android.feature.radar.RadarUiState,
+  isNight: Boolean,
+  ambientHour: Float,
+  isRadarActive: Boolean,
+  mapController: UnifiedMapController,
+  onStationSelected: (String) -> Unit,
+) {
+  val mapTrains by radarViewModel.mapTrainsFlow.collectAsStateWithLifecycle()
+  UnifiedMapEngineView(
+    trains = mapTrains,
+    corridors = radarState.corridors,
+    trainRoutes = radarState.trainRoutes,
+    stations = radarState.stations,
+    stationDelays = radarState.stationDelays,
+    passportJourneys = radarState.passportJourneys,
+    selectedTrainNumber = radarState.selectedTrainNumber,
+    mapStyle = radarState.mapStyle,
+    isNight = isNight,
+    ambientHour = ambientHour,
+    isOnline = radarState.isOnline,
+    showRegionalNames = radarState.showRegionalNames,
+    showPassportOverlay = radarState.showPassportOverlay,
+    showDelayOverlay = radarState.showDelayOverlay,
+    isActiveSurface = isRadarActive,
+    controller = mapController,
+    onTrainSelected = { trainNo ->
+      radarViewModel.selectTrain(trainNo, lockFollow = true, enter3D = true)
+    },
+    onStationSelected = onStationSelected,
+    onMapLongPress = { point ->
+      radarViewModel.onMapLongPressed(point)
+    },
+    onPassingPlace = { info ->
+      radarViewModel.updatePassingPlace(info)
+    },
+    onUserPanStarted = {
+      radarViewModel.setFreeExplore()
+    },
+    onEngineError = { err ->
+      radarViewModel.showStatusBanner(err)
+    },
+    modifier = Modifier
+      .fillMaxSize()
+      .testTag("radar_map_canvas"),
+  )
 }

@@ -63,7 +63,7 @@ class StationRepositoryImpl(
   override suspend fun getStationBoard(stationCode: String, windowHours: Int): List<StationBoardEntry> =
     withContext(Dispatchers.IO) {
       trainRepository.ensureSeeded()
-      val allTrains = trainDao.getAllTrains()
+      val allTrains = trainDao.getAllTrainBoardRows()
       val upper = stationCode.trim().uppercase(Locale.US)
       val nowIst = ZonedDateTime.now(istZone)
       val nowMinutesOfDay = nowIst.hour * 60 + nowIst.minute
@@ -80,16 +80,28 @@ class StationRepositoryImpl(
         val isTerminalArrival = haltIndex == halts.lastIndex || halt.scheduledDeparture == "--"
         val scheduledStr = if (isTerminalArrival) halt.scheduledArrival else halt.scheduledDeparture
         val scheduledMin = parseMinutesOfDay(scheduledStr) ?: return@mapNotNull null
-        val etaMin = (scheduledMin + halt.expectedDelayMinutes + 1440) % 1440
+        val totalEtaMin = scheduledMin + halt.expectedDelayMinutes
+        val dayRollover = totalEtaMin / 1440
+        val etaMinOfDay = ((totalEtaMin % 1440) + 1440) % 1440
 
-        // Delta ahead in minutes wrapping around midnight (also include up to 20 min recently arrived/due)
-        val signedDelta = ((etaMin - nowMinutesOfDay + 1440 + 20) % 1440) - 20
-        if (signedDelta > maxWindowMinutes) return@mapNotNull null
+        // Delta ahead in minutes preserving overnight rollover (include up to 20 min recently arrived/due)
+        val signedDelta = if (dayRollover > 0) {
+          (dayRollover * 1440) + etaMinOfDay - nowMinutesOfDay
+        } else {
+          ((etaMinOfDay - nowMinutesOfDay + 1440 + 20) % 1440) - 20
+        }
+        if (signedDelta < -20 || signedDelta > maxWindowMinutes) return@mapNotNull null
 
         val coaches = IndiaRailCatalog.decodeCoaches(train.coachesJson)
         val rakeType = runCatching { RakeType.valueOf(train.rakeType) }.getOrDefault(RakeType.EXPRESS_LHB)
         val exceptionType = runCatching { TrainExceptionType.valueOf(train.exceptionType) }
           .getOrDefault(TrainExceptionType.NONE)
+
+        val etaSuffix = when {
+          dayRollover > 0 -> " +${dayRollover}d"
+          halt.dayOffset > 0 && signedDelta > 60 && etaMinOfDay < nowMinutesOfDay -> " +1d"
+          else -> ""
+        }
 
         signedDelta to StationBoardEntry(
           trainNumber = train.trainNumber,
@@ -98,7 +110,7 @@ class StationRepositoryImpl(
           originCode = train.originCode,
           destinationCode = train.destinationCode,
           scheduledTimeLabel = scheduledStr,
-          etaLabel = adjustTimeLabel(scheduledStr, halt.expectedDelayMinutes),
+          etaLabel = adjustTimeLabel(scheduledStr, halt.expectedDelayMinutes) + etaSuffix,
           delayMinutes = halt.expectedDelayMinutes,
           platformNumber = halt.platformNumber,
           isArrival = isTerminalArrival,
@@ -129,6 +141,31 @@ class StationRepositoryImpl(
       val observations = trainDao.getObservationsForStation(stationCode.trim().uppercase(Locale.US))
       if (observations.isEmpty()) return@withContext emptyList()
 
+      val cutoffDate = LocalDate.now(istZone).minusDays(6)
+      val isoByDate = observations.mapNotNull { obs ->
+        val parsed = runCatching { LocalDate.parse(obs.dayKey) }.getOrNull() ?: return@mapNotNull null
+        if (parsed.isBefore(cutoffDate)) return@mapNotNull null
+        parsed to obs
+      }.groupBy({ it.first }, { it.second })
+
+      if (isoByDate.isNotEmpty()) {
+        return@withContext isoByDate.keys.sorted().map { date ->
+          val dayItems = isoByDate.getValue(date)
+          val onTimeCount = dayItems.count { it.delayMinutes <= 4 }
+          val pct = ((onTimeCount * 100f) / dayItems.size.toFloat()).toInt().coerceIn(0, 100)
+          val avgDelay = (dayItems.sumOf { it.delayMinutes }.toFloat() / dayItems.size.toFloat()).toInt()
+          val shortLabel = date.dayOfWeek.name.take(3).lowercase(Locale.US)
+            .replaceFirstChar { it.uppercaseChar() } + " ${date.dayOfMonth}"
+          PunctualityDayStat(
+            dayLabel = shortLabel,
+            onTimePercent = pct,
+            averageDelayMinutes = avgDelay,
+            sampleCount = dayItems.size,
+          )
+        }
+      }
+
+      // Legacy weekday-only fallback for pre-fix rows already in SQLite
       val byDay = observations.groupBy { it.dayKey.take(3).uppercase(Locale.US) }
       val labels = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
       labels.mapNotNull { label ->
@@ -156,7 +193,7 @@ class StationRepositoryImpl(
     val to = toCode.trim().uppercase(Locale.US)
     if (from.isBlank() || to.isBlank() || from == to) return@withContext emptyList()
 
-    val trains = trainDao.getAllTrains()
+    val trains = trainDao.getAllTrainBoardRows()
     val fromNeedle = "\"$from\""
     val toNeedle = "\"$to\""
 
@@ -169,7 +206,7 @@ class StationRepositoryImpl(
       t to IndiaRailCatalog.decodeHalts(t.haltsJson, 0f)
     }
 
-    val secondByStop = HashMap<String, MutableList<Pair<com.railradar.android.data.local.TrainEntity, List<com.railradar.android.domain.model.StationHalt>>>>()
+    val secondByStop = HashMap<String, MutableList<Pair<com.railradar.android.data.local.TrainBoardRow, List<com.railradar.android.domain.model.StationHalt>>>>()
     for (pair in secondTrains) {
       val halts = pair.second
       val toIdx = halts.indexOfFirst { it.stationCode == to }
@@ -260,9 +297,10 @@ class StationRepositoryImpl(
     trainRepository.ensureSeeded()
     val prefs = preferencesRepository.observePreferences().first()
     if (prefs.customApiEndpoint.isNotBlank() && networkMonitor.checkCurrentlyOnline()) {
+      val apiKey = if (prefs.hasCustomApiKey) preferencesRepository.getDecryptedApiKey() else ""
       val remoteResult = telemetryDataSource.fetchRemotePnr(
         apiEndpoint = prefs.customApiEndpoint,
-        apiKey = prefs.customApiKey,
+        apiKey = apiKey,
         pnrNumber = clean,
       )
       remoteResult.onSuccess { dto ->

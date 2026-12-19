@@ -88,8 +88,20 @@ class DestinationAlarmScheduler(private val context: Context) {
     }
   }
 
+  fun hasBackgroundGeofencePermission(): Boolean {
+    val fineGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+      PackageManager.PERMISSION_GRANTED
+    if (!fineGranted) return false
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED
+    } else {
+      true
+    }
+  }
+
   @SuppressLint("MissingPermission")
-  fun schedule(alarm: DestinationAlarm) {
+  fun schedule(alarm: DestinationAlarm): Boolean {
     ensureChannel()
     val pending = buildPendingIntent(
       alarmId = alarm.id,
@@ -105,21 +117,13 @@ class DestinationAlarmScheduler(private val context: Context) {
       alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
     }
 
-    registerStationGeofence(alarm)
+    return registerStationGeofence(alarm)
   }
 
   @SuppressLint("MissingPermission")
-  private fun registerStationGeofence(alarm: DestinationAlarm) {
-    if (alarm.geofenceLatitude == 0.0 && alarm.geofenceLongitude == 0.0) return
-    val fineGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
-      PackageManager.PERMISSION_GRANTED
-    val bgGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) ==
-        PackageManager.PERMISSION_GRANTED
-    } else {
-      true
-    }
-    if (!fineGranted || !bgGranted) return
+  private fun registerStationGeofence(alarm: DestinationAlarm): Boolean {
+    if (alarm.geofenceLatitude == 0.0 && alarm.geofenceLongitude == 0.0) return false
+    if (!hasBackgroundGeofencePermission()) return false
 
     val radius = alarm.geofenceRadiusMeters.coerceIn(8_000f, 15_000f)
     val geofence = Geofence.Builder()
@@ -146,9 +150,9 @@ class DestinationAlarmScheduler(private val context: Context) {
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
     )
 
-    runCatching {
+    return runCatching {
       geofencingClient.addGeofences(request, geofencePendingIntent)
-    }
+    }.isSuccess
   }
 
   fun cancel(alarmId: Long, stationCode: String = "") {
@@ -266,6 +270,9 @@ class DestinationAlarmReceiver : BroadcastReceiver() {
       stationName = stationName,
       subtitle = "Scheduled in ~$leadMin min. Prepare for disembarkation.",
     )
+    if (alarmId > 0L) {
+      deactivateAlarmAsync(context, alarmId, goAsync())
+    }
   }
 }
 
@@ -286,6 +293,32 @@ class GeofenceAlarmReceiver : BroadcastReceiver() {
       stationName = stationName,
       subtitle = "Entered 10 km approach zone for $stationCode. Prepare to alight.",
     )
+    if (alarmId > 0L) {
+      deactivateAlarmAsync(context, alarmId, goAsync())
+    }
+  }
+}
+
+private fun deactivateAlarmAsync(
+  context: Context,
+  alarmId: Long,
+  pendingResult: BroadcastReceiver.PendingResult,
+) {
+  val app = context.applicationContext as? RailRadarApp
+  if (app == null) {
+    pendingResult.finish()
+    return
+  }
+  CoroutineScope(Dispatchers.IO).launch {
+    try {
+      runCatching {
+        app.container.passportRepository.toggleAlarm(alarmId, active = false)
+      }.onFailure { err ->
+        android.util.Log.w("DestinationAlarm", "Failed to deactivate alarm $alarmId", err)
+      }
+    } finally {
+      pendingResult.finish()
+    }
   }
 }
 
@@ -304,10 +337,18 @@ class BootAlarmReceiver : BroadcastReceiver() {
     val pendingResult = goAsync()
     CoroutineScope(Dispatchers.IO).launch {
       try {
-        val active = app.container.passportRepository.getActiveAlarms()
-        val now = System.currentTimeMillis()
-        active.filter { it.triggerAtMillis > now }.forEach { alarm ->
-          app.container.alarmScheduler.schedule(alarm)
+        runCatching {
+          val active = app.container.passportRepository.getActiveAlarms()
+          val now = System.currentTimeMillis()
+          active.forEach { alarm ->
+            if (alarm.triggerAtMillis > now) {
+              app.container.alarmScheduler.schedule(alarm)
+            } else {
+              app.container.passportRepository.toggleAlarm(alarm.id, active = false)
+            }
+          }
+        }.onFailure { err ->
+          android.util.Log.e("BootAlarmReceiver", "Failed to reschedule arrival alarms on boot", err)
         }
       } finally {
         pendingResult.finish()

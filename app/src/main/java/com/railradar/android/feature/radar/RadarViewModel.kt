@@ -37,6 +37,7 @@ import com.railradar.android.domain.repository.SyncOutcome
 import com.railradar.android.map3d.CorridorTrackLine
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlinx.coroutines.Dispatchers
@@ -48,7 +49,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -77,13 +81,14 @@ class RadarViewModel(
 
   private val selectedFilter = MutableStateFlow(RadarFilter.ALL)
   private val scrubbedHourFlow = MutableStateFlow<Float?>(null)
-  private val routeDistancesCache = HashMap<String, Pair<List<GeoPoint>, DoubleArray>>()
+  private val searchQueryFlow = MutableStateFlow("")
+  private val routeDistancesCache = ConcurrentHashMap<String, Pair<List<GeoPoint>, DoubleArray>>()
   private var lastUserPoint: GeoPoint? = null
   private var preFollowMapStyle: RealMapStyle = RealMapStyle.STREET_ATLAS
   private val istZone = ZoneId.of("Asia/Kolkata")
 
   val mapTrainsFlow: StateFlow<List<LiveTrainTelemetry>> = combine(
-    container.trainRepository.observeLiveTrains(),
+    container.trainRepository.observeLiveTrains().sample(300L),
     selectedFilter,
     scrubbedHourFlow,
   ) { allTrains, filter, scrubHour ->
@@ -95,6 +100,23 @@ class RadarViewModel(
     loadCorridorsAndRoutes()
     observeThrottledStreams()
     observePassportJourneys()
+    observeDebouncedSearch()
+  }
+
+  private fun observeDebouncedSearch() {
+    viewModelScope.launch {
+      searchQueryFlow
+        .debounce(250L)
+        .distinctUntilChanged()
+        .collectLatest { query ->
+          if (query.isBlank()) {
+            _uiState.update { it.copy(searchResults = emptyList()) }
+            return@collectLatest
+          }
+          val results = container.trainRepository.searchIndex(query)
+          _uiState.update { it.copy(searchResults = results) }
+        }
+    }
   }
 
   private fun observePassportJourneys() {
@@ -183,21 +205,23 @@ class RadarViewModel(
         bundle to filter
       }.combine(container.networkMonitor.isOnline) { (bundle, filter), online ->
         val scrubHour = scrubbedHourFlow.value
-        val shiftedAll = applyTimeScrub(bundle.allTrains, scrubHour)
-        val enrichedAll = shiftedAll.map { tr ->
-          if (tr.isVerifiedTrack) tr
-          else tr.copy(isVerifiedTrack = IndiaRailCatalog.isTrainVerifiedTrack(tr.trainNumber))
-        }
-        val filtered = applyRadarFilter(enrichedAll, filter)
-        val delayMap = HashMap<String, Int>(bundle.stations.size)
-        val delayBuckets = HashMap<String, MutableList<Int>>()
-        enrichedAll.forEach { tr ->
-          if (!tr.isNotRunning && tr.nextStationCode.isNotBlank()) {
-            delayBuckets.getOrPut(tr.nextStationCode) { mutableListOf() }.add(tr.delayMinutes)
+        val (filtered, enrichedAll, delayMap, nearMe) = withContext(Dispatchers.Default) {
+          val shiftedAll = applyTimeScrub(bundle.allTrains, scrubHour)
+          val f = applyRadarFilter(shiftedAll, filter)
+          val dMap = HashMap<String, Int>(bundle.stations.size)
+          val delayBuckets = HashMap<String, MutableList<Int>>()
+          shiftedAll.forEach { tr ->
+            if (!tr.isNotRunning && tr.nextStationCode.isNotBlank()) {
+              delayBuckets.getOrPut(tr.nextStationCode) { mutableListOf() }.add(tr.delayMinutes)
+            }
           }
-        }
-        delayBuckets.forEach { (code, vals) ->
-          delayMap[code] = vals.average().toInt()
+          delayBuckets.forEach { (code, vals) ->
+            dMap[code] = vals.average().toInt()
+          }
+          val nm = lastUserPoint?.let { pt ->
+            buildNearMeSummary(pt, _uiState.value.nearMeRadiusKm, bundle.stations, shiftedAll)
+          }
+          Quadruple(f, shiftedAll, dMap, nm)
         }
 
         _uiState.update { current ->
@@ -207,9 +231,6 @@ class RadarViewModel(
           }
           val crossing = current.selectedTrainNumber?.let { selectedNo ->
             computeCrossingAlert(selectedNo, enrichedAll)
-          }
-          val nearMe = lastUserPoint?.let { pt ->
-            buildNearMeSummary(pt, current.nearMeRadiusKm, bundle.stations, enrichedAll)
           }
 
           current.copy(
@@ -227,7 +248,8 @@ class RadarViewModel(
             lightingMode = bundle.prefs.lightingMode,
             batterySaver30Fps = bundle.prefs.batterySaver30Fps,
             customApiEndpoint = bundle.prefs.customApiEndpoint,
-            customApiKey = bundle.prefs.customApiKey,
+            customApiKeyHint = bundle.prefs.customApiKeyHint,
+            hasCustomApiKey = bundle.prefs.hasCustomApiKey,
             lastSyncMillis = bundle.prefs.lastSyncMillis,
             hasRequestedInitialLocation = bundle.prefs.hasRequestedInitialLocation,
             showRegionalNames = bundle.prefs.showRegionalNames,
@@ -238,6 +260,8 @@ class RadarViewModel(
       }.collect {}
     }
   }
+
+  private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
   private fun applyRadarFilter(
     allTrains: List<LiveTrainTelemetry>,
@@ -300,11 +324,22 @@ class RadarViewModel(
     }.sortedBy { it.distanceKm }.take(3)
 
     var minTrackMeters = Double.MAX_VALUE
+    val bboxDeg = (radiusKm.coerceAtLeast(50) / 111.0) + 1.0
     routeDistancesCache.values.forEach { (poly, cum) ->
       if (poly.size >= 2) {
-        val proj = TrackInterpolator.projectPointOntoPolyline(poly, cum, userPoint.latitude, userPoint.longitude)
-        if (proj.distanceToTrackMeters < minTrackMeters) {
-          minTrackMeters = proj.distanceToTrackMeters
+        var intersectsBbox = false
+        for (i in poly.indices) {
+          val p = poly[i]
+          if (abs(p.latitude - userPoint.latitude) <= bboxDeg && abs(p.longitude - userPoint.longitude) <= bboxDeg) {
+            intersectsBbox = true
+            break
+          }
+        }
+        if (intersectsBbox) {
+          val proj = TrackInterpolator.projectPointOntoPolyline(poly, cum, userPoint.latitude, userPoint.longitude)
+          if (proj.distanceToTrackMeters < minTrackMeters) {
+            minTrackMeters = proj.distanceToTrackMeters
+          }
         }
       }
     }
@@ -348,13 +383,11 @@ class RadarViewModel(
     } else {
       _uiState.update { it.copy(searchQuery = query, nlpSearchSummary = null, nlpMatchedTrains = emptyList()) }
     }
-    viewModelScope.launch {
-      val results = container.trainRepository.searchIndex(query)
-      _uiState.update { it.copy(searchResults = results) }
-    }
+    searchQueryFlow.value = query
   }
 
   fun clearSearch() {
+    searchQueryFlow.value = ""
     _uiState.update {
       it.copy(searchQuery = "", searchResults = emptyList(), nlpSearchSummary = null, nlpMatchedTrains = emptyList())
     }
@@ -464,7 +497,7 @@ class RadarViewModel(
         followCameraAngle = FollowCameraAngle.TAIL,
         mapStyle = if (openIn3D) RealMapStyle.SATELLITE_3D else it.mapStyle,
         cameraMode = when {
-          openIn3D -> CameraMode.ScenicCabRide(trainNumber, pitch = 68.0, isGoogle3DMap = true)
+          openIn3D -> CameraMode.ScenicCabRide(trainNumber, pitch = 68.0)
           lockFollow -> CameraMode.LockedFollow(trainNumber)
           else -> it.cameraMode
         },
@@ -672,7 +705,7 @@ class RadarViewModel(
     val trainNo = _uiState.value.selectedTrainNumber ?: return
     val nextMode = when (_uiState.value.cameraMode) {
       is CameraMode.ScenicCabRide -> CameraMode.LockedFollow(trainNo)
-      else -> CameraMode.ScenicCabRide(trainNo, pitch = 68.0, isGoogle3DMap = true)
+      else -> CameraMode.ScenicCabRide(trainNo, pitch = 68.0)
     }
     _uiState.update {
       it.copy(
@@ -752,16 +785,22 @@ class RadarViewModel(
         geofenceRadiusMeters = 10_000f,
       )
       val savedId = container.passportRepository.saveAlarm(alarm)
-      container.alarmScheduler.schedule(alarm.copy(id = savedId))
+      val geofenceActive = container.alarmScheduler.schedule(alarm.copy(id = savedId))
+      val canExact = container.alarmScheduler.canScheduleExactAlarms()
+      if (!canExact) {
+        container.alarmScheduler.buildExactAlarmSettingsIntent()?.let { intent ->
+          _uiEvents.tryEmit(RadarUiEvent.OpenExactAlarmSettings(intent))
+        }
+      }
 
-      val exactNote = if (container.alarmScheduler.canScheduleExactAlarms()) {
-        "Exact + 10 km geofence set"
-      } else {
-        "Inexact + 10 km geofence set (grant Exact Alarms in Settings for precision)"
+      val statusPrefix = when {
+        canExact && geofenceActive -> "Exact alarm + 10 km geofence set"
+        canExact -> "Exact alarm set (GPS proximity needs active journey tracking)"
+        else -> "Inexact alarm set — allow Exact Alarms in Settings"
       }
       _uiState.update {
         it.copy(
-          statusBannerMessage = "$exactNote for ${halt.stationCode} ($leadMinutes min prior)",
+          statusBannerMessage = "$statusPrefix for ${halt.stationCode} ($leadMinutes min prior)",
         )
       }
     }
@@ -862,11 +901,12 @@ class RadarViewModel(
 
   fun syncCacheNow() {
     viewModelScope.launch {
+      val hasEndpoint = _uiState.value.customApiEndpoint.isNotBlank()
       val msg = when (val outcome = container.trainRepository.refreshTelemetryCache()) {
-        SyncOutcome.Success -> "Offline timetable & corridors synced"
-        SyncOutcome.NotModified -> "Timetable cache already up to date (ETag 304)"
+        SyncOutcome.Success -> if (hasEndpoint) "Telemetry endpoint reachable (HTTP 200)" else "Using bundled offline catalog (no live endpoint set)"
+        SyncOutcome.NotModified -> "Telemetry endpoint up to date (ETag 304)"
         is SyncOutcome.Offline -> outcome.reason
-        is SyncOutcome.Error -> "Sync failed: ${outcome.message}"
+        is SyncOutcome.Error -> "Endpoint check failed: ${outcome.message}"
       }
       _uiState.update { it.copy(statusBannerMessage = msg) }
     }

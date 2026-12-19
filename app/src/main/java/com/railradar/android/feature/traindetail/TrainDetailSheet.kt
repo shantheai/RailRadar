@@ -223,7 +223,7 @@ fun TrainDetailSheet(
                 )
               }
               Text(
-                text = if (train.isLiveApiFeed) "✓ Live" else "≈ Est",
+                text = if (train.isLiveApiFeed) "✓ Live" else "DEMO · ≈ Est",
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                 color = if (train.isLiveApiFeed) ext.statusOnTime else MaterialTheme.colorScheme.primary,
               )
@@ -319,14 +319,26 @@ fun TrainDetailSheet(
         ) {
           Column {
             Text(
-              text = if (train.isNotRunning) "STATUS" else "LIVE SPEED",
+              text = when {
+                train.isNotRunning -> "STATUS"
+                train.isHalted -> "HALTED"
+                else -> "LIVE SPEED"
+              },
               style = MaterialTheme.typography.labelSmall,
               color = ext.onSurfaceMuted,
             )
             Text(
-              text = if (train.isNotRunning) "Not Running" else "${train.speedKmh} km/h",
+              text = when {
+                train.isNotRunning -> "Not Running"
+                train.isHalted -> "At Station"
+                else -> "${train.speedKmh} km/h"
+              },
               style = TelemetryHeroStyle,
-              color = if (train.isNotRunning) ext.statusDelayed else MaterialTheme.colorScheme.onSurface,
+              color = when {
+                train.isNotRunning -> ext.statusDelayed
+                train.isHalted -> MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.onSurface
+              },
             )
           }
           Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -338,8 +350,9 @@ fun TrainDetailSheet(
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
               StationCodeChip(code = train.nextStationCode, highlighted = true)
+              val pfPrefix = if (train.isLiveApiFeed) "PF" else "PF ≈"
               Text(
-                text = "PF ${train.platformNumber ?: "-"}",
+                text = "$pfPrefix ${train.platformNumber ?: "-"}",
                 style = TelemetryNumericStyle,
                 color = MaterialTheme.colorScheme.onSurface,
               )
@@ -353,12 +366,12 @@ fun TrainDetailSheet(
             )
             Spacer(Modifier.height(4.dp))
             Text(
-              text = if (train.isNotRunning) "Stationary" else etaFormatter.formatEtaIst(train.nextStationEtaMillis),
+              text = if (train.isNotRunning) "Stationary" else if (train.isHalted) "Halted" else etaFormatter.formatEtaIst(train.nextStationEtaMillis),
               style = TelemetryNumericStyle.copy(fontWeight = FontWeight.Bold),
               color = if (train.isNotRunning) ext.onSurfaceMuted else MaterialTheme.colorScheme.primary,
             )
             Text(
-              text = if (train.isNotRunning) "0 km/h" else "IST",
+              text = if (train.isNotRunning || train.isHalted) "0 km/h" else "IST",
               style = MaterialTheme.typography.labelSmall,
               color = ext.onSurfaceMuted,
             )

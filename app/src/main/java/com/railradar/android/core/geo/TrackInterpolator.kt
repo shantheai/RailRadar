@@ -17,23 +17,7 @@ data class TrackProjection(
   val bearingDegrees: Float,
 )
 
-data class ArticulatedCoachGeometry(
-  val coachIndex: Int,
-  val isLocomotive: Boolean,
-  val center: GeoPoint,
-  val bearingDegrees: Float,
-  val shadowCorners: List<GeoPoint>,
-  val bodyCorners: List<GeoPoint>,
-  val windowBandCorners: List<GeoPoint>,
-  val roofAcCorners: List<GeoPoint>,
-)
-
 object TrackInterpolator {
-
-  // Real Indian Railways LHB dimensions (23.54m length x 3.24m width)
-  const val REAL_LHB_LENGTH_METERS = 23.54
-  const val REAL_LHB_HALF_WIDTH_METERS = 1.62
-  const val REAL_COUPLER_GAP_METERS = 0.85
 
   fun advanceProgress(
     currentProgressRatio: Float,
@@ -47,7 +31,7 @@ object TrackInterpolator {
     val metersPerSecond = speedKmh / 3.6
     val deltaMeters = metersPerSecond * (elapsedMillis / 1000.0)
     val next = currentProgressRatio + (deltaMeters / totalRouteMeters).toFloat()
-    return if (next >= 1f) (next - 1f).coerceIn(0f, 1f) else next.coerceIn(0f, 1f)
+    return next.coerceIn(0f, 1f)
   }
 
   fun sampleAlongPolyline(
@@ -131,124 +115,6 @@ object TrackInterpolator {
       distanceToTrackMeters = bestDist,
       bearingDegrees = bestBearing,
     )
-  }
-
-  fun buildArticulatedRake(
-    polyline: List<GeoPoint>,
-    cumulativeMeters: DoubleArray,
-    headProgressRatio: Float,
-    coachCount: Int = 7,
-    readabilityScale: Double = 1.0,
-    aerodynamicNose: Boolean = false,
-  ): List<ArticulatedCoachGeometry> {
-    if (polyline.size < 2 || cumulativeMeters.isEmpty()) return emptyList()
-    val totalMeters = cumulativeMeters.last()
-    if (totalMeters <= 0.0) return emptyList()
-
-    val clampedScale = readabilityScale.coerceIn(1.0, 2.2)
-    val coachLength = REAL_LHB_LENGTH_METERS * clampedScale
-    val halfWidth = REAL_LHB_HALF_WIDTH_METERS * clampedScale
-    val gap = REAL_COUPLER_GAP_METERS * clampedScale
-    val stepMeters = coachLength + gap
-
-    val coaches = ArrayList<ArticulatedCoachGeometry>(coachCount)
-    for (index in 0 until coachCount) {
-      val offsetMeters = index * stepMeters
-      val coachRatio = headProgressRatio - (offsetMeters / totalMeters).toFloat()
-      if (coachRatio < 0f) continue
-
-      val sample = sampleAlongPolyline(polyline, cumulativeMeters, coachRatio)
-      val halfLen = coachLength * 0.5
-      val bearing = sample.bearingDegrees.toDouble()
-      val center = GeoPoint(sample.latitude, sample.longitude)
-      val isLoco = index == 0
-
-      val bodyCorners = if (isLoco && aerodynamicNose) {
-        buildAerodynamicNosePolygon(center, bearing, halfLen, halfWidth)
-      } else {
-        buildBoxCoachPolygon(center, bearing, halfLen, halfWidth)
-      }
-      val shadowCorners = buildBoxCoachPolygon(
-        center = center,
-        bearingDeg = bearing,
-        halfLenMeters = halfLen * 1.06,
-        halfWidthMeters = halfWidth * 1.32,
-      )
-      val windowCorners = if (isLoco && aerodynamicNose) {
-        buildAerodynamicNosePolygon(center, bearing, halfLen * 0.90, halfWidth * 0.86)
-      } else {
-        buildBoxCoachPolygon(center, bearing, halfLen * 0.94, halfWidth * 0.86)
-      }
-      val roofAcCorners = buildBoxCoachPolygon(
-        center = center,
-        bearingDeg = bearing,
-        halfLenMeters = halfLen * 0.72,
-        halfWidthMeters = halfWidth * 0.52,
-      )
-
-      coaches.add(
-        ArticulatedCoachGeometry(
-          coachIndex = index,
-          isLocomotive = isLoco,
-          center = center,
-          bearingDegrees = sample.bearingDegrees,
-          shadowCorners = shadowCorners,
-          bodyCorners = bodyCorners,
-          windowBandCorners = windowCorners,
-          roofAcCorners = roofAcCorners,
-        ),
-      )
-    }
-    return coaches
-  }
-
-  private fun buildBoxCoachPolygon(
-    center: GeoPoint,
-    bearingDeg: Double,
-    halfLenMeters: Double,
-    halfWidthMeters: Double,
-  ): List<GeoPoint> {
-    val frontCenter = Haversine.destinationPoint(center.latitude, center.longitude, bearingDeg, halfLenMeters)
-    val backCenter = Haversine.destinationPoint(center.latitude, center.longitude, bearingDeg + 180.0, halfLenMeters)
-
-    val frontLeft = Haversine.destinationPoint(frontCenter.latitude, frontCenter.longitude, bearingDeg - 90.0, halfWidthMeters)
-    val frontRight = Haversine.destinationPoint(frontCenter.latitude, frontCenter.longitude, bearingDeg + 90.0, halfWidthMeters)
-    val backRight = Haversine.destinationPoint(backCenter.latitude, backCenter.longitude, bearingDeg + 90.0, halfWidthMeters)
-    val backLeft = Haversine.destinationPoint(backCenter.latitude, backCenter.longitude, bearingDeg - 90.0, halfWidthMeters)
-    return listOf(frontLeft, frontRight, backRight, backLeft, frontLeft)
-  }
-
-  private fun buildAerodynamicNosePolygon(
-    center: GeoPoint,
-    bearingDeg: Double,
-    halfLenMeters: Double,
-    halfWidthMeters: Double,
-  ): List<GeoPoint> {
-    val tip = Haversine.destinationPoint(center.latitude, center.longitude, bearingDeg, halfLenMeters * 1.18)
-    val shoulder = Haversine.destinationPoint(center.latitude, center.longitude, bearingDeg, halfLenMeters * 0.35)
-    val backCenter = Haversine.destinationPoint(center.latitude, center.longitude, bearingDeg + 180.0, halfLenMeters)
-
-    val shoulderLeft = Haversine.destinationPoint(shoulder.latitude, shoulder.longitude, bearingDeg - 90.0, halfWidthMeters * 0.82)
-    val shoulderRight = Haversine.destinationPoint(shoulder.latitude, shoulder.longitude, bearingDeg + 90.0, halfWidthMeters * 0.82)
-    val backRight = Haversine.destinationPoint(backCenter.latitude, backCenter.longitude, bearingDeg + 90.0, halfWidthMeters)
-    val backLeft = Haversine.destinationPoint(backCenter.latitude, backCenter.longitude, bearingDeg - 90.0, halfWidthMeters)
-    return listOf(tip, shoulderRight, backRight, backLeft, shoulderLeft, tip)
-  }
-
-  fun buildGroundHeadlightBeam(
-    head: GeoPoint,
-    bearingDeg: Float,
-    beamLengthMeters: Double = 65.0,
-    beamHalfWidthMeters: Double = 7.5,
-  ): List<GeoPoint> {
-    val b = bearingDeg.toDouble()
-    val startOffset = Haversine.destinationPoint(head.latitude, head.longitude, b, 12.0)
-    val farCenter = Haversine.destinationPoint(startOffset.latitude, startOffset.longitude, b, beamLengthMeters)
-    val nearLeft = Haversine.destinationPoint(startOffset.latitude, startOffset.longitude, b - 90.0, 1.4)
-    val nearRight = Haversine.destinationPoint(startOffset.latitude, startOffset.longitude, b + 90.0, 1.4)
-    val farLeft = Haversine.destinationPoint(farCenter.latitude, farCenter.longitude, b - 90.0, beamHalfWidthMeters)
-    val farRight = Haversine.destinationPoint(farCenter.latitude, farCenter.longitude, b + 90.0, beamHalfWidthMeters)
-    return listOf(nearLeft, nearRight, farRight, farLeft, nearLeft)
   }
 
   fun estimateGradientMetersPerKm(startElev: Int, endElev: Int, distanceKm: Int): String {
