@@ -1,0 +1,132 @@
+package com.railradar.android.map3d
+
+import android.webkit.WebView
+import com.railradar.android.domain.model.FollowCameraAngle
+import com.railradar.android.domain.model.GeoPoint
+import com.railradar.android.domain.model.RealMapStyle
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class CorridorTrackLine(
+  val corridorId: String,
+  val electrification: String,
+  val points: List<GeoPoint>,
+  val isVerifiedTrack: Boolean = false,
+)
+
+/**
+ * Single controller for the unified MapLibre GL JS + Three.js WebGL2 engine.
+ * Dispatches JS commands safely to the hardware-accelerated WebView on the main thread.
+ */
+class UnifiedMapController {
+
+  private var webView: WebView? = null
+  private val pendingQueue = ArrayDeque<String>()
+  private var isReady: Boolean = false
+
+  fun attach(view: WebView) {
+    webView = view
+  }
+
+  fun markReady() {
+    isReady = true
+    val view = webView ?: return
+    while (pendingQueue.isNotEmpty()) {
+      val script = pendingQueue.removeFirst()
+      view.evaluateJavascript(script, null)
+    }
+  }
+
+  fun detach() {
+    webView = null
+    isReady = false
+  }
+
+  private fun execJs(script: String) {
+    val view = webView
+    if (view != null && isReady) {
+      view.post { view.evaluateJavascript(script, null) }
+    } else if (view != null) {
+      view.post { view.evaluateJavascript(script, null) }
+    } else {
+      if (pendingQueue.size < 40) pendingQueue.addLast(script)
+    }
+  }
+
+  fun setMapStyle(style: RealMapStyle, isNight: Boolean) {
+    execJs("window.RailMapEngine && window.RailMapEngine.setMapStyle(${JSONObject.quote(style.jsKey)}, $isNight);")
+  }
+
+  fun setOnline(isOnline: Boolean) {
+    execJs("window.RailMapEngine && window.RailMapEngine.setOnline($isOnline);")
+  }
+
+  fun setAmbientHour(hourFloat: Float) {
+    execJs("window.RailMapEngine && window.RailMapEngine.setAmbientHour($hourFloat);")
+  }
+
+  fun setPassportVisible(visible: Boolean) {
+    execJs("window.RailMapEngine && window.RailMapEngine.setPassportVisible($visible);")
+  }
+
+  fun setDelayOverlayVisible(visible: Boolean) {
+    execJs("window.RailMapEngine && window.RailMapEngine.setDelayOverlayVisible($visible);")
+  }
+
+  fun flyToIndiaOverview(reducedMotion: Boolean = false) {
+    execJs("window.RailMapEngine && window.RailMapEngine.flyToIndiaOverview($reducedMotion);")
+  }
+
+  fun flyToUserLocation(point: GeoPoint, reducedMotion: Boolean = false) {
+    execJs("window.RailMapEngine && window.RailMapEngine.setUserLocation(${point.latitude}, ${point.longitude});")
+    flyToPoint(point, zoom = 14.8, pitch = 56.0, bearing = 0f, reducedMotion = reducedMotion)
+  }
+
+  fun flyToPoint(
+    point: GeoPoint,
+    zoom: Double = 14.5,
+    pitch: Double = 58.0,
+    bearing: Float = 0f,
+    reducedMotion: Boolean = false,
+  ) {
+    execJs(
+      "window.RailMapEngine && window.RailMapEngine.flyToPoint(${point.latitude}, ${point.longitude}, $zoom, $pitch, $bearing, $reducedMotion);",
+    )
+  }
+
+  fun toggle3DPerspective(reducedMotion: Boolean = false) {
+    execJs("window.RailMapEngine && window.RailMapEngine.toggle3DPerspective($reducedMotion);")
+  }
+
+  fun enterFollowMode(mode: FollowCameraAngle, switchToSatellite: Boolean = true) {
+    execJs("window.RailMapEngine && window.RailMapEngine.enterFollowMode(${JSONObject.quote(mode.jsKey)}, $switchToSatellite);")
+  }
+
+  fun exitFollowMode(keepSelected: Boolean) {
+    execJs("window.RailMapEngine && window.RailMapEngine.exitFollowMode($keepSelected);")
+  }
+
+  fun setFollowCameraMode(mode: FollowCameraAngle) {
+    execJs("window.RailMapEngine && window.RailMapEngine.setFollowCameraMode(${JSONObject.quote(mode.jsKey)});")
+  }
+
+  fun setReplayPlayback(playing: Boolean, speedMult: Int) {
+    execJs("window.RailMapEngine && window.RailMapEngine.setReplayPlayback($playing, $speedMult);")
+  }
+
+  fun startScenicReplay(track: List<GeoPoint>, rakeType: String, title: String) {
+    if (track.size < 2) return
+    val arr = JSONArray()
+    track.forEach { pt ->
+      arr.put(JSONArray().put(pt.latitude).put(pt.longitude))
+    }
+    val jsonLiteral = JSONObject.quote(arr.toString())
+    execJs(
+      "window.RailMapEngine && window.RailMapEngine.startScenicReplay($jsonLiteral, ${JSONObject.quote(rakeType)}, ${JSONObject.quote(title)});",
+    )
+  }
+
+  fun forceResize() {
+    execJs("window.RailMapEngine && window.RailMapEngine.forceResize();")
+  }
+}

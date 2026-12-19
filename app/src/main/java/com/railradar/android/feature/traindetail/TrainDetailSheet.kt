@@ -222,6 +222,18 @@ fun TrainDetailSheet(
                   isCritical = true,
                 )
               }
+              Text(
+                text = if (train.isLiveApiFeed) "✓ Live" else "≈ Est",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = if (train.isLiveApiFeed) ext.statusOnTime else MaterialTheme.colorScheme.primary,
+              )
+              if (train.isVerifiedTrack) {
+                Text(
+                  text = "· OSM Rail",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = ext.statusOnTime,
+                )
+              }
             }
             Text(
               text = train.trainName,

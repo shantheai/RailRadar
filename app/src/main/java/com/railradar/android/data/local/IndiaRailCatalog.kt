@@ -75,6 +75,7 @@ data class BundledTrainDto(
   val reroutePolyline: List<GeoPoint> = emptyList(),
   val scenicHighlight: String = "",
   val maxGradientLabel: String = "",
+  val isVerifiedTrack: Boolean = false,
 )
 
 @Serializable
@@ -88,6 +89,7 @@ data class BundledLandmarkDto(
   val elevationMeters: Int,
   val engineeringFact: String,
   val scenicBearing: Float,
+  val replayTrack: List<GeoPoint> = emptyList(),
 )
 
 @Serializable
@@ -467,6 +469,13 @@ object IndiaRailCatalog {
       )
     }
 
+  private val verifiedTrackNumbers: Set<String>
+    get() = loadCatalog().trains.asSequence().filter { it.isVerifiedTrack }.map { it.trainNumber }.toSet()
+
+  fun isTrainVerifiedTrack(trainNumber: String): Boolean {
+    return loadCatalog().trains.firstOrNull { it.trainNumber == trainNumber }?.isVerifiedTrack == true
+  }
+
   val landmarks: List<RailwayLandmark>
     get() = loadCatalog().landmarks.map {
       RailwayLandmark(
@@ -479,6 +488,7 @@ object IndiaRailCatalog {
         elevationMeters = it.elevationMeters,
         engineeringFact = it.engineeringFact,
         scenicBearing = it.scenicBearing,
+        replayTrack = it.replayTrack,
       )
     }
 

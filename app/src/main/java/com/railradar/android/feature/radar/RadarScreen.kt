@@ -89,9 +89,8 @@ import com.railradar.android.domain.model.GeoPoint
 import com.railradar.android.domain.model.RadarFilter
 import com.railradar.android.domain.model.TrainExceptionType
 import com.railradar.android.feature.explore.ExploreSection
-import com.railradar.android.feature.train3d.Train3DSceneView
 import com.railradar.android.feature.traindetail.TrainDetailSheet
-import com.railradar.android.map3d.MapRadarController
+import com.railradar.android.map3d.UnifiedMapController
 import java.util.Locale
 
 private enum class HubTab(val label: String) {
@@ -119,7 +118,7 @@ private val QuickJumps = listOf(
 @Composable
 fun RadarScreen(
   viewModel: RadarViewModel,
-  mapController: MapRadarController,
+  mapController: UnifiedMapController,
   onOpenStationBoard: (String) -> Unit,
   onNavigateToExplore: (ExploreSection) -> Unit,
   onOpenPassport: () -> Unit,
@@ -172,6 +171,15 @@ fun RadarScreen(
     if (state.statusBannerMessage != null) {
       kotlinx.coroutines.delay(3200L)
       viewModel.dismissStatusBanner()
+    }
+  }
+
+  LaunchedEffect(state.cameraMode, state.selectedTrainNumber) {
+    val cam = state.cameraMode
+    if (cam is CameraMode.ScenicCabRide && state.selectedTrainNumber != null) {
+      mapController.enterFollowMode(state.followCameraAngle, switchToSatellite = true)
+    } else if (cam is CameraMode.CityOverview) {
+      mapController.flyToPoint(cam.center, zoom = cam.zoom, pitch = 56.0, bearing = cam.bearing, reducedMotion = reducedMotion)
     }
   }
 
@@ -265,11 +273,7 @@ fun RadarScreen(
           ) {
             LiquidGlassSurface(
               shape = RoundedCornerShape(16.dp),
-              onClick = {
-                viewModel.setLightingMode(
-                  if (ext.isDark) LightingMode.DAYLIGHT_ATLAS else LightingMode.NIGHT_CAB,
-                )
-              },
+              onClick = viewModel::toggleTimeScrubber,
               modifier = Modifier
                 .height(48.dp)
                 .testTag("top_clock_lighting_pill"),
@@ -281,12 +285,16 @@ fun RadarScreen(
               ) {
                 Icon(
                   imageVector = Icons.Outlined.Schedule,
-                  contentDescription = null,
-                  tint = MaterialTheme.colorScheme.primary,
+                  contentDescription = "24 hour network time scrubber",
+                  tint = if (state.scrubbedHour != null) MaterialTheme.colorScheme.primary else ext.statusOnTime,
                   modifier = Modifier.size(15.dp),
                 )
                 Text(
-                  text = IstAtmosphere.formattedIstShort(),
+                  text = state.scrubbedHour?.let { hr ->
+                    val h = hr.toInt().coerceIn(0, 23)
+                    val m = ((hr - h) * 60).toInt().coerceIn(0, 59)
+                    String.format(Locale.US, "%02d:%02d", h, m)
+                  } ?: IstAtmosphere.formattedIstShort(),
                   style = TelemetryNumericStyle.copy(fontSize = 12.sp),
                   color = MaterialTheme.colorScheme.onSurface,
                 )
@@ -310,15 +318,24 @@ fun RadarScreen(
               shape = RoundedCornerShape(16.dp),
               modifier = Modifier.testTag("radar_settings_button"),
             ) {
-              IconButton(onClick = { viewModel.openSettings(true) }) {
+              IconButton(onClick = { viewModel.toggleLayerPopover(!state.showLayerPopover) }) {
                 Icon(
                   imageVector = Icons.Outlined.Layers,
-                  contentDescription = "Map layers and telemetry settings",
+                  contentDescription = "Switch real 3D map layers",
+                  tint = MaterialTheme.colorScheme.primary,
                   modifier = Modifier.size(19.dp),
                 )
               }
             }
           }
+        }
+
+        if (state.showTimeScrubber) {
+          NetworkTimeScrubberBar(
+            scrubbedHour = state.scrubbedHour,
+            onScrubHour = viewModel::setScrubbedHour,
+            onResetLive = viewModel::resetToLiveIst,
+          )
         }
 
         if (state.hasRequestedInitialLocation == false && !state.hasLocationPermission) {
@@ -439,7 +456,7 @@ fun RadarScreen(
 
           IconButton(
             onClick = {
-              mapController.toggleGoogle3DPerspective(reducedMotion)
+              mapController.toggle3DPerspective(reducedMotion)
             },
             modifier = Modifier.testTag("toggle_3d_buildings_perspective_button"),
           ) {
@@ -450,6 +467,28 @@ fun RadarScreen(
             )
           }
         }
+      }
+
+      if (state.showLayerPopover) {
+        LayerSwitcherPopover(
+          currentStyle = state.mapStyle,
+          showPassportOverlay = state.showPassportOverlay,
+          showDelayOverlay = state.showDelayOverlay,
+          passportCount = state.passportJourneys.size,
+          passportKm = state.totalPassportDistanceKm,
+          onSelectStyle = { style ->
+            viewModel.setMapStyle(style)
+            mapController.setMapStyle(style, ext.isDark)
+          },
+          onTogglePassport = viewModel::togglePassportOverlay,
+          onToggleDelay = viewModel::toggleDelayOverlay,
+          onOpenSettings = { viewModel.openSettings(true) },
+          onDismiss = { viewModel.toggleLayerPopover(false) },
+          modifier = Modifier
+            .align(Alignment.TopEnd)
+            .statusBarsPadding()
+            .padding(top = 66.dp, end = 12.dp),
+        )
       }
 
       // Original RailRadar Bottom Hub (Obsidian Carbon + Signal Amber)
@@ -598,6 +637,36 @@ fun RadarScreen(
                       tint = MaterialTheme.colorScheme.onPrimary,
                       modifier = Modifier.size(20.dp),
                     )
+                  }
+                }
+              }
+
+              if (state.nlpSearchSummary != null) {
+                Surface(
+                  modifier = Modifier.fillMaxWidth().testTag("nlp_search_summary"),
+                  shape = RoundedCornerShape(10.dp),
+                  color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                ) {
+                  Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                      text = state.nlpSearchSummary!!,
+                      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                      color = MaterialTheme.colorScheme.primary,
+                    )
+                    if (state.nlpMatchedTrains.isNotEmpty()) {
+                      LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(state.nlpMatchedTrains.take(5), key = { it.trainNumber }) { tr ->
+                          TactileFilterPill(
+                            label = "${tr.trainNumber} · ${tr.speedKmh} km/h",
+                            selected = false,
+                            onClick = {
+                              viewModel.selectTrain(tr.trainNumber, lockFollow = true, enter3D = true)
+                            },
+                          )
+                        }
+                      }
+                    }
                   }
                 }
               }
@@ -975,18 +1044,47 @@ fun RadarScreen(
       }
     }
 
-    // Plain conditional mount (NO AnimatedVisibility alpha fade) so hardware WebGL never blanks on Adreno GPUs
-    val train3D = state.selectedTrain
-    if (state.is3DSceneActive && train3D != null) {
-      Train3DSceneView(
-        train = train3D,
+    // Single Unified Real-Map Follow / Scenic Replay HUD (NO second WebView!)
+    if (state.is3DSceneActive) {
+      UnifiedFollowHud(
+        train = state.selectedTrain,
         detail = state.selectedTrainDetail,
+        replayLandmark = state.activeScenicReplay,
+        passingPlace = state.passingPlace,
+        mapStyle = state.mapStyle,
+        activeAngle = state.followCameraAngle,
         isNight = ext.isDark,
-        onBack = { viewModel.exit3DScene(keepSelectedOnMap = false) },
-        onSwitchToMap = { viewModel.exit3DScene(keepSelectedOnMap = true) },
-        onMapModeChanged = viewModel::setTrain3DMapMode,
-        onOpenAlongTheWay = { viewModel.openAlongTheWay(true) },
+        onBack = {
+          if (state.activeScenicReplay != null) {
+            viewModel.stopScenicReplay()
+            mapController.exitFollowMode(keepSelected = false)
+          } else {
+            viewModel.exit3DScene(keepSelectedOnMap = false)
+            mapController.exitFollowMode(keepSelected = false)
+          }
+        },
+        onSwitchToAtlas = {
+          if (state.activeScenicReplay != null) {
+            viewModel.stopScenicReplay()
+            mapController.exitFollowMode(keepSelected = false)
+          } else {
+            viewModel.exit3DScene(keepSelectedOnMap = true)
+            mapController.exitFollowMode(keepSelected = true)
+          }
+        },
+        onOpenRouteSheet = { viewModel.openAlongTheWay(true) },
+        onSelectAngle = { angle ->
+          viewModel.setFollowCameraAngle(angle)
+          mapController.setFollowCameraMode(angle)
+        },
+        onSelectMapStyle = { style ->
+          viewModel.setMapStyle(style)
+          mapController.setMapStyle(style, ext.isDark)
+        },
         onToggleLighting = viewModel::setLightingMode,
+        onReplayPlayback = { playing, mult ->
+          mapController.setReplayPlayback(playing, mult)
+        },
         modifier = Modifier.fillMaxSize(),
       )
     }
@@ -1097,6 +1195,16 @@ fun RadarScreen(
       onSaveApi = viewModel::saveCustomApi,
       onSyncNow = viewModel::syncCacheNow,
       onDismiss = { viewModel.openSettings(false) },
+    )
+  }
+
+  state.tracksideSpotter?.let { spotter ->
+    TracksideSpotterSheet(
+      summary = spotter,
+      onSelectTrain = { trainNo ->
+        viewModel.selectTrain(trainNo, lockFollow = true, enter3D = true)
+      },
+      onDismiss = viewModel::dismissTracksideSpotter,
     )
   }
 

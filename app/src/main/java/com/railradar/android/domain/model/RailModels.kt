@@ -63,6 +63,7 @@ data class LiveTrainTelemetry(
   val isLiveApiFeed: Boolean = false,
   val elevationMeters: Int = 0,
   val gradientLabel: String = "",
+  val isVerifiedTrack: Boolean = false,
 ) {
   val isNotRunning: Boolean
     get() = exceptionType.stopsTrain || speedKmh <= 0
@@ -140,6 +141,7 @@ data class TrainDetail(
   val reroutePolyline: List<GeoPoint> = emptyList(),
   val scenicHighlight: String = "",
   val maxGradientLabel: String = "",
+  val isVerifiedTrack: Boolean = false,
 )
 
 @Immutable
@@ -262,6 +264,7 @@ data class RailwayLandmark(
   val elevationMeters: Int,
   val engineeringFact: String,
   val scenicBearing: Float,
+  val replayTrack: List<GeoPoint> = emptyList(),
 )
 
 @Immutable
@@ -356,3 +359,33 @@ enum class DataSourceMode(val label: String) {
   LIVE_API_CONNECTED("Live API Feed"),
   OFFLINE_DEAD_RECKONING("Offline Dead-Reckoning"),
 }
+
+enum class RealMapStyle(val jsKey: String, val label: String) {
+  SATELLITE_3D("SATELLITE_3D", "Satellite 3D"),
+  STREET_ATLAS("STREET_ATLAS", "Street Atlas"),
+  TERRAIN_3D("TERRAIN_3D", "Terrain 3D"),
+}
+
+enum class FollowCameraAngle(val jsKey: String, val label: String) {
+  TAIL("TAIL", "Tail"),
+  LOCO("LOCO", "Loco"),
+  TRACKSIDE("TRACKSIDE", "Trackside"),
+  ORBIT360("ORBIT360", "360°"),
+  DRONE("DRONE", "Drone"),
+}
+
+@Immutable
+data class PassingPlaceInfo(
+  val placeName: String = "",
+  val waterName: String = "",
+) {
+  val hasAny: Boolean get() = placeName.isNotBlank() || waterName.isNotBlank()
+}
+
+@Immutable
+data class TracksideSpotterSummary(
+  val point: GeoPoint,
+  val passingNow: List<LiveTrainTelemetry>,
+  val justPassed: List<LiveTrainTelemetry>,
+  val approachingNext: List<LiveTrainTelemetry>,
+)

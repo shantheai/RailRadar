@@ -1,0 +1,727 @@
+package com.railradar.android.feature.radar
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.Autorenew
+import androidx.compose.material.icons.outlined.Badge
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.Flight
+import androidx.compose.material.icons.outlined.Landscape
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.Place
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Route
+import androidx.compose.material.icons.outlined.SatelliteAlt
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Train
+import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.outlined.ViewCarousel
+import androidx.compose.material.icons.outlined.Water
+import androidx.compose.material.icons.outlined.WbSunny
+import androidx.compose.material.icons.outlined.Whatshot
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.railradar.android.core.designsystem.DelaySignalBadge
+import com.railradar.android.core.designsystem.IstAtmosphere
+import com.railradar.android.core.designsystem.LightingMode
+import com.railradar.android.core.designsystem.LiquidGlassSurface
+import com.railradar.android.core.designsystem.LocalRailRadarColors
+import com.railradar.android.core.designsystem.RailRadarColors
+import com.railradar.android.core.designsystem.TelemetryNumericStyle
+import com.railradar.android.domain.model.FollowCameraAngle
+import com.railradar.android.domain.model.LiveTrainTelemetry
+import com.railradar.android.domain.model.PassingPlaceInfo
+import com.railradar.android.domain.model.RailwayLandmark
+import com.railradar.android.domain.model.RealMapStyle
+import com.railradar.android.domain.model.TracksideSpotterSummary
+import com.railradar.android.domain.model.TrainDetail
+import com.railradar.android.domain.usecase.ComputeEtaUseCase
+import java.util.Locale
+
+private val HudObsidian = Color(0xD90A0F1A)
+private val HudBorder = Color(0x2EFFFFFF)
+private val SignalAmber = RailRadarColors.DarkPrimary
+private val EmeraldOk = RailRadarColors.DarkStatusOnTime
+
+@Composable
+fun UnifiedFollowHud(
+  train: LiveTrainTelemetry?,
+  detail: TrainDetail?,
+  replayLandmark: RailwayLandmark?,
+  passingPlace: PassingPlaceInfo,
+  mapStyle: RealMapStyle,
+  activeAngle: FollowCameraAngle,
+  isNight: Boolean,
+  onBack: () -> Unit,
+  onSwitchToAtlas: () -> Unit,
+  onOpenRouteSheet: () -> Unit,
+  onSelectAngle: (FollowCameraAngle) -> Unit,
+  onSelectMapStyle: (RealMapStyle) -> Unit,
+  onToggleLighting: (LightingMode) -> Unit,
+  onReplayPlayback: (playing: Boolean, speedMult: Int) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val etaUseCase = remember { ComputeEtaUseCase() }
+  var isPlaying by remember { mutableStateOf(true) }
+  var speedMult by remember { mutableIntStateOf(1) }
+
+  BackHandler(onBack = onBack)
+
+  val isReplay = replayLandmark != null
+  val title = replayLandmark?.name ?: train?.trainName ?: "Train"
+  val subtitle = if (replayLandmark != null) {
+    "${replayLandmark.region} · ${replayLandmark.elevationMeters} m ASL · Real 3D Terrain"
+  } else if (train != null) {
+    "${train.trainNumber} · ${train.originCode} → ${train.destinationCode}"
+  } else ""
+
+  val isLive = train?.isLiveApiFeed == true
+
+  Box(modifier = modifier.fillMaxSize()) {
+    // Top Cab Telemetry Strip
+    Column(
+      modifier = Modifier
+        .align(Alignment.TopCenter)
+        .fillMaxWidth()
+        .statusBarsPadding()
+        .padding(horizontal = 12.dp, vertical = 10.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Surface(
+          onClick = onBack,
+          shape = CircleShape,
+          color = HudObsidian,
+          border = BorderStroke(1.dp, HudBorder),
+          modifier = Modifier.size(48.dp).testTag("follow_hud_back_button"),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Exit 3D follow", tint = Color.White)
+          }
+        }
+
+        Surface(
+          shape = RoundedCornerShape(14.dp),
+          color = HudObsidian,
+          border = BorderStroke(1.dp, HudBorder),
+          modifier = Modifier.weight(1f),
+        ) {
+          Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+              )
+              if (!isReplay) {
+                Surface(
+                  shape = RoundedCornerShape(6.dp),
+                  color = if (isLive) EmeraldOk.copy(alpha = 0.22f) else SignalAmber.copy(alpha = 0.22f),
+                ) {
+                  Text(
+                    text = if (isLive) "✓ Live" else "≈ Est",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                    color = if (isLive) EmeraldOk else SignalAmber,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                  )
+                }
+              }
+            }
+            Text(
+              text = subtitle,
+              style = TelemetryNumericStyle.copy(fontSize = 11.sp),
+              color = Color(0xFFCBD5E1),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+
+        if (!isReplay) {
+          Surface(
+            onClick = onOpenRouteSheet,
+            shape = RoundedCornerShape(14.dp),
+            color = HudObsidian,
+            border = BorderStroke(1.dp, SignalAmber.copy(alpha = 0.55f)),
+            modifier = Modifier.heightIn(min = 48.dp).testTag("follow_hud_route_button"),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Icon(Icons.Outlined.Route, contentDescription = "Route & Coaches", tint = SignalAmber, modifier = Modifier.size(16.dp))
+              Text("Route", style = MaterialTheme.typography.labelMedium, color = Color.White)
+            }
+          }
+        }
+
+        Surface(
+          onClick = { onToggleLighting(if (isNight) LightingMode.DAYLIGHT_ATLAS else LightingMode.NIGHT_CAB) },
+          shape = CircleShape,
+          color = HudObsidian,
+          border = BorderStroke(1.dp, HudBorder),
+          modifier = Modifier.size(48.dp),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              imageVector = if (isNight) Icons.Outlined.WbSunny else Icons.Outlined.DarkMode,
+              contentDescription = "Toggle day or night",
+              tint = SignalAmber,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+        }
+      }
+
+      // Real "Passing Now" Place Ticker (from live OpenFreeMap vector tiles!) + 1-tap style chips
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        if (passingPlace.hasAny) {
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = HudObsidian,
+            border = BorderStroke(1.dp, SignalAmber.copy(alpha = 0.45f)),
+            modifier = Modifier.weight(1f, fill = false).testTag("passing_place_ticker"),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Icon(
+                imageVector = if (passingPlace.waterName.isNotBlank()) Icons.Outlined.Water else Icons.Outlined.Place,
+                contentDescription = null,
+                tint = if (passingPlace.waterName.isNotBlank()) Color(0xFF38BDF8) else SignalAmber,
+                modifier = Modifier.size(15.dp),
+              )
+              val label = buildString {
+                if (passingPlace.placeName.isNotBlank()) append("Passing ${passingPlace.placeName}")
+                if (passingPlace.placeName.isNotBlank() && passingPlace.waterName.isNotBlank()) append(" · ")
+                if (passingPlace.waterName.isNotBlank()) append("Crossing ${passingPlace.waterName}")
+              }
+              Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+        } else {
+          Box(Modifier.weight(1f))
+        }
+
+        // Quick 3-style pill switcher right inside 3D follow view
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+          modifier = Modifier.padding(start = 6.dp),
+        ) {
+          RealMapStyle.entries.forEach { st ->
+            val selected = st == mapStyle
+            val shortLabel = when (st) {
+              RealMapStyle.SATELLITE_3D -> "Sat"
+              RealMapStyle.STREET_ATLAS -> "Map"
+              RealMapStyle.TERRAIN_3D -> "3D"
+            }
+            Surface(
+              onClick = { onSelectMapStyle(st) },
+              shape = RoundedCornerShape(10.dp),
+              color = if (selected) SignalAmber else HudObsidian,
+              border = BorderStroke(1.dp, if (selected) SignalAmber else HudBorder),
+              modifier = Modifier.minimumInteractiveComponentSize(),
+            ) {
+              Text(
+                text = shortLabel,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = if (selected) Color(0xFF0A0F1A) else Color.White,
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+              )
+            }
+          }
+        }
+      }
+    }
+
+    // Right-Side Compact Camera Rail
+    Surface(
+      shape = RoundedCornerShape(16.dp),
+      color = HudObsidian,
+      border = BorderStroke(1.dp, HudBorder),
+      modifier = Modifier
+        .align(Alignment.CenterEnd)
+        .padding(end = 10.dp, bottom = 36.dp)
+        .testTag("follow_camera_rail"),
+    ) {
+      Column(
+        modifier = Modifier.padding(vertical = 4.dp, horizontal = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+      ) {
+        FollowCameraAngle.entries.forEach { angle ->
+          val selected = angle == activeAngle
+          val icon = when (angle) {
+            FollowCameraAngle.TAIL -> Icons.Outlined.Videocam
+            FollowCameraAngle.LOCO -> Icons.Outlined.Train
+            FollowCameraAngle.TRACKSIDE -> Icons.Outlined.ViewCarousel
+            FollowCameraAngle.ORBIT360 -> Icons.Outlined.Autorenew
+            FollowCameraAngle.DRONE -> Icons.Outlined.Flight
+          }
+          Box(
+            modifier = Modifier
+              .size(48.dp)
+              .clip(RoundedCornerShape(12.dp))
+              .background(if (selected) SignalAmber.copy(alpha = 0.22f) else Color.Transparent)
+              .clickable { onSelectAngle(angle) }
+              .testTag("follow_cam_${angle.name.lowercase()}"),
+            contentAlignment = Alignment.Center,
+          ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+              Icon(icon, contentDescription = angle.label, tint = if (selected) SignalAmber else Color.White, modifier = Modifier.size(18.dp))
+              Text(
+                text = angle.label,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                color = if (selected) SignalAmber else Color(0xFFCBD5E1),
+              )
+            }
+          }
+        }
+        HorizontalDivider(color = HudBorder, modifier = Modifier.width(32.dp))
+        Box(
+          modifier = Modifier
+            .size(48.dp)
+            .clickable { onSwitchToAtlas() }
+            .testTag("follow_cam_atlas"),
+          contentAlignment = Alignment.Center,
+        ) {
+          Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(Icons.Outlined.Map, contentDescription = "Back to Atlas", tint = Color.White, modifier = Modifier.size(18.dp))
+            Text("Atlas", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = Color(0xFFCBD5E1))
+          }
+        }
+      }
+    }
+
+    // Bottom Slim Instrument Dock
+    Surface(
+      shape = RoundedCornerShape(18.dp),
+      color = HudObsidian,
+      border = BorderStroke(1.dp, HudBorder),
+      modifier = Modifier
+        .align(Alignment.BottomCenter)
+        .fillMaxWidth()
+        .navigationBarsPadding()
+        .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          if (replayLandmark != null) {
+            Text(
+              text = replayLandmark.corridorName,
+              style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+              color = SignalAmber,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              text = replayLandmark.engineeringFact,
+              style = MaterialTheme.typography.bodySmall,
+              color = Color(0xFFCBD5E1),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          } else if (train != null) {
+            val speedText = if (train.isNotRunning) "0 km/h · Not Running" else "${train.speedKmh} km/h"
+            val nextInfo = if (train.isNotRunning) {
+              "Stabled · ${train.nextStationCode} (PF ${train.platformNumber ?: "—"})"
+            } else {
+              "Next ${train.nextStationCode} · ETA ${etaUseCase.formatEtaIst(train.nextStationEtaMillis)}"
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              Text(
+                text = speedText,
+                style = TelemetryNumericStyle.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
+                color = if (train.isNotRunning) Color(0xFFF87171) else SignalAmber,
+              )
+              Text(
+                text = if (train.isVerifiedTrack) "· OSM Rail" else "· Est Track",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = if (train.isVerifiedTrack) EmeraldOk else Color(0xFF94A3B8),
+              )
+            }
+            Text(
+              text = "$nextInfo · ${IstAtmosphere.formattedIstShort()} IST",
+              style = TelemetryNumericStyle.copy(fontSize = 11.sp),
+              color = Color(0xFFCBD5E1),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          Surface(
+            onClick = {
+              isPlaying = !isPlaying
+              onReplayPlayback(isPlaying, speedMult)
+            },
+            shape = CircleShape,
+            color = SignalAmber,
+            modifier = Modifier.size(48.dp).testTag("follow_play_pause_button"),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                contentDescription = if (isPlaying) "Pause" else "Play",
+                tint = Color(0xFF0A0F1A),
+              )
+            }
+          }
+          Surface(
+            onClick = {
+              speedMult = when (speedMult) {
+                1 -> 2
+                2 -> 5
+                else -> 1
+              }
+              onReplayPlayback(isPlaying, speedMult)
+            },
+            shape = RoundedCornerShape(12.dp),
+            color = Color(0xFF1B2538),
+            border = BorderStroke(1.dp, HudBorder),
+            modifier = Modifier.heightIn(min = 48.dp).testTag("follow_speed_multiplier_button"),
+          ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+              Text(
+                text = "${speedMult}x",
+                style = TelemetryNumericStyle.copy(fontWeight = FontWeight.Bold),
+                color = Color.White,
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+fun LayerSwitcherPopover(
+  currentStyle: RealMapStyle,
+  showPassportOverlay: Boolean,
+  showDelayOverlay: Boolean,
+  passportCount: Int,
+  passportKm: Int,
+  onSelectStyle: (RealMapStyle) -> Unit,
+  onTogglePassport: () -> Unit,
+  onToggleDelay: () -> Unit,
+  onOpenSettings: () -> Unit,
+  onDismiss: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val ext = LocalRailRadarColors.current
+  LiquidGlassSurface(
+    shape = RoundedCornerShape(18.dp),
+    modifier = modifier.width(248.dp).testTag("layer_switcher_popover"),
+  ) {
+    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Text("Real 3D Map Layers", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+        IconButton(onClick = onDismiss) {
+          Icon(Icons.Outlined.Close, contentDescription = "Close layers", modifier = Modifier.size(18.dp))
+        }
+      }
+      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        RealMapStyle.entries.forEach { st ->
+          val selected = st == currentStyle
+          val icon = when (st) {
+            RealMapStyle.SATELLITE_3D -> Icons.Outlined.SatelliteAlt
+            RealMapStyle.STREET_ATLAS -> Icons.Outlined.Map
+            RealMapStyle.TERRAIN_3D -> Icons.Outlined.Landscape
+          }
+          Surface(
+            onClick = { onSelectStyle(st) },
+            shape = RoundedCornerShape(12.dp),
+            color = if (selected) MaterialTheme.colorScheme.primary else ext.surfaceElevated,
+            border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else ext.glassStroke),
+            modifier = Modifier.weight(1f).heightIn(min = 54.dp).testTag("map_style_${st.name.lowercase()}"),
+          ) {
+            Column(
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.Center,
+              modifier = Modifier.padding(4.dp),
+            ) {
+              Icon(
+                icon,
+                contentDescription = st.label,
+                tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(18.dp),
+              )
+              Text(
+                text = when (st) {
+                  RealMapStyle.SATELLITE_3D -> "Sat 3D"
+                  RealMapStyle.STREET_ATLAS -> "Atlas"
+                  RealMapStyle.TERRAIN_3D -> "Relief"
+                },
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+              )
+            }
+          }
+        }
+      }
+      HorizontalDivider(color = ext.glassStroke)
+      Row(
+        modifier = Modifier.fillMaxWidth().clickable { onTogglePassport() }.padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+          Icon(Icons.Outlined.Badge, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+          Column {
+            Text("Rail Passport Routes", style = MaterialTheme.typography.labelMedium)
+            Text(
+              text = if (passportCount > 0) "$passportCount logged · $passportKm km" else "No journeys yet",
+              style = MaterialTheme.typography.labelSmall,
+              color = ext.onSurfaceMuted,
+            )
+          }
+        }
+        Switch(checked = showPassportOverlay, onCheckedChange = { onTogglePassport() })
+      }
+      Row(
+        modifier = Modifier.fillMaxWidth().clickable { onToggleDelay() }.padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+          Icon(Icons.Outlined.Whatshot, contentDescription = null, tint = ext.statusMinorDelay, modifier = Modifier.size(18.dp))
+          Column {
+            Text("Station Delay Heatmap", style = MaterialTheme.typography.labelMedium)
+            Text("Congestion by live delay", style = MaterialTheme.typography.labelSmall, color = ext.onSurfaceMuted)
+          }
+        }
+        Switch(checked = showDelayOverlay, onCheckedChange = { onToggleDelay() })
+      }
+      TextButton(
+        onClick = {
+          onDismiss()
+          onOpenSettings()
+        },
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Icon(Icons.Outlined.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+        Text("  Feed & Display Settings")
+      }
+    }
+  }
+}
+
+@Composable
+fun NetworkTimeScrubberBar(
+  scrubbedHour: Float?,
+  onScrubHour: (Float) -> Unit,
+  onResetLive: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val ext = LocalRailRadarColors.current
+  val displayHour = scrubbedHour ?: remember {
+    val now = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Kolkata"))
+    now.hour + now.minute / 60f
+  }
+  val hh = displayHour.toInt().coerceIn(0, 23)
+  val mm = ((displayHour - hh) * 60).toInt().coerceIn(0, 59)
+  val label = if (scrubbedHour == null) "LIVE IST" else String.format(Locale.US, "%02d:%02d IST", hh, mm)
+
+  LiquidGlassSurface(
+    shape = RoundedCornerShape(16.dp),
+    modifier = modifier.fillMaxWidth().testTag("time_scrubber_bar"),
+  ) {
+    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Text(
+          text = "24h Network Time · $label",
+          style = TelemetryNumericStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+          color = if (scrubbedHour == null) ext.statusOnTime else MaterialTheme.colorScheme.primary,
+        )
+        if (scrubbedHour != null) {
+          TextButton(onClick = onResetLive) {
+            Text("Back to Live", style = MaterialTheme.typography.labelSmall)
+          }
+        }
+      }
+      Slider(
+        value = displayHour,
+        onValueChange = onScrubHour,
+        valueRange = 0f..23.95f,
+        colors = SliderDefaults.colors(
+          thumbColor = MaterialTheme.colorScheme.primary,
+          activeTrackColor = MaterialTheme.colorScheme.primary,
+        ),
+      )
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TracksideSpotterSheet(
+  summary: TracksideSpotterSummary,
+  onSelectTrain: (String) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val ext = LocalRailRadarColors.current
+  ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    containerColor = MaterialTheme.colorScheme.surface,
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .navigationBarsPadding()
+        .padding(horizontal = 16.dp, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Icon(Icons.Outlined.Place, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+        Column {
+          Text("Trackside Spotter", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+          Text(
+            text = String.format(Locale.US, "%.4f°N, %.4f°E · Within 45 km", summary.point.latitude, summary.point.longitude),
+            style = TelemetryNumericStyle.copy(fontSize = 11.sp),
+            color = ext.onSurfaceMuted,
+          )
+        }
+      }
+
+      if (summary.passingNow.isEmpty() && summary.approachingNext.isEmpty() && summary.justPassed.isEmpty()) {
+        Text(
+          "No active trains detected within 45 km of this coordinate.",
+          style = MaterialTheme.typography.bodySmall,
+          color = ext.onSurfaceMuted,
+          modifier = Modifier.padding(vertical = 12.dp),
+        )
+      }
+
+      SpotterSection("Passing Now (≤4.5 km)", summary.passingNow, onSelectTrain)
+      SpotterSection("Approaching Next", summary.approachingNext, onSelectTrain)
+      SpotterSection("Just Passed", summary.justPassed, onSelectTrain)
+    }
+  }
+}
+
+@Composable
+private fun SpotterSection(
+  title: String,
+  trains: List<LiveTrainTelemetry>,
+  onSelectTrain: (String) -> Unit,
+) {
+  if (trains.isEmpty()) return
+  val ext = LocalRailRadarColors.current
+  Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Text(title, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.primary)
+    trains.forEach { tr ->
+      Surface(
+        onClick = { onSelectTrain(tr.trainNumber) },
+        shape = RoundedCornerShape(12.dp),
+        color = ext.surfaceElevated,
+        border = BorderStroke(1.dp, ext.glassStroke),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              "${tr.trainNumber} · ${tr.trainName}",
+              style = MaterialTheme.typography.titleSmall,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              "${tr.speedKmh} km/h · Next ${tr.nextStationCode} · ${if (tr.isLiveApiFeed) "✓ Live" else "≈ Est"}",
+              style = TelemetryNumericStyle.copy(fontSize = 11.sp),
+              color = ext.onSurfaceMuted,
+            )
+          }
+          DelaySignalBadge(delayMinutes = tr.delayMinutes)
+        }
+      }
+    }
+  }
+}

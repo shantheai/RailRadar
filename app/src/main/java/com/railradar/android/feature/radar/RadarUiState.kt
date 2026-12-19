@@ -6,12 +6,18 @@ import com.railradar.android.domain.model.CameraMode
 import com.railradar.android.domain.model.CoachLayout
 import com.railradar.android.domain.model.CrossingAlert
 import com.railradar.android.domain.model.DataSourceMode
+import com.railradar.android.domain.model.FollowCameraAngle
 import com.railradar.android.domain.model.GeoPoint
+import com.railradar.android.domain.model.JourneyLogEntry
 import com.railradar.android.domain.model.LiveTrainTelemetry
 import com.railradar.android.domain.model.NearMeSummary
+import com.railradar.android.domain.model.PassingPlaceInfo
 import com.railradar.android.domain.model.RadarFilter
+import com.railradar.android.domain.model.RailwayLandmark
+import com.railradar.android.domain.model.RealMapStyle
 import com.railradar.android.domain.model.SearchResultItem
 import com.railradar.android.domain.model.StationInfo
+import com.railradar.android.domain.model.TracksideSpotterSummary
 import com.railradar.android.domain.model.TrainDetail
 import com.railradar.android.map3d.CorridorTrackLine
 
@@ -22,9 +28,13 @@ data class RadarUiState(
   val corridors: List<CorridorTrackLine> = emptyList(),
   val trainRoutes: Map<String, List<GeoPoint>> = emptyMap(),
   val stations: List<StationInfo> = emptyList(),
+  val stationDelays: Map<String, Int> = emptyMap(),
+  val passportJourneys: List<JourneyLogEntry> = emptyList(),
   val selectedFilter: RadarFilter = RadarFilter.ALL,
   val searchQuery: String = "",
   val searchResults: List<SearchResultItem> = emptyList(),
+  val nlpSearchSummary: String? = null,
+  val nlpMatchedTrains: List<LiveTrainTelemetry> = emptyList(),
   val selectedTrainNumber: String? = null,
   val selectedTrainDetail: TrainDetail? = null,
   val selectedCoachCode: String? = null,
@@ -33,6 +43,16 @@ data class RadarUiState(
   val highlightedPnrBerth: Int? = null,
   val crossingAlert: CrossingAlert? = null,
   val cameraMode: CameraMode = CameraMode.FreeExplore,
+  val mapStyle: RealMapStyle = RealMapStyle.STREET_ATLAS,
+  val followCameraAngle: FollowCameraAngle = FollowCameraAngle.TAIL,
+  val passingPlace: PassingPlaceInfo = PassingPlaceInfo(),
+  val activeScenicReplay: RailwayLandmark? = null,
+  val tracksideSpotter: TracksideSpotterSummary? = null,
+  val scrubbedHour: Float? = null,
+  val showTimeScrubber: Boolean = false,
+  val showPassportOverlay: Boolean = false,
+  val showDelayOverlay: Boolean = false,
+  val showLayerPopover: Boolean = false,
   val dataSourceMode: DataSourceMode = DataSourceMode.SIMULATOR_ACTIVE,
   val lastTelemetryError: String? = null,
   val isOnline: Boolean = true,
@@ -52,12 +72,14 @@ data class RadarUiState(
   val showSettingsSheet: Boolean = false,
   val showFilterSheet: Boolean = false,
   val showAlongTheWaySheet: Boolean = false,
-  val isTrain3DMapMode: Boolean = false,
   val statusBannerMessage: String? = null,
 ) {
   val selectedTrain: LiveTrainTelemetry?
     get() = selectedTrainNumber?.let { no -> allTrains.firstOrNull { it.trainNumber == no } }
 
   val is3DSceneActive: Boolean
-    get() = cameraMode is CameraMode.ScenicCabRide && selectedTrain != null
+    get() = (cameraMode is CameraMode.ScenicCabRide && selectedTrain != null) || activeScenicReplay != null
+
+  val totalPassportDistanceKm: Int
+    get() = passportJourneys.sumOf { it.distanceKm }
 }

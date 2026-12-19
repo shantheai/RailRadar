@@ -1,0 +1,142 @@
+package com.railradar.android.core.geo
+
+import com.railradar.android.domain.model.GeoPoint
+import com.railradar.android.domain.model.LiveTrainTelemetry
+import com.railradar.android.domain.model.RadarFilter
+import com.railradar.android.domain.model.RakeType
+import com.railradar.android.domain.model.StationInfo
+import java.util.Locale
+
+data class ParsedRailQuery(
+  val filter: RadarFilter? = null,
+  val focusPoint: GeoPoint? = null,
+  val focusLabel: String? = null,
+  val sortByFastest: Boolean = false,
+  val matchedTrains: List<LiveTrainTelemetry> = emptyList(),
+  val summary: String? = null,
+)
+
+/**
+ * Lightweight local natural-language query interpreter for queries such as
+ * "Fastest train in Assam", "Rajdhani near Patna", "Delayed near NDLS", or "12302".
+ */
+object NaturalLanguageRailQuery {
+
+  private val stateAliases = mapOf(
+    "assam" to listOf("GHY", "DBRG", "KYQ", "SCL", "LMG", "MXN", "RNY"),
+    "bihar" to listOf("PNBE", "GAYA", "MFP", "DBG", "BJU", "RJPB", "SHC", "BGP"),
+    "kerala" to listOf("TVC", "ERS", "CLT", "KGQ", "TCR", "QLN", "KTYM"),
+    "maharashtra" to listOf("CSMT", "MMCT", "PUNE", "NGP", "BSL", "NK", "SUR", "KYN", "DR"),
+    "bengal" to listOf("HWH", "SDAH", "KOAA", "NJP", "ASN", "KGP", "MLDT"),
+    "tamil" to listOf("MAS", "MS", "MDU", "CBE", "TPJ", "SA", "ED", "TEN"),
+    "karnataka" to listOf("SBC", "YPR", "MYS", "UBL", "MAQ", "DWR", "BGM"),
+    "gujarat" to listOf("ADI", "ST", "BRC", "RJT", "VAPI", "GIMB", "BHUJ"),
+    "rajasthan" to listOf("JP", "JU", "UDZ", "AII", "KOTA", "BKN"),
+    "kashmir" to listOf("SVDK", "JAT", "SINA", "UHP", "PTKC"),
+    "goa" to listOf("MAO", "KRMI", "THVM"),
+    "delhi" to listOf("NDLS", "NZM", "DLI", "ANVT", "DEE"),
+  )
+
+  fun parse(
+    rawQuery: String,
+    stations: List<StationInfo>,
+    trains: List<LiveTrainTelemetry>,
+  ): ParsedRailQuery? {
+    val q = rawQuery.trim().lowercase(Locale.US)
+    if (q.length < 4 || q.all { it.isDigit() }) return null
+
+    val hasIntent = q.contains("fastest") || q.contains("near ") || q.contains(" in ") ||
+      q.contains("delayed") || q.contains("not running") || q.contains("stopped") ||
+      q.contains("rajdhani") || q.contains("vande") || q.contains("shatabdi") ||
+      q.contains("cancelled") || q.contains("freight")
+    if (!hasIntent) return null
+
+    val filter = when {
+      q.contains("not running") || q.contains("stopped") -> RadarFilter.NOT_RUNNING
+      q.contains("vande") -> RadarFilter.VANDE_BHARAT
+      q.contains("rajdhani") || q.contains("shatabdi") -> RadarFilter.RAJDHANI_SHATABDI
+      q.contains("cancelled") || q.contains("diverted") -> RadarFilter.EXCEPTIONS
+      q.contains("delayed") || q.contains("late") -> RadarFilter.DELAYED
+      q.contains("fastest") -> RadarFilter.FASTEST_NOW
+      q.contains("express") -> RadarFilter.EXPRESS
+      else -> null
+    }
+
+    val sortFastest = q.contains("fastest")
+
+    // Detect region or station target after "near" or "in"
+    val anchorText = when {
+      q.contains("near ") -> q.substringAfter("near ").trim()
+      q.contains(" in ") -> q.substringAfter(" in ").trim()
+      q.contains(" at ") -> q.substringAfter(" at ").trim()
+      else -> ""
+    }
+
+    var focusPoint: GeoPoint? = null
+    var focusLabel: String? = null
+    var regionCodes: Set<String> = emptySet()
+
+    if (anchorText.isNotBlank()) {
+      val stateMatch = stateAliases.entries.firstOrNull { anchorText.contains(it.key) }
+      if (stateMatch != null) {
+        regionCodes = stateMatch.value.toSet()
+        focusLabel = stateMatch.key.replaceFirstChar { it.uppercaseChar() }
+        val stPts = stations.filter { it.code in regionCodes || it.state.lowercase(Locale.US).contains(stateMatch.key) }
+        if (stPts.isNotEmpty()) {
+          focusPoint = GeoPoint(
+            latitude = stPts.map { it.latitude }.average(),
+            longitude = stPts.map { it.longitude }.average(),
+          )
+        }
+      } else {
+        val st = stations.firstOrNull {
+          it.code.equals(anchorText, ignoreCase = true) ||
+            it.name.lowercase(Locale.US).contains(anchorText) ||
+            anchorText.contains(it.name.substringBefore(" ").lowercase(Locale.US))
+        }
+        if (st != null) {
+          focusPoint = GeoPoint(st.latitude, st.longitude)
+          focusLabel = "${st.code} · ${st.name}"
+        }
+      }
+    }
+
+    var pool = trains
+    if (q.contains("rajdhani")) pool = pool.filter { it.rakeType == RakeType.RAJDHANI_LHB }
+    else if (q.contains("shatabdi")) pool = pool.filter { it.rakeType == RakeType.SHATABDI_LHB }
+    else if (q.contains("vande")) pool = pool.filter { it.rakeType == RakeType.VANDE_BHARAT }
+    else if (q.contains("freight")) pool = pool.filter { it.rakeType == RakeType.FREIGHT }
+    else if (filter == RadarFilter.DELAYED) pool = pool.filter { !it.isNotRunning && it.delayMinutes > 4 }
+    else if (filter == RadarFilter.NOT_RUNNING) pool = pool.filter { it.isNotRunning }
+    else if (filter == RadarFilter.EXCEPTIONS) pool = pool.filter { it.exceptionType.isSevere }
+
+    if (focusPoint != null) {
+      val maxKm = if (regionCodes.isNotEmpty()) 480.0 else 220.0
+      pool = pool.filter { tr ->
+        Haversine.distanceMeters(focusPoint.latitude, focusPoint.longitude, tr.latitude, tr.longitude) / 1000.0 <= maxKm
+      }
+    }
+
+    val ranked = when {
+      sortFastest -> pool.filter { !it.isNotRunning }.sortedByDescending { it.speedKmh }
+      filter == RadarFilter.DELAYED -> pool.sortedByDescending { it.delayMinutes }
+      focusPoint != null -> pool.sortedBy {
+        Haversine.distanceMeters(focusPoint.latitude, focusPoint.longitude, it.latitude, it.longitude)
+      }
+      else -> pool
+    }.take(8)
+
+    val labelParts = buildList {
+      if (filter != null) add(filter.label)
+      if (focusLabel != null) add("near $focusLabel")
+    }
+    return ParsedRailQuery(
+      filter = filter,
+      focusPoint = focusPoint,
+      focusLabel = focusLabel,
+      sortByFastest = sortFastest,
+      matchedTrains = ranked,
+      summary = if (labelParts.isNotEmpty()) "${labelParts.joinToString(" ")} (${ranked.size})" else null,
+    )
+  }
+}

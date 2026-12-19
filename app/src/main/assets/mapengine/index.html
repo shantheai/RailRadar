@@ -1,0 +1,1629 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no" />
+  <title>RailRadar Real 3D Map Engine</title>
+  <link rel="stylesheet" href="./maplibre-gl.css" />
+  <style>
+    html, body, #map {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0A0F1A;
+      touch-action: none;
+      -webkit-user-select: none;
+      user-select: none;
+      font-family: sans-serif;
+    }
+    .maplibregl-ctrl-logo,
+    .maplibregl-ctrl-attrib {
+      display: none !important;
+    }
+  </style>
+</head>
+<body>
+<div id="map"></div>
+<script src="./maplibre-gl.js"></script>
+<script src="./three.min.js"></script>
+<script>
+(function () {
+  'use strict';
+
+  const ESRI_SATELLITE_TILES =
+    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+  const AWS_TERRARIUM_TILES =
+    'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
+  const OPENFREEMAP_DAY_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
+  const OPENFREEMAP_NIGHT_STYLE = 'https://tiles.openfreemap.org/styles/dark';
+
+  const SRC_CORRIDORS = 'rr-corridors';
+  const SRC_SELECTED_ROUTE = 'rr-selected-route';
+  const SRC_PASSPORT = 'rr-passport';
+  const SRC_STATIONS = 'rr-stations';
+  const SRC_TRAINS = 'rr-trains';
+  const SRC_INDIA_BORDER = 'rr-india-border';
+  const SRC_USER_LOC = 'rr-user-loc';
+
+  const LYR_BUILDINGS_3D = 'rr-buildings-3d';
+  const LYR_INDIA_BORDER_GLOW = 'rr-india-border-glow';
+  const LYR_INDIA_BORDER_CORE = 'rr-india-border-core';
+  const LYR_CORRIDOR_VERIFIED = 'rr-corridor-verified';
+  const LYR_CORRIDOR_UNVERIFIED = 'rr-corridor-unverified';
+  const LYR_PASSPORT_GLOW = 'rr-passport-glow';
+  const LYR_PASSPORT_CORE = 'rr-passport-core';
+  const LYR_SELECTED_ROUTE_CASING = 'rr-selected-route-casing';
+  const LYR_SELECTED_ROUTE_CORE = 'rr-selected-route-core';
+  const LYR_STATIONS_DELAY_HALO = 'rr-stations-delay-halo';
+  const LYR_STATIONS_DOT = 'rr-stations-dot';
+  const LYR_STATIONS_LABEL = 'rr-stations-label';
+  const LYR_TRAINS_CIRCLE = 'rr-trains-circle';
+  const LYR_TRAINS_DIR = 'rr-trains-dir';
+  const LYR_TRAINS_LABEL = 'rr-trains-label';
+  const LYR_USER_LOC = 'rr-user-loc';
+
+  const INDIA_BORDER_COORDS = [
+    [68.50, 23.70], [70.95, 24.75], [69.50, 26.95], [73.15, 29.95],
+    [74.55, 31.85], [74.05, 33.40], [73.85, 34.65], [75.50, 35.80],
+    [77.70, 35.40], [78.90, 33.50], [78.55, 32.10], [78.95, 31.10],
+    [80.35, 29.85], [81.10, 28.50], [83.40, 27.55], [88.10, 27.20],
+    [88.90, 27.85], [91.60, 27.15], [94.30, 28.20], [96.20, 28.95],
+    [97.25, 27.85], [95.30, 26.75], [94.60, 24.40], [93.05, 22.10],
+    [92.20, 24.05], [92.10, 25.10], [89.85, 25.25], [88.80, 26.25],
+    [88.65, 24.20], [88.80, 21.65], [87.10, 21.55], [85.85, 19.80],
+    [83.35, 17.65], [80.80, 15.85], [80.30, 13.05], [79.85, 10.30],
+    [79.30, 9.20], [77.55, 8.08], [76.22, 9.95], [74.82, 12.90],
+    [73.78, 15.40], [72.80, 18.95], [72.75, 20.95], [72.10, 21.65],
+    [70.85, 20.70], [68.95, 22.25], [68.50, 23.70]
+  ];
+
+  // Runtime state
+  let map = null;
+  let currentStyleKey = 'STREET_ATLAS'; // 'SATELLITE_3D' | 'STREET_ATLAS' | 'TERRAIN_3D'
+  let isNight = true;
+  let ambientHour = 21.0;
+  let showPassportOverlay = false;
+  let showDelayOverlay = false;
+  let showRegionalNames = true;
+  let isOnline = true;
+  let styleReady = false;
+  let styleLoadSeq = 0;
+
+  let corridorsGeoJson = emptyFC();
+  let stationsGeoJson = emptyFC();
+  let passportGeoJson = emptyFC();
+  let selectedRouteGeoJson = emptyFC();
+  let trainsGeoJson = emptyFC();
+  let userLocGeoJson = emptyFC();
+
+  // Active 3D train follow state
+  let followedTrain = null; // { trainNumber, rakeType, lat, lon, bearing, speedKmh, progress, isNotRunning, polyline: [[lat,lon],...] }
+  let followedCumMeters = [];
+  let followCamMode = 'TAIL'; // TAIL | LOCO | TRACKSIDE | ORBIT360 | DRONE
+  let isFollowActive = false;
+  let isReplayActive = false;
+  let replayTrack = [];
+  let replayCumMeters = [];
+  let replayRatio = 0;
+  let replayPlaying = true;
+  let replaySpeedMult = 1;
+  let replayRakeType = 'VANDE_BHARAT';
+  let orbitAngleOffset = 0;
+  let lastPassingCheckMs = 0;
+  let lastPlaceName = '';
+  let lastWaterName = '';
+  let lastDeadReckonMs = performance.now();
+
+  // Long press detection
+  let longPressTimer = null;
+  let longPressStart = null;
+  let suppressClickAfterLongPress = false;
+
+  // Three.js CustomLayer state
+  let threeLayer = null;
+  let threeRenderer = null;
+  let threeScene = null;
+  let threeCamera = null;
+  let threeTrainGroup = null;
+  let threeCoachMeshes = [];
+  let threeBuiltRakeType = null;
+  let threeSunLight = null;
+  let threeAmbientLight = null;
+  let threeHeadlight = null;
+  let threeOriginMercator = null;
+  let lastRenderFrameMs = 0;
+
+  // Reusable style cache
+  const fetchedBaseStyles = {};
+
+  function emptyFC() {
+    return { type: 'FeatureCollection', features: [] };
+  }
+
+  function bridgeCall(method, ...args) {
+    try {
+      if (window.RailMapBridge && typeof window.RailMapBridge[method] === 'function') {
+        window.RailMapBridge[method](...args);
+      }
+    } catch (e) {
+      console.warn('Bridge call failed:', method, e);
+    }
+  }
+
+  function logErr(msg) {
+    console.error('[RailMapEngine]', msg);
+    bridgeCall('onEngineError', String(msg));
+  }
+
+  function buildOfflineStyle() {
+    const bg = isNight ? '#0A0F1A' : '#E2E8F0';
+    const land = isNight ? '#1E3246' : '#F8FAFC';
+    return {
+      version: 8,
+      name: 'RailRadar Offline Base',
+      sources: {},
+      layers: [
+        { id: 'bg', type: 'background', paint: { 'background-color': bg } }
+      ]
+    };
+  }
+
+  async function fetchJson(url) {
+    if (fetchedBaseStyles[url]) {
+      return JSON.parse(JSON.stringify(fetchedBaseStyles[url]));
+    }
+    const resp = await fetch(url, { mode: 'cors' });
+    if (!resp.ok) throw new Error('HTTP ' + resp.status + ' loading ' + url);
+    const json = await resp.json();
+    fetchedBaseStyles[url] = json;
+    return JSON.parse(JSON.stringify(json));
+  }
+
+  async function composeStyle(styleKey, nightFlag) {
+    if (!isOnline) {
+      return buildOfflineStyle();
+    }
+
+    if (styleKey === 'SATELLITE_3D') {
+      // Base: real ESRI World Imagery draped over AWS Terrarium 3D DEM
+      // Overlay: OpenFreeMap vector roads, railways, waterways, and village/town/city/river labels
+      let overlayLayers = [];
+      let glyphs = 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf';
+      let sprite = 'https://tiles.openfreemap.org/sprites/ofm_f384/ofm';
+      let vectorSrc = { type: 'vector', url: 'https://tiles.openfreemap.org/planet' };
+
+      try {
+        const lib = await fetchJson(OPENFREEMAP_DAY_STYLE);
+        glyphs = lib.glyphs || glyphs;
+        sprite = lib.sprite || sprite;
+        if (lib.sources && lib.sources.openmaptiles) {
+          vectorSrc = lib.sources.openmaptiles;
+        }
+        overlayLayers = (lib.layers || []).filter(function (l) {
+          if (!l || l.source !== 'openmaptiles') return false;
+          const id = (l.id || '').toLowerCase();
+          const sl = l['source-layer'] || '';
+          // Keep ALL labels (villages, hamlets, towns, cities, rivers, water names, peaks, roads)
+          if (l.type === 'symbol') return true;
+          // Keep real OSM railway tracks, bridges, tunnels, major boundaries, rivers/waterways, subtle roads
+          if (id.includes('rail')) return true;
+          if (sl === 'waterway') return true;
+          if (sl === 'boundary' && !id.includes('maritime')) return true;
+          if (sl === 'transportation' && (id.includes('motorway') || id.includes('trunk') || id.includes('primary') || id.includes('secondary') || id.includes('bridge'))) {
+            return true;
+          }
+          return false;
+        }).map(function (l) {
+          const clone = JSON.parse(JSON.stringify(l));
+          const id = (clone.id || '').toLowerCase();
+          clone.paint = clone.paint || {};
+          if (clone.type === 'symbol') {
+            clone.paint['text-color'] = id.includes('water') ? '#93C5FD' : '#FFFFFF';
+            clone.paint['text-halo-color'] = 'rgba(10, 15, 26, 0.88)';
+            clone.paint['text-halo-width'] = 1.6;
+          } else if (id.includes('rail')) {
+            if (!id.includes('hatching')) {
+              clone.paint['line-color'] = '#F8FAFC';
+              clone.paint['line-opacity'] = 0.82;
+            }
+          } else if (clone['source-layer'] === 'transportation') {
+            clone.paint['line-opacity'] = 0.50;
+          } else if (clone['source-layer'] === 'waterway') {
+            clone.paint['line-color'] = '#38BDF8';
+            clone.paint['line-opacity'] = 0.65;
+          } else if (clone['source-layer'] === 'boundary') {
+            clone.paint['line-opacity'] = 0.65;
+          }
+          return clone;
+        });
+      } catch (e) {
+        console.warn('Could not fetch OpenFreeMap overlay for satellite hybrid:', e);
+      }
+
+      return {
+        version: 8,
+        name: 'RailRadar Satellite Hybrid 3D',
+        glyphs: glyphs,
+        sprite: sprite,
+        sources: {
+          'esri-satellite': {
+            type: 'raster',
+            tiles: [ESRI_SATELLITE_TILES],
+            tileSize: 256,
+            maxzoom: 19,
+            attribution: 'Tiles © Esri'
+          },
+          'terrarium': {
+            type: 'raster-dem',
+            tiles: [AWS_TERRARIUM_TILES],
+            tileSize: 256,
+            maxzoom: 15,
+            encoding: 'terrarium'
+          },
+          'openmaptiles': vectorSrc
+        },
+        layers: [
+          { id: 'bg', type: 'background', paint: { 'background-color': '#0A0F1A' } },
+          {
+            id: 'esri-sat-layer',
+            type: 'raster',
+            source: 'esri-satellite',
+            paint: {
+              'raster-fade-duration': 180,
+              'raster-brightness-max': nightFlag ? 0.82 : 1.0,
+              'raster-contrast': 0.08,
+              'raster-saturation': 0.06
+            }
+          },
+          {
+            id: 'sat-hillshade',
+            type: 'hillshade',
+            source: 'terrarium',
+            minzoom: 5,
+            paint: {
+              'hillshade-exaggeration': 0.35,
+              'hillshade-shadow-color': 'rgba(10, 15, 26, 0.55)',
+              'hillshade-highlight-color': 'rgba(255, 255, 255, 0.20)'
+            }
+          }
+        ].concat(overlayLayers)
+      };
+    }
+
+    // STREET_ATLAS or TERRAIN_3D
+    const url = nightFlag ? OPENFREEMAP_NIGHT_STYLE : OPENFREEMAP_DAY_STYLE;
+    const baseStyle = await fetchJson(url);
+    baseStyle.sources = baseStyle.sources || {};
+    baseStyle.sources['terrarium'] = {
+      type: 'raster-dem',
+      tiles: [AWS_TERRARIUM_TILES],
+      tileSize: 256,
+      maxzoom: 15,
+      encoding: 'terrarium'
+    };
+
+    // Darken water/land slightly in night atlas for RailRadar Obsidian contrast
+    if (nightFlag && Array.isArray(baseStyle.layers)) {
+      baseStyle.layers.forEach(function (layer) {
+        const id = (layer.id || '').toLowerCase();
+        layer.paint = layer.paint || {};
+        if (layer.type === 'background') {
+          layer.paint['background-color'] = '#0D1B2D';
+        } else if (id.includes('water') && layer.type === 'fill') {
+          layer.paint['fill-color'] = '#091526';
+        }
+      });
+    }
+
+    if (styleKey === 'TERRAIN_3D') {
+      const insertIdx = baseStyle.layers.findIndex(function (l) {
+        return l.type === 'symbol' || (l.id || '').toLowerCase().includes('road') || (l.id || '').toLowerCase().includes('rail');
+      });
+      const hs = {
+        id: 'rr-relief-hillshade',
+        type: 'hillshade',
+        source: 'terrarium',
+        minzoom: 3.5,
+        paint: {
+          'hillshade-exaggeration': nightFlag ? 0.62 : 0.52,
+          'hillshade-shadow-color': nightFlag ? '#060C18' : '#475569',
+          'hillshade-highlight-color': nightFlag ? '#334E68' : '#F8FAFC',
+          'hillshade-accent-color': nightFlag ? '#1E3A5F' : '#94A3B8'
+        }
+      };
+      if (insertIdx > 0) baseStyle.layers.splice(insertIdx, 0, hs);
+      else baseStyle.layers.push(hs);
+    }
+
+    return baseStyle;
+  }
+
+  function applySkyAndAtmosphere() {
+    if (!map || !styleReady) return;
+    // Compute sky colors from ambientHour (0..24 IST)
+    const h = ((ambientHour % 24) + 24) % 24;
+    let skyColor, horizonColor, fogColor, sunIntensity, ambIntensity, headlightOn;
+    if (h >= 7.0 && h < 16.5 && !isNight) {
+      // Crisp Daylight
+      skyColor = '#3B82F6';
+      horizonColor = '#DBEAFE';
+      fogColor = '#E2E8F0';
+      sunIntensity = 1.65;
+      ambIntensity = 0.95;
+      headlightOn = false;
+    } else if ((h >= 5.5 && h < 7.5) || (h >= 16.5 && h < 19.0)) {
+      // Dawn / Golden Dusk
+      skyColor = '#1E293B';
+      horizonColor = '#F59E0B';
+      fogColor = '#475569';
+      sunIntensity = 1.15;
+      ambIntensity = 0.65;
+      headlightOn = true;
+    } else {
+      // Obsidian Night
+      skyColor = '#060A14';
+      horizonColor = '#1E293B';
+      fogColor = '#0A0F1A';
+      sunIntensity = 0.45;
+      ambIntensity = 0.42;
+      headlightOn = true;
+    }
+    try {
+      if (typeof map.setSky === 'function') {
+        map.setSky({
+          'sky-color': skyColor,
+          'horizon-color': horizonColor,
+          'fog-color': fogColor,
+          'sky-horizon-blend': 0.55,
+          'horizon-fog-blend': 0.65,
+          'fog-ground-blend': 0.5
+        });
+      }
+    } catch (e) {}
+
+    if (threeSunLight) threeSunLight.intensity = sunIntensity;
+    if (threeAmbientLight) threeAmbientLight.intensity = ambIntensity;
+    if (threeHeadlight) threeHeadlight.intensity = headlightOn ? 2.4 : 0.6;
+  }
+
+  function addOrUpdateSource(id, data) {
+    if (!map) return;
+    const existing = map.getSource(id);
+    if (existing) {
+      existing.setData(data);
+    } else {
+      map.addSource(id, { type: 'geojson', data: data });
+    }
+  }
+
+  function firstSymbolLayerId() {
+    const layers = (map.getStyle() && map.getStyle().layers) || [];
+    for (let i = 0; i < layers.length; i++) {
+      if (layers[i].type === 'symbol') return layers[i].id;
+    }
+    return undefined;
+  }
+
+  function attachRailLayersAnd3D() {
+    if (!map) return;
+    const style = map.getStyle();
+    const sources = (style && style.sources) || {};
+    const beforeSym = firstSymbolLayerId();
+
+    // Activate REAL 3D DEM terrain in SATELLITE_3D and TERRAIN_3D
+    if (sources['terrarium'] && (currentStyleKey === 'SATELLITE_3D' || currentStyleKey === 'TERRAIN_3D')) {
+      const exag = currentStyleKey === 'TERRAIN_3D' ? 1.65 : 1.35;
+      try {
+        map.setTerrain({ source: 'terrarium', exaggeration: exag });
+      } catch (e) {
+        console.warn('setTerrain skipped:', e);
+      }
+    } else {
+      try { map.setTerrain(null); } catch (e) {}
+    }
+
+    // Real OSM 3D extruded buildings (zoom >= 13) in Street Atlas & Terrain Relief
+    if (sources['openmaptiles'] && currentStyleKey !== 'SATELLITE_3D' && !map.getLayer(LYR_BUILDINGS_3D)) {
+      try {
+        const bLayer = {
+          id: LYR_BUILDINGS_3D,
+          type: 'fill-extrusion',
+          source: 'openmaptiles',
+          'source-layer': 'building',
+          minzoom: 13,
+          paint: {
+            'fill-extrusion-color': isNight ? '#1E2D45' : '#D2DCE8',
+            'fill-extrusion-opacity': 0.88,
+            'fill-extrusion-vertical-gradient': true,
+            'fill-extrusion-height': [
+              'interpolate', ['linear'], ['zoom'],
+              13, 0,
+              13.7, ['coalesce', ['get', 'render_height'], 8]
+            ],
+            'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0]
+          }
+        };
+        map.addLayer(bLayer, beforeSym);
+      } catch (e) {
+        console.warn('3D building extrusion layer error:', e);
+      }
+    }
+
+    // Sources
+    addOrUpdateSource(SRC_INDIA_BORDER, {
+      type: 'FeatureCollection',
+      features: [{
+        type: 'Feature',
+        geometry: { type: 'LineString', coordinates: INDIA_BORDER_COORDS },
+        properties: {}
+      }]
+    });
+    addOrUpdateSource(SRC_CORRIDORS, corridorsGeoJson);
+    addOrUpdateSource(SRC_PASSPORT, passportGeoJson);
+    addOrUpdateSource(SRC_SELECTED_ROUTE, selectedRouteGeoJson);
+    addOrUpdateSource(SRC_STATIONS, stationsGeoJson);
+    addOrUpdateSource(SRC_USER_LOC, userLocGeoJson);
+    addOrUpdateSource(SRC_TRAINS, trainsGeoJson);
+
+    // India Border glow
+    if (!map.getLayer(LYR_INDIA_BORDER_GLOW)) {
+      map.addLayer({
+        id: LYR_INDIA_BORDER_GLOW,
+        type: 'line',
+        source: SRC_INDIA_BORDER,
+        paint: {
+          'line-color': '#8B7CF6',
+          'line-width': 6.5,
+          'line-blur': 4,
+          'line-opacity': currentStyleKey === 'SATELLITE_3D' ? 0.25 : 0.40
+        }
+      });
+    }
+    if (!map.getLayer(LYR_INDIA_BORDER_CORE)) {
+      map.addLayer({
+        id: LYR_INDIA_BORDER_CORE,
+        type: 'line',
+        source: SRC_INDIA_BORDER,
+        paint: {
+          'line-color': isNight || currentStyleKey === 'SATELLITE_3D' ? '#A5B4FC' : '#6366F1',
+          'line-width': 1.4,
+          'line-opacity': 0.85
+        }
+      });
+    }
+
+    // Verified real OSM corridors (solid) vs unverified sparse corridors (subtle dashed)
+    if (!map.getLayer(LYR_CORRIDOR_VERIFIED)) {
+      map.addLayer({
+        id: LYR_CORRIDOR_VERIFIED,
+        type: 'line',
+        source: SRC_CORRIDORS,
+        filter: ['==', ['get', 'verified'], true],
+        paint: {
+          'line-color': currentStyleKey === 'SATELLITE_3D' ? '#FBBF24' : (isNight ? '#64748B' : '#475569'),
+          'line-width': ['interpolate', ['linear'], ['zoom'], 4, 1.4, 9, 2.5, 14, 3.2],
+          'line-opacity': 0.72
+        }
+      });
+    }
+    if (!map.getLayer(LYR_CORRIDOR_UNVERIFIED)) {
+      map.addLayer({
+        id: LYR_CORRIDOR_UNVERIFIED,
+        type: 'line',
+        source: SRC_CORRIDORS,
+        filter: ['!=', ['get', 'verified'], true],
+        paint: {
+          'line-color': currentStyleKey === 'SATELLITE_3D' ? '#94A3B8' : (isNight ? '#475569' : '#94A3B8'),
+          'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.9, 9, 1.6],
+          'line-dasharray': [2.5, 2.2],
+          'line-opacity': 0.42
+        }
+      });
+    }
+
+    // Personal Rail Passport Route Overlay (glowing Signal Amber)
+    if (!map.getLayer(LYR_PASSPORT_GLOW)) {
+      map.addLayer({
+        id: LYR_PASSPORT_GLOW,
+        type: 'line',
+        source: SRC_PASSPORT,
+        layout: { visibility: showPassportOverlay ? 'visible' : 'none' },
+        paint: {
+          'line-color': '#F59E0B',
+          'line-width': 9,
+          'line-blur': 4.5,
+          'line-opacity': 0.50
+        }
+      });
+    }
+    if (!map.getLayer(LYR_PASSPORT_CORE)) {
+      map.addLayer({
+        id: LYR_PASSPORT_CORE,
+        type: 'line',
+        source: SRC_PASSPORT,
+        layout: { visibility: showPassportOverlay ? 'visible' : 'none' },
+        paint: {
+          'line-color': '#FDE68A',
+          'line-width': 2.6,
+          'line-opacity': 0.96
+        }
+      });
+    }
+
+    // Selected Train Route Highlight
+    if (!map.getLayer(LYR_SELECTED_ROUTE_CASING)) {
+      map.addLayer({
+        id: LYR_SELECTED_ROUTE_CASING,
+        type: 'line',
+        source: SRC_SELECTED_ROUTE,
+        paint: {
+          'line-color': '#0A0F1A',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 4, 4.0, 12, 6.2],
+          'line-opacity': 0.68
+        }
+      });
+    }
+    if (!map.getLayer(LYR_SELECTED_ROUTE_CORE)) {
+      map.addLayer({
+        id: LYR_SELECTED_ROUTE_CORE,
+        type: 'line',
+        source: SRC_SELECTED_ROUTE,
+        paint: {
+          'line-color': '#F59E0B',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 4, 2.2, 12, 3.6],
+          'line-opacity': 0.95
+        }
+      });
+    }
+
+    // 7-Day Station Delay Congestion Halo
+    if (!map.getLayer(LYR_STATIONS_DELAY_HALO)) {
+      map.addLayer({
+        id: LYR_STATIONS_DELAY_HALO,
+        type: 'circle',
+        source: SRC_STATIONS,
+        layout: { visibility: showDelayOverlay ? 'visible' : 'none' },
+        paint: {
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 9, 8, 22, 12, 32],
+          'circle-blur': 0.72,
+          'circle-color': [
+            'step', ['coalesce', ['get', 'avgDelay'], 0],
+            '#10B981', 5,
+            '#F59E0B', 15,
+            '#EF4444'
+          ],
+          'circle-opacity': 0.58
+        }
+      });
+    }
+
+    // Stations
+    if (!map.getLayer(LYR_STATIONS_DOT)) {
+      map.addLayer({
+        id: LYR_STATIONS_DOT,
+        type: 'circle',
+        source: SRC_STATIONS,
+        minzoom: 4.5,
+        paint: {
+          'circle-radius': ['case', ['boolean', ['get', 'major'], false], 3.8, 2.4],
+          'circle-color': '#0A0F1A',
+          'circle-stroke-color': '#F59E0B',
+          'circle-stroke-width': 1.3,
+          'circle-opacity': 0.92
+        }
+      });
+    }
+
+    if (!map.getLayer(LYR_STATIONS_LABEL)) {
+      map.addLayer({
+        id: LYR_STATIONS_LABEL,
+        type: 'symbol',
+        source: SRC_STATIONS,
+        minzoom: 6.2,
+        layout: {
+          'text-field': ['get', 'label'],
+          'text-font': ['Noto Sans Regular'],
+          'text-size': 10.5,
+          'text-offset': [0, 1.3],
+          'text-allow-overlap': false
+        },
+        paint: {
+          'text-color': currentStyleKey === 'SATELLITE_3D' || isNight ? '#F8FAFC' : '#0F172A',
+          'text-halo-color': currentStyleKey === 'SATELLITE_3D' || isNight ? '#0A0F1A' : '#FFFFFF',
+          'text-halo-width': 1.6
+        }
+      });
+    }
+
+    // Directional train markers icon canvas (registered once per style)
+    if (!map.hasImage('rr-arrow')) {
+      const sz = 44;
+      const c = document.createElement('canvas');
+      c.width = sz; c.height = sz;
+      const ctx = c.getContext('2d');
+      ctx.clearRect(0, 0, sz, sz);
+      ctx.beginPath();
+      ctx.moveTo(sz / 2, 4);
+      ctx.lineTo(sz - 9, sz - 7);
+      ctx.lineTo(sz / 2, sz - 15);
+      ctx.lineTo(9, sz - 7);
+      ctx.closePath();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fill();
+      ctx.lineWidth = 2.6;
+      ctx.strokeStyle = '#0A0F1A';
+      ctx.stroke();
+      map.addImage('rr-arrow', { width: sz, height: sz, data: ctx.getImageData(0, 0, sz, sz).data }, { sdf: true });
+    }
+
+    // Trains — ALL 3,480 live + not-running trains rendered smoothly on WebGL
+    if (!map.getLayer(LYR_TRAINS_CIRCLE)) {
+      map.addLayer({
+        id: LYR_TRAINS_CIRCLE,
+        type: 'circle',
+        source: SRC_TRAINS,
+        paint: {
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 3.8, 3.0, 6.5, 4.8, 10.5, 6.5, 14, 7.5],
+          'circle-color': ['get', 'color'],
+          'circle-stroke-color': ['case', ['boolean', ['get', 'selected'], false], '#FFFFFF', '#0A0F1A'],
+          'circle-stroke-width': ['case', ['boolean', ['get', 'selected'], false], 2.4, 1.0],
+          'circle-opacity': [
+            'case',
+            ['all', ['boolean', ['get', 'selected'], false], ['>=', ['zoom'], 13.4]],
+            0.0,
+            ['boolean', ['get', 'notRunning'], false],
+            0.62,
+            0.94
+          ],
+          'circle-stroke-opacity': [
+            'case',
+            ['all', ['boolean', ['get', 'selected'], false], ['>=', ['zoom'], 13.4]],
+            0.0,
+            0.95
+          ]
+        }
+      });
+    }
+
+    if (!map.getLayer(LYR_TRAINS_DIR)) {
+      map.addLayer({
+        id: LYR_TRAINS_DIR,
+        type: 'symbol',
+        source: SRC_TRAINS,
+        minzoom: 6.2,
+        layout: {
+          'icon-image': 'rr-arrow',
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 6.2, 0.36, 9, 0.56, 13, 0.72],
+          'icon-rotate': ['get', 'bearing'],
+          'icon-rotation-alignment': 'map',
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true
+        },
+        paint: {
+          'icon-color': ['get', 'color'],
+          'icon-opacity': [
+            'case',
+            ['all', ['boolean', ['get', 'selected'], false], ['>=', ['zoom'], 13.4]],
+            0.0,
+            ['boolean', ['get', 'notRunning'], false],
+            0.0,
+            0.96
+          ]
+        }
+      });
+    }
+
+    if (!map.getLayer(LYR_TRAINS_LABEL)) {
+      map.addLayer({
+        id: LYR_TRAINS_LABEL,
+        type: 'symbol',
+        source: SRC_TRAINS,
+        minzoom: 8.6,
+        layout: {
+          'text-field': ['get', 'label'],
+          'text-font': ['Noto Sans Regular'],
+          'text-size': 10.0,
+          'text-offset': [0, 1.35],
+          'text-allow-overlap': false
+        },
+        paint: {
+          'text-color': '#F8FAFC',
+          'text-halo-color': '#0A0F1A',
+          'text-halo-width': 1.5,
+          'text-opacity': [
+            'case',
+            ['all', ['boolean', ['get', 'selected'], false], ['>=', ['zoom'], 13.4]],
+            0.0,
+            0.96
+          ]
+        }
+      });
+    }
+
+    // User GPS Blue Pulse Dot
+    if (!map.getLayer(LYR_USER_LOC)) {
+      map.addLayer({
+        id: LYR_USER_LOC,
+        type: 'circle',
+        source: SRC_USER_LOC,
+        paint: {
+          'circle-radius': 8,
+          'circle-color': '#3B82F6',
+          'circle-stroke-color': '#FFFFFF',
+          'circle-stroke-width': 2.6
+        }
+      });
+    }
+
+    // Mount Three.js CustomLayerInterface directly INSIDE MapLibre GL JS WebGL2 context
+    ensureThreeCustomLayer();
+    if (!map.getLayer('rr-three-trains-3d')) {
+      try {
+        map.addLayer(threeLayer);
+      } catch (e) {
+        console.warn('Could not add Three.js custom layer:', e);
+      }
+    }
+
+    applySkyAndAtmosphere();
+    styleReady = true;
+    bridgeCall('onMapReady', currentStyleKey);
+  }
+
+  // --- Geometry & Polyline Helpers ---
+  function haversineMeters(lat1, lon1, lat2, lon2) {
+    const R = 6371000.0;
+    const toRad = Math.PI / 180.0;
+    const dLat = (lat2 - lat1) * toRad;
+    const dLon = (lon2 - lon1) * toRad;
+    const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) *
+      Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  function bearingDeg(lat1, lon1, lat2, lon2) {
+    const toRad = Math.PI / 180.0;
+    const p1 = lat1 * toRad, p2 = lat2 * toRad;
+    const dl = (lon2 - lon1) * toRad;
+    const y = Math.sin(dl) * Math.cos(p2);
+    const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+    return ((Math.atan2(y, x) * 180 / Math.PI) + 360) % 360;
+  }
+
+  function buildCumMeters(poly) {
+    const cum = [0];
+    for (let i = 1; i < poly.length; i++) {
+      cum.push(cum[i - 1] + haversineMeters(poly[i - 1][0], poly[i - 1][1], poly[i][0], poly[i][1]));
+    }
+    return cum;
+  }
+
+  function samplePolylineAtDist(poly, cum, distM) {
+    if (!poly || poly.length === 0) return null;
+    if (poly.length === 1) return { lat: poly[0][0], lon: poly[0][1], bearing: 0 };
+    const total = cum[cum.length - 1] || 1;
+    const clamped = Math.max(0, Math.min(total, distM));
+    let lo = 0, hi = cum.length - 2;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (cum[mid + 1] < clamped) lo = mid + 1;
+      else if (cum[mid] > clamped) hi = mid - 1;
+      else { lo = mid; break; }
+    }
+    const i = Math.max(0, Math.min(poly.length - 2, lo));
+    const segLen = Math.max(0.001, cum[i + 1] - cum[i]);
+    const t = Math.max(0, Math.min(1, (clamped - cum[i]) / segLen));
+    const lat = poly[i][0] + (poly[i + 1][0] - poly[i][0]) * t;
+    const lon = poly[i][1] + (poly[i + 1][1] - poly[i][1]) * t;
+    const brg = bearingDeg(poly[i][0], poly[i][1], poly[i + 1][0], poly[i + 1][1]);
+    return { lat, lon, bearing: brg };
+  }
+
+  function offsetLatLon(lat, lon, brgDeg, distMeters) {
+    const rad = brgDeg * Math.PI / 180;
+    const dLat = (Math.cos(rad) * distMeters) / 111320.0;
+    const dLon = (Math.sin(rad) * distMeters) / (111320.0 * Math.max(0.15, Math.cos(lat * Math.PI / 180)));
+    return { lat: lat + dLat, lon: lon + dLon };
+  }
+
+  // --- Three.js Procedural Articulated Indian Railways Rolling Stock ---
+  function createRakePalette(rakeType) {
+    switch (rakeType) {
+      case 'VANDE_BHARAT':
+        return { loco: 0xE2E8F0, stripe: 0x0284C7, roof: 0xCBD5E1, coach: 0xF8FAFC, aero: true, coaches: 8, isFreight: false };
+      case 'RAJDHANI_LHB':
+        return { loco: 0xDC2626, stripe: 0xF59E0B, roof: 0x94A3B8, coach: 0xB91C1C, aero: false, coaches: 8, isFreight: false };
+      case 'SHATABDI_LHB':
+        return { loco: 0x2563EB, stripe: 0xF8FAFC, roof: 0x94A3B8, coach: 0x1D4ED8, aero: false, coaches: 7, isFreight: false };
+      case 'EXPRESS_ICF':
+        return { loco: 0x059669, stripe: 0xFDE68A, roof: 0x64748B, coach: 0x047857, aero: false, coaches: 7, isFreight: false };
+      case 'FREIGHT':
+        return { loco: 0x0F766E, stripe: 0xF59E0B, roof: 0x475569, coach: 0x475569, aero: false, coaches: 8, isFreight: true };
+      default:
+        return { loco: 0xEA580C, stripe: 0xFDE68A, roof: 0x94A3B8, coach: 0xD97706, aero: false, coaches: 7, isFreight: false };
+    }
+  }
+
+  function buildArticulatedTrain(rakeType) {
+    if (!threeTrainGroup) return;
+    while (threeTrainGroup.children.length > 0) {
+      threeTrainGroup.remove(threeTrainGroup.children[0]);
+    }
+    threeCoachMeshes = [];
+    threeBuiltRakeType = rakeType;
+
+    const pal = createRakePalette(rakeType);
+    const coachLen = pal.isFreight ? 14.5 : 22.0; // real meters (~22m LHB coach)
+    const width = 3.25;
+    const height = pal.isFreight ? 3.4 : 4.05;
+
+    const bodyMatLead = new THREE.MeshStandardMaterial({ color: pal.loco, metalness: 0.35, roughness: 0.42 });
+    const bodyMatCoach = new THREE.MeshStandardMaterial({ color: pal.coach, metalness: 0.30, roughness: 0.48 });
+    const stripeMat = new THREE.MeshStandardMaterial({ color: pal.stripe, metalness: 0.25, roughness: 0.45 });
+    const roofMat = new THREE.MeshStandardMaterial({ color: pal.roof, metalness: 0.55, roughness: 0.38 });
+    const darkMat = new THREE.MeshStandardMaterial({ color: 0x0F172A, metalness: 0.4, roughness: 0.65 });
+    const winMat = new THREE.MeshStandardMaterial({
+      color: 0xFEF3C7,
+      emissive: 0xF59E0B,
+      emissiveIntensity: isNight ? 1.1 : 0.35,
+      roughness: 0.2
+    });
+    const ledMat = new THREE.MeshBasicMaterial({ color: 0xFEF9C3 });
+
+    for (let i = 0; i < pal.coaches; i++) {
+      const car = new THREE.Group();
+      const isLead = i === 0;
+      const isTail = i === pal.coaches - 1 && pal.aero;
+      const mat = isLead ? bodyMatLead : bodyMatCoach;
+
+      // Bogies / chassis
+      const chassis = new THREE.Mesh(new THREE.BoxGeometry(width * 0.92, 0.72, coachLen * 0.94), darkMat);
+      chassis.position.y = 0.55;
+      car.add(chassis);
+
+      // Main shell
+      const shellLen = (isLead && pal.aero) ? coachLen * 0.80 : coachLen * 0.96;
+      const shellZ = (isLead && pal.aero) ? -coachLen * 0.10 : 0;
+      const shell = new THREE.Mesh(new THREE.BoxGeometry(width, height - 0.9, shellLen), mat);
+      shell.position.set(0, 0.9 + (height - 0.9) / 2, shellZ);
+      car.add(shell);
+
+      // Livery band stripe
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(width + 0.08, 0.62, shellLen + 0.04), stripeMat);
+      stripe.position.set(0, 2.05, shellZ);
+      car.add(stripe);
+
+      // Roof spine + HVAC pods
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(width * 0.88, 0.36, shellLen * 0.98), roofMat);
+      roof.position.set(0, height + 0.05, shellZ);
+      car.add(roof);
+
+      if (!pal.isFreight) {
+        const ac1 = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.32, 3.0), darkMat);
+        ac1.position.set(0, height + 0.34, shellZ + 4.4);
+        car.add(ac1);
+        const ac2 = ac1.clone();
+        ac2.position.z = shellZ - 4.4;
+        car.add(ac2);
+
+        // Passenger window ribbon (both sides)
+        const winGeo = new THREE.BoxGeometry(width + 0.12, 0.82, shellLen * 0.86);
+        const win = new THREE.Mesh(winGeo, winMat);
+        win.position.set(0, 2.75, shellZ);
+        car.add(win);
+      } else if (!isLead) {
+        // Container corrugation color accent
+        const contColors = [0x0284C7, 0xDC2626, 0xD97706, 0x059669];
+        const contMat = new THREE.MeshStandardMaterial({ color: contColors[i % contColors.length], roughness: 0.55 });
+        const box = new THREE.Mesh(new THREE.BoxGeometry(width * 0.94, 2.4, coachLen * 0.88), contMat);
+        box.position.y = 2.15;
+        car.add(box);
+      }
+
+      // Aerodynamic sloped nose cone on lead Vande Bharat / cab windshield on loco
+      if (isLead) {
+        if (pal.aero) {
+          const nose = new THREE.Mesh(new THREE.BoxGeometry(width * 0.94, height * 0.72, 4.6), bodyMatLead);
+          nose.position.set(0, 1.85, coachLen * 0.36);
+          nose.rotation.x = 0.28;
+          car.add(nose);
+
+          const tip = new THREE.Mesh(new THREE.CylinderGeometry(width * 0.30, width * 0.46, 2.6, 12), stripeMat);
+          tip.rotation.x = Math.PI / 2;
+          tip.position.set(0, 1.45, coachLen * 0.48);
+          car.add(tip);
+        }
+        const visor = new THREE.Mesh(new THREE.BoxGeometry(width * 0.82, 0.86, 0.65), darkMat);
+        visor.position.set(0, 2.95, coachLen * 0.42);
+        car.add(visor);
+
+        // Twin glowing warm LED headlights
+        const hlL = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 10), ledMat);
+        hlL.position.set(-0.95, 1.8, coachLen * 0.52);
+        car.add(hlL);
+        const hlR = hlL.clone();
+        hlR.position.x = 0.95;
+        car.add(hlR);
+
+        // Pantograph frame on lead unit
+        const panto = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.14, 1.4), darkMat);
+        panto.position.set(0, height + 0.95, -coachLen * 0.15);
+        car.add(panto);
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.95, 1.2), darkMat);
+        arm.position.set(0, height + 0.48, -coachLen * 0.15);
+        arm.rotation.x = 0.55;
+        car.add(arm);
+      }
+
+      if (isTail) {
+        const tailVisor = new THREE.Mesh(new THREE.BoxGeometry(width * 0.78, 0.78, 0.55), darkMat);
+        tailVisor.position.set(0, 2.85, -coachLen * 0.48);
+        car.add(tailVisor);
+      }
+
+      // Scale gently so train remains crisply visible over satellite imagery at z13.5..18
+      car.userData = { index: i, pitch: coachLen + 1.0 };
+      threeTrainGroup.add(car);
+      threeCoachMeshes.push(car);
+    }
+  }
+
+  function ensureThreeCustomLayer() {
+    if (threeLayer) return;
+
+    threeLayer = {
+      id: 'rr-three-trains-3d',
+      type: 'custom',
+      renderingMode: '3d',
+      onAdd: function (mapInstance, gl) {
+        threeCamera = new THREE.Camera();
+        threeScene = new THREE.Scene();
+
+        threeAmbientLight = new THREE.AmbientLight(0xFFFFFF, 0.90);
+        threeScene.add(threeAmbientLight);
+
+        threeSunLight = new THREE.DirectionalLight(0xFFFBEB, 1.55);
+        threeSunLight.position.set(60, 120, 40);
+        threeScene.add(threeSunLight);
+
+        threeHeadlight = new THREE.PointLight(0xFEF3C7, 1.4, 80);
+        threeHeadlight.position.set(0, 4, 20);
+        threeScene.add(threeHeadlight);
+
+        threeTrainGroup = new THREE.Group();
+        threeScene.add(threeTrainGroup);
+
+        threeRenderer = new THREE.WebGLRenderer({
+          canvas: mapInstance.getCanvas(),
+          context: gl,
+          antialias: true
+        });
+        threeRenderer.autoClear = false;
+      },
+      render: function (gl, options) {
+        if (!threeRenderer || !threeScene || !threeCamera || !map) return;
+
+        // Only draw 3D train when zoomed in close enough OR actively following/replaying
+        const zoom = map.getZoom();
+        const activeTarget = getActive3DTrainState();
+        if (!activeTarget || zoom < 13.0) {
+          threeTrainGroup.visible = false;
+          return;
+        }
+        threeTrainGroup.visible = true;
+
+        const nowMs = performance.now();
+        const dtSec = Math.min(0.25, Math.max(0.0, (nowMs - (lastRenderFrameMs || nowMs)) / 1000.0));
+        lastRenderFrameMs = nowMs;
+
+        // Advance smooth scenic replay or live dead-reckoning
+        if (isReplayActive && replayPlaying && replayTrack.length >= 2) {
+          const total = replayCumMeters[replayCumMeters.length - 1] || 1000;
+          const mps = (90.0 / 3.6) * replaySpeedMult;
+          replayRatio = (replayRatio + (mps * dtSec) / total) % 1.0;
+          const s = samplePolylineAtDist(replayTrack, replayCumMeters, replayRatio * total);
+          if (s) {
+            activeTarget.lat = s.lat;
+            activeTarget.lon = s.lon;
+            activeTarget.bearing = s.bearing;
+          }
+        } else if (isFollowActive && followedTrain && !followedTrain.isNotRunning && followedTrain.speedKmh > 0 && dtSec > 0) {
+          const speedMps = (followedTrain.speedKmh / 3.6) * (replaySpeedMult || 1);
+          if (followedTrain.polyline && followedTrain.polyline.length >= 2 && followedCumMeters.length >= 2) {
+            const total = followedCumMeters[followedCumMeters.length - 1] || 1;
+            const dMeters = (followedTrain.progress * total) + speedMps * dtSec;
+            followedTrain.progress = Math.max(0, Math.min(0.9999, dMeters / total));
+            const s = samplePolylineAtDist(followedTrain.polyline, followedCumMeters, followedTrain.progress * total);
+            if (s) {
+              followedTrain.lat = s.lat;
+              followedTrain.lon = s.lon;
+              followedTrain.bearing = s.bearing;
+            }
+          }
+        }
+
+        const rake = activeTarget.rakeType || 'EXPRESS_LHB';
+        if (threeBuiltRakeType !== rake) {
+          buildArticulatedTrain(rake);
+        }
+
+        // Visual scale stays readable from z13 to z18 without hiding tracks
+        const visualScale = zoom < 15.0 ? (2.2 - (zoom - 13.0) * 0.45) : (1.30 - Math.min(0.30, (zoom - 15.0) * 0.10));
+
+        // Base anchor at lead loco Mercator coordinate + REAL terrain elevation
+        const leadElev = queryRealTerrainElevation(activeTarget.lon, activeTarget.lat);
+        const originMerc = maplibregl.MercatorCoordinate.fromLngLat(
+          [activeTarget.lon, activeTarget.lat],
+          leadElev
+        );
+        const mercScale = originMerc.meterInMercatorCoordinateUnits();
+        threeOriginMercator = originMerc;
+
+        // Place each coach independently along the curved track polyline so the train BENDS around curves!
+        const poly = isReplayActive ? replayTrack : (followedTrain && followedTrain.polyline);
+        const cum = isReplayActive ? replayCumMeters : followedCumMeters;
+        const hasPoly = poly && poly.length >= 2 && cum && cum.length >= 2;
+        const totalPolyM = hasPoly ? (cum[cum.length - 1] || 1) : 1;
+        const leadDistM = hasPoly ? (isReplayActive ? replayRatio : (followedTrain.progress || 0)) * totalPolyM : 0;
+
+        for (let i = 0; i < threeCoachMeshes.length; i++) {
+          const car = threeCoachMeshes[i];
+          const spacing = (car.userData.pitch || 23.0) * visualScale;
+          let cLat = activeTarget.lat;
+          let cLon = activeTarget.lon;
+          let cBrg = activeTarget.bearing;
+
+          if (hasPoly) {
+            const cSample = samplePolylineAtDist(poly, cum, Math.max(0, leadDistM - i * spacing));
+            if (cSample) {
+              cLat = cSample.lat;
+              cLon = cSample.lon;
+              cBrg = cSample.bearing;
+            }
+          } else {
+            const back = offsetLatLon(activeTarget.lat, activeTarget.lon, (activeTarget.bearing + 180) % 360, i * spacing);
+            cLat = back.lat;
+            cLon = back.lon;
+          }
+
+          const cElev = queryRealTerrainElevation(cLon, cLat);
+          const cMerc = maplibregl.MercatorCoordinate.fromLngLat([cLon, cLat], cElev);
+
+          // Local meters relative to originMerc (X = East, Z = South, Y = Up)
+          const dxMeters = (cMerc.x - originMerc.x) / mercScale;
+          const dzMeters = (cMerc.y - originMerc.y) / mercScale;
+          const dyMeters = cElev - leadElev;
+
+          car.position.set(dxMeters, dyMeters, dzMeters);
+          // Heading 0° = North (-Z), 90° = East (+X) => rotate around +Y by PI - rad
+          car.rotation.set(0, Math.PI - (cBrg * Math.PI / 180.0), 0);
+          car.scale.set(visualScale, visualScale, visualScale);
+        }
+
+        // Update Three.js headlight position
+        if (threeHeadlight) {
+          const rad = activeTarget.bearing * Math.PI / 180.0;
+          threeHeadlight.position.set(Math.sin(rad) * 18 * visualScale, 3.5 * visualScale, -Math.cos(rad) * 18 * visualScale);
+        }
+
+        // Build MapLibre GL JS v5/v4 compatible matrix
+        const rawMatrix = (options && options.defaultProjectionData && options.defaultProjectionData.mainMatrix)
+          ? options.defaultProjectionData.mainMatrix
+          : options;
+        if (!rawMatrix) return;
+
+        const m = new THREE.Matrix4().fromArray(rawMatrix);
+        const l = new THREE.Matrix4()
+          .makeTranslation(originMerc.x, originMerc.y, originMerc.z)
+          .scale(new THREE.Vector3(mercScale, -mercScale, mercScale));
+
+        // MapLibre uses +Z up in world space while Three uses +Y up -> rotate +90° around X
+        const rotX = new THREE.Matrix4().makeRotationX(Math.PI / 2);
+        threeCamera.projectionMatrix = m.multiply(l).multiply(rotX);
+
+        threeRenderer.resetState();
+        threeRenderer.render(threeScene, threeCamera);
+
+        // Keep rendering smoothly while following/replaying
+        if (isFollowActive || isReplayActive) {
+          updateFollowCamera(activeTarget, dtSec);
+          maybeQueryPassingFeatures(activeTarget);
+          map.triggerRepaint();
+        }
+      }
+    };
+  }
+
+  function queryRealTerrainElevation(lon, lat) {
+    if (!map || typeof map.queryTerrainElevation !== 'function') return 0;
+    try {
+      const e = map.queryTerrainElevation([lon, lat], { exaggerated: true });
+      return (typeof e === 'number' && isFinite(e)) ? e : 0;
+    } catch (err) {
+      return 0;
+    }
+  }
+
+  function getActive3DTrainState() {
+    if (isReplayActive && replayTrack.length >= 2) {
+      const total = replayCumMeters[replayCumMeters.length - 1] || 1;
+      const s = samplePolylineAtDist(replayTrack, replayCumMeters, replayRatio * total) || {
+        lat: replayTrack[0][0], lon: replayTrack[0][1], bearing: 0
+      };
+      return { lat: s.lat, lon: s.lon, bearing: s.bearing, rakeType: replayRakeType, isNotRunning: false, speedKmh: 90 };
+    }
+    return followedTrain;
+  }
+
+  function updateFollowCamera(target, dtSec) {
+    if (!map || !target) return;
+    if (followCamMode === 'ORBIT360') {
+      orbitAngleOffset = (orbitAngleOffset + dtSec * 14.0) % 360.0;
+    }
+    let zoom = 16.4, pitch = 68.0, bearing = target.bearing;
+    switch (followCamMode) {
+      case 'TAIL':
+        zoom = 16.4; pitch = 68.0; bearing = target.bearing;
+        break;
+      case 'LOCO':
+        zoom = 17.6; pitch = 76.0; bearing = (target.bearing + 180.0) % 360.0;
+        break;
+      case 'TRACKSIDE':
+        zoom = 16.9; pitch = 66.0; bearing = (target.bearing + 90.0) % 360.0;
+        break;
+      case 'ORBIT360':
+        zoom = 16.3; pitch = 64.0; bearing = (target.bearing + orbitAngleOffset) % 360.0;
+        break;
+      case 'DRONE':
+        zoom = 15.0; pitch = 56.0; bearing = (target.bearing + 32.0) % 360.0;
+        break;
+    }
+    map.jumpTo({
+      center: [target.lon, target.lat],
+      zoom: zoom,
+      pitch: pitch,
+      bearing: bearing
+    });
+  }
+
+  function maybeQueryPassingFeatures(target) {
+    const now = Date.now();
+    if (now - lastPassingCheckMs < 1100) return;
+    lastPassingCheckMs = now;
+    if (!map || !target) return;
+
+    try {
+      const px = map.project([target.lon, target.lat]);
+      const bbox = [[px.x - 95, px.y - 95], [px.x + 95, px.y + 95]];
+      const features = map.queryRenderedFeatures(bbox);
+
+      let foundPlace = '';
+      let foundWater = '';
+      for (let i = 0; i < features.length; i++) {
+        const f = features[i];
+        const props = f.properties || {};
+        const name = (props['name:en'] || props.name || '').trim();
+        if (!name) continue;
+        const sl = f.sourceLayer || '';
+        const lid = (f.layer && f.layer.id || '').toLowerCase();
+
+        if (!foundPlace && (sl === 'place' || lid.includes('label_village') || lid.includes('label_town') || lid.includes('label_city') || lid.includes('place_'))) {
+          const cls = (props.class || '').toLowerCase();
+          if (cls !== 'country' && cls !== 'state' && cls !== 'continent') {
+            foundPlace = name;
+          }
+        }
+        if (!foundWater && (sl === 'waterway' || sl === 'water_name' || lid.includes('water_name') || lid.includes('waterway'))) {
+          foundWater = name;
+        }
+        if (foundPlace && foundWater) break;
+      }
+
+      if (foundPlace !== lastPlaceName || foundWater !== lastWaterName) {
+        lastPlaceName = foundPlace;
+        lastWaterName = foundWater;
+        bridgeCall('onPassingPlace', foundPlace, foundWater);
+      }
+    } catch (e) {}
+  }
+
+  // --- Map Initialization ---
+  async function initMap() {
+    if (typeof maplibregl === 'undefined') {
+      logErr('maplibre-gl.js failed to load');
+      return;
+    }
+    const initialStyle = await composeStyle(currentStyleKey, isNight).catch(function (err) {
+      console.warn('Initial style fallback:', err);
+      return buildOfflineStyle();
+    });
+
+    map = new maplibregl.Map({
+      container: 'map',
+      style: initialStyle,
+      center: [79.0882, 21.1458],
+      zoom: 4.35,
+      pitch: 12,
+      bearing: 0,
+      maxPitch: 80,
+      minZoom: 3.2,
+      maxZoom: 18.8,
+      antialias: true,
+      attributionControl: false
+    });
+
+    map.on('style.load', function () {
+      attachRailLayersAnd3D();
+    });
+
+    map.on('error', function (e) {
+      if (e && e.error && e.error.message) {
+        console.warn('[MapLibre]', e.error.message);
+      }
+    });
+
+    map.on('click', function (e) {
+      if (suppressClickAfterLongPress) {
+        suppressClickAfterLongPress = false;
+        return;
+      }
+      const hits = map.queryRenderedFeatures(e.point, {
+        layers: [LYR_TRAINS_CIRCLE, LYR_TRAINS_DIR, LYR_STATIONS_DOT].filter(function (id) {
+          return !!map.getLayer(id);
+        })
+      });
+      if (hits && hits.length > 0) {
+        const top = hits[0];
+        const lid = top.layer && top.layer.id;
+        if (lid === LYR_TRAINS_CIRCLE || lid === LYR_TRAINS_DIR) {
+          const tNo = top.properties && top.properties.trainNumber;
+          if (tNo) bridgeCall('onTrainSelected', String(tNo));
+          return;
+        }
+        if (lid === LYR_STATIONS_DOT) {
+          const code = top.properties && top.properties.code;
+          if (code) bridgeCall('onStationSelected', String(code));
+          return;
+        }
+      }
+    });
+
+    // Long-press "Trackside Spotter" anywhere on the map (touch + desktop contextmenu)
+    const canvas = map.getCanvasContainer();
+    canvas.addEventListener('touchstart', function (ev) {
+      if (!ev.touches || ev.touches.length !== 1) {
+        clearTimeout(longPressTimer);
+        return;
+      }
+      const t = ev.touches[0];
+      longPressStart = { x: t.clientX, y: t.clientY };
+      clearTimeout(longPressTimer);
+      longPressTimer = setTimeout(function () {
+        if (!longPressStart || !map) return;
+        const rect = canvas.getBoundingClientRect();
+        const lngLat = map.unproject([longPressStart.x - rect.left, longPressStart.y - rect.top]);
+        suppressClickAfterLongPress = true;
+        bridgeCall('onMapLongPress', lngLat.lat, lngLat.lng);
+      }, 550);
+    }, { passive: true });
+
+    canvas.addEventListener('touchmove', function (ev) {
+      if (!longPressStart || !ev.touches || ev.touches.length !== 1) return;
+      const t = ev.touches[0];
+      if (Math.hypot(t.clientX - longPressStart.x, t.clientY - longPressStart.y) > 12) {
+        clearTimeout(longPressTimer);
+        longPressStart = null;
+      }
+    }, { passive: true });
+
+    canvas.addEventListener('touchend', function () {
+      clearTimeout(longPressTimer);
+      longPressStart = null;
+    }, { passive: true });
+
+    map.on('contextmenu', function (e) {
+      if (e && e.lngLat) {
+        bridgeCall('onMapLongPress', e.lngLat.lat, e.lngLat.lng);
+      }
+    });
+
+    map.on('dragstart', function (e) {
+      if (e && e.originalEvent && !isReplayActive) {
+        if (followCamMode === 'ORBIT360') {
+          orbitAngleOffset += 0;
+        } else if (!isFollowActive) {
+          bridgeCall('onUserPanStarted');
+        }
+      }
+    });
+
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(function () {
+        if (map) map.resize();
+      }).observe(document.getElementById('map'));
+    }
+  }
+
+  // --- Public Kotlin -> JS Engine API ---
+  window.RailMapEngine = {
+    setMapStyle: async function (styleKey, nightFlag) {
+      const changed = (styleKey !== currentStyleKey) || (nightFlag !== isNight);
+      currentStyleKey = styleKey || currentStyleKey;
+      isNight = Boolean(nightFlag);
+      if (!map) return;
+      if (!changed && styleReady) {
+        applySkyAndAtmosphere();
+        return;
+      }
+      const seq = ++styleLoadSeq;
+      try {
+        const nextStyle = await composeStyle(currentStyleKey, isNight);
+        if (seq !== styleLoadSeq) return;
+        styleReady = false;
+        map.setStyle(nextStyle, { diff: false });
+      } catch (err) {
+        logErr('Style switch failed: ' + err.message);
+      }
+    },
+
+    setOnline: function (onlineFlag) {
+      const next = Boolean(onlineFlag);
+      if (next !== isOnline) {
+        isOnline = next;
+        if (map) {
+          window.RailMapEngine.setMapStyle(currentStyleKey, isNight);
+        }
+      }
+    },
+
+    setAmbientHour: function (hourFloat) {
+      ambientHour = Number(hourFloat);
+      if (isNaN(ambientHour)) ambientHour = 12;
+      applySkyAndAtmosphere();
+      if (map) map.triggerRepaint();
+    },
+
+    setCorridors: function (jsonStr) {
+      try {
+        corridorsGeoJson = typeof jsonStr === 'string' ? JSON.parse(jsonStr) : jsonStr;
+        if (map && styleReady) addOrUpdateSource(SRC_CORRIDORS, corridorsGeoJson);
+      } catch (e) { console.warn('setCorridors err', e); }
+    },
+
+    setStations: function (jsonStr) {
+      try {
+        stationsGeoJson = typeof jsonStr === 'string' ? JSON.parse(jsonStr) : jsonStr;
+        if (map && styleReady) addOrUpdateSource(SRC_STATIONS, stationsGeoJson);
+      } catch (e) { console.warn('setStations err', e); }
+    },
+
+    setPassportRoutes: function (jsonStr, visible) {
+      try {
+        passportGeoJson = typeof jsonStr === 'string' ? JSON.parse(jsonStr) : jsonStr;
+        showPassportOverlay = Boolean(visible);
+        if (map && styleReady) {
+          addOrUpdateSource(SRC_PASSPORT, passportGeoJson);
+          [LYR_PASSPORT_GLOW, LYR_PASSPORT_CORE].forEach(function (id) {
+            if (map.getLayer(id)) {
+              map.setLayoutProperty(id, 'visibility', showPassportOverlay ? 'visible' : 'none');
+            }
+          });
+        }
+      } catch (e) { console.warn('setPassportRoutes err', e); }
+    },
+
+    setPassportVisible: function (visible) {
+      showPassportOverlay = Boolean(visible);
+      if (map && styleReady) {
+        [LYR_PASSPORT_GLOW, LYR_PASSPORT_CORE].forEach(function (id) {
+          if (map.getLayer(id)) {
+            map.setLayoutProperty(id, 'visibility', showPassportOverlay ? 'visible' : 'none');
+          }
+        });
+      }
+    },
+
+    setDelayOverlayVisible: function (visible) {
+      showDelayOverlay = Boolean(visible);
+      if (map && styleReady && map.getLayer(LYR_STATIONS_DELAY_HALO)) {
+        map.setLayoutProperty(LYR_STATIONS_DELAY_HALO, 'visibility', showDelayOverlay ? 'visible' : 'none');
+      }
+    },
+
+    setSelectedRoute: function (jsonStr) {
+      try {
+        selectedRouteGeoJson = typeof jsonStr === 'string' ? JSON.parse(jsonStr) : jsonStr;
+        if (map && styleReady) addOrUpdateSource(SRC_SELECTED_ROUTE, selectedRouteGeoJson);
+      } catch (e) { console.warn('setSelectedRoute err', e); }
+    },
+
+    setTrains: function (jsonStr) {
+      try {
+        trainsGeoJson = typeof jsonStr === 'string' ? JSON.parse(jsonStr) : jsonStr;
+        if (map && styleReady) addOrUpdateSource(SRC_TRAINS, trainsGeoJson);
+      } catch (e) { console.warn('setTrains err', e); }
+    },
+
+    setUserLocation: function (lat, lon) {
+      userLocGeoJson = {
+        type: 'FeatureCollection',
+        features: [{
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [lon, lat] },
+          properties: {}
+        }]
+      };
+      if (map && styleReady) addOrUpdateSource(SRC_USER_LOC, userLocGeoJson);
+    },
+
+    updateFollowedTrain: function (payloadJson) {
+      try {
+        const p = typeof payloadJson === 'string' ? JSON.parse(payloadJson) : payloadJson;
+        if (!p) return;
+        const poly = Array.isArray(p.polyline) ? p.polyline : [];
+        const isSameTrain = followedTrain && followedTrain.trainNumber === p.trainNumber;
+        followedTrain = {
+          trainNumber: p.trainNumber,
+          rakeType: p.rakeType || 'EXPRESS_LHB',
+          lat: p.lat,
+          lon: p.lon,
+          bearing: p.bearing || 0,
+          speedKmh: p.speedKmh || 0,
+          progress: typeof p.progress === 'number' ? p.progress : 0,
+          isNotRunning: Boolean(p.isNotRunning),
+          polyline: poly
+        };
+        if (!isSameTrain || followedCumMeters.length !== poly.length) {
+          followedCumMeters = buildCumMeters(poly);
+        }
+        isFollowActive = true;
+        isReplayActive = false;
+        if (map) {
+          map.triggerRepaint();
+        }
+      } catch (e) { console.warn('updateFollowedTrain err', e); }
+    },
+
+    enterFollowMode: function (modeStr, switchToSatellite) {
+      followCamMode = modeStr || 'TAIL';
+      isFollowActive = true;
+      isReplayActive = false;
+      if (switchToSatellite && currentStyleKey !== 'SATELLITE_3D') {
+        window.RailMapEngine.setMapStyle('SATELLITE_3D', isNight);
+      }
+      if (followedTrain && map) {
+        updateFollowCamera(followedTrain, 0);
+        map.triggerRepaint();
+      }
+    },
+
+    exitFollowMode: function (keepSelected) {
+      isFollowActive = false;
+      isReplayActive = false;
+      if (!keepSelected) {
+        followedTrain = null;
+        followedCumMeters = [];
+        selectedRouteGeoJson = emptyFC();
+        if (map && styleReady) addOrUpdateSource(SRC_SELECTED_ROUTE, selectedRouteGeoJson);
+      }
+      lastPlaceName = '';
+      lastWaterName = '';
+      if (map) {
+        map.easeTo({ pitch: 18, bearing: 0, zoom: Math.min(map.getZoom(), keepSelected ? 10.6 : 5.2), duration: 480 });
+        map.triggerRepaint();
+      }
+    },
+
+    setFollowCameraMode: function (modeStr) {
+      followCamMode = modeStr || 'TAIL';
+      if (map) {
+        const tgt = getActive3DTrainState();
+        if (tgt) updateFollowCamera(tgt, 0);
+        map.triggerRepaint();
+      }
+    },
+
+    setReplayPlayback: function (playing, speedMult) {
+      replayPlaying = Boolean(playing);
+      replaySpeedMult = Math.max(1, Number(speedMult) || 1);
+      if (map) map.triggerRepaint();
+    },
+
+    startScenicReplay: function (trackJson, rakeType, title) {
+      try {
+        const pts = typeof trackJson === 'string' ? JSON.parse(trackJson) : trackJson;
+        if (!Array.isArray(pts) || pts.length < 2) return;
+        replayTrack = pts;
+        replayCumMeters = buildCumMeters(pts);
+        replayRatio = 0.0;
+        replayPlaying = true;
+        replaySpeedMult = 1;
+        replayRakeType = rakeType || 'VANDE_BHARAT';
+        isReplayActive = true;
+        isFollowActive = false;
+        followCamMode = 'TAIL';
+
+        // Highlight replay track on map
+        selectedRouteGeoJson = {
+          type: 'FeatureCollection',
+          features: [{
+            type: 'Feature',
+            geometry: {
+              type: 'LineString',
+              coordinates: pts.map(function (pt) { return [pt[1], pt[0]]; })
+            },
+            properties: { title: title || 'Scenic Replay' }
+          }]
+        };
+        if (map && styleReady) addOrUpdateSource(SRC_SELECTED_ROUTE, selectedRouteGeoJson);
+
+        if (currentStyleKey !== 'SATELLITE_3D') {
+          window.RailMapEngine.setMapStyle('SATELLITE_3D', false);
+        }
+        const start = samplePolylineAtDist(replayTrack, replayCumMeters, 0);
+        if (start && map) {
+          map.flyTo({
+            center: [start.lon, start.lat],
+            zoom: 16.0,
+            pitch: 66,
+            bearing: start.bearing,
+            duration: 900
+          });
+        }
+        bridgeCall('onPassingPlace', title || 'Scenic Corridor', '');
+      } catch (e) { console.warn('startScenicReplay err', e); }
+    },
+
+    flyToIndiaOverview: function (reducedMotion) {
+      isFollowActive = false;
+      isReplayActive = false;
+      if (!map) return;
+      map.flyTo({
+        center: [79.0882, 21.1458],
+        zoom: 4.35,
+        pitch: 12,
+        bearing: 0,
+        duration: reducedMotion ? 0 : 650
+      });
+    },
+
+    flyToPoint: function (lat, lon, zoom, pitch, bearing, reducedMotion) {
+      isFollowActive = false;
+      isReplayActive = false;
+      if (!map) return;
+      map.flyTo({
+        center: [lon, lat],
+        zoom: zoom || 14.5,
+        pitch: typeof pitch === 'number' ? pitch : 58,
+        bearing: bearing || 0,
+        duration: reducedMotion ? 0 : 650
+      });
+    },
+
+    toggle3DPerspective: function (reducedMotion) {
+      if (!map) return;
+      const deep = map.getPitch() < 42 || map.getZoom() < 14.2;
+      map.easeTo({
+        zoom: deep ? Math.max(map.getZoom(), 15.8) : Math.min(map.getZoom(), 12.0),
+        pitch: deep ? 62 : 14,
+        bearing: deep ? map.getBearing() : 0,
+        duration: reducedMotion ? 0 : 480
+      });
+    },
+
+    forceResize: function () {
+      if (map) {
+        map.resize();
+        map.triggerRepaint();
+      }
+    }
+  };
+
+  initMap();
+})();
+</script>
+</body>
+</html>

@@ -61,7 +61,8 @@ class TrainRepositoryImpl(
       withContext(Dispatchers.IO) {
         val trains = IndiaRailCatalog.buildSeedTrains(appContext)
         val stations = IndiaRailCatalog.stations
-        if (trainDao.countTrains() < trains.size || trainDao.countStations() < stations.size) {
+        val flagshipPolyLen = trainDao.getTrainByNumber("22436")?.polylineJson?.length ?: 0
+        if (trainDao.countTrains() < trains.size || trainDao.countStations() < stations.size || flagshipPolyLen < 1200) {
           trainDao.insertTrains(trains)
           trainDao.insertStations(stations)
           trainDao.clearFtsEntries()
@@ -188,6 +189,7 @@ class TrainRepositoryImpl(
       reroutePolyline = IndiaRailCatalog.decodePolyline(entity.reroutePolylineJson),
       scenicHighlight = entity.scenicHighlight,
       maxGradientLabel = entity.maxGradientLabel,
+      isVerifiedTrack = IndiaRailCatalog.isTrainVerifiedTrack(entity.trainNumber),
     )
   }
 

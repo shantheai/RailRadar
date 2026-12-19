@@ -9,6 +9,7 @@ import com.google.android.gms.common.api.ResolvableApiException
 import com.railradar.android.RailRadarContainer
 import com.railradar.android.core.designsystem.LightingMode
 import com.railradar.android.core.geo.Haversine
+import com.railradar.android.core.geo.NaturalLanguageRailQuery
 import com.railradar.android.core.geo.TrackInterpolator
 import com.railradar.android.core.location.JourneyForegroundService
 import com.railradar.android.core.location.LocationFixResult
@@ -17,19 +18,27 @@ import com.railradar.android.domain.model.CameraMode
 import com.railradar.android.domain.model.CoachPosition
 import com.railradar.android.domain.model.CrossingAlert
 import com.railradar.android.domain.model.DestinationAlarm
+import com.railradar.android.domain.model.FollowCameraAngle
 import com.railradar.android.domain.model.GeoPoint
 import com.railradar.android.domain.model.JourneyLogEntry
 import com.railradar.android.domain.model.LiveTrainTelemetry
 import com.railradar.android.domain.model.NearMeSummary
 import com.railradar.android.domain.model.NearbyStationDistance
+import com.railradar.android.domain.model.PassingPlaceInfo
 import com.railradar.android.domain.model.RadarFilter
+import com.railradar.android.domain.model.RailwayLandmark
 import com.railradar.android.domain.model.RakeType
+import com.railradar.android.domain.model.RealMapStyle
 import com.railradar.android.domain.model.StationHalt
 import com.railradar.android.domain.model.StationInfo
+import com.railradar.android.domain.model.TracksideSpotterSummary
 import com.railradar.android.domain.model.filteredBy
 import com.railradar.android.domain.repository.SyncOutcome
 import com.railradar.android.map3d.CorridorTrackLine
+import java.time.ZoneId
+import java.time.ZonedDateTime
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -67,19 +76,64 @@ class RadarViewModel(
   val uiEvents: SharedFlow<RadarUiEvent> = _uiEvents.asSharedFlow()
 
   private val selectedFilter = MutableStateFlow(RadarFilter.ALL)
+  private val scrubbedHourFlow = MutableStateFlow<Float?>(null)
   private val routeDistancesCache = HashMap<String, Pair<List<GeoPoint>, DoubleArray>>()
   private var lastUserPoint: GeoPoint? = null
+  private var preFollowMapStyle: RealMapStyle = RealMapStyle.STREET_ATLAS
+  private val istZone = ZoneId.of("Asia/Kolkata")
 
   val mapTrainsFlow: StateFlow<List<LiveTrainTelemetry>> = combine(
     container.trainRepository.observeLiveTrains(),
     selectedFilter,
-  ) { allTrains, filter ->
-    applyRadarFilter(allTrains, filter)
+    scrubbedHourFlow,
+  ) { allTrains, filter, scrubHour ->
+    val timeShifted = applyTimeScrub(allTrains, scrubHour)
+    applyRadarFilter(timeShifted, filter)
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
 
   init {
     loadCorridorsAndRoutes()
     observeThrottledStreams()
+    observePassportJourneys()
+  }
+
+  private fun observePassportJourneys() {
+    viewModelScope.launch {
+      container.passportRepository.observeJourneys().collect { journeys ->
+        _uiState.update { it.copy(passportJourneys = journeys) }
+      }
+    }
+  }
+
+  private fun currentIstHourFloat(): Float {
+    val now = ZonedDateTime.now(istZone)
+    return now.hour + now.minute / 60f
+  }
+
+  private fun applyTimeScrub(
+    allTrains: List<LiveTrainTelemetry>,
+    scrubHour: Float?,
+  ): List<LiveTrainTelemetry> {
+    if (scrubHour == null) return allTrains
+    val deltaHours = scrubHour - currentIstHourFloat()
+    if (abs(deltaHours) < 0.05f) return allTrains
+    return allTrains.map { tr ->
+      if (tr.isNotRunning) return@map tr
+      val cached = routeDistancesCache[tr.trainNumber] ?: return@map tr
+      val (poly, cum) = cached
+      if (poly.size < 2 || cum.isEmpty()) return@map tr
+      val totalM = cum.last().coerceAtLeast(1000.0)
+      val deltaM = deltaHours.toDouble() * tr.speedKmh.coerceAtLeast(45) * 1000.0
+      val rawRatio = (tr.routeProgressRatio + (deltaM / totalM)).toFloat()
+      val wrapped = ((rawRatio % 1.0f) + 1.0f) % 1.0f
+      val pt = TrackInterpolator.sampleAlongPolyline(poly, cum, wrapped)
+      tr.copy(
+        latitude = pt.latitude,
+        longitude = pt.longitude,
+        bearingDegrees = pt.bearingDegrees,
+        routeProgressRatio = wrapped,
+      )
+    }
   }
 
   private fun loadCorridorsAndRoutes() {
@@ -94,14 +148,17 @@ class RadarViewModel(
           val decoded = IndiaRailCatalog.decodePolyline(entity.polylineJson)
           decoded to Haversine.cumulativeDistances(decoded)
         }
+        val verified = IndiaRailCatalog.isTrainVerifiedTrack(entity.trainNumber)
         routes[entity.trainNumber] = poly
         routeDistancesCache[entity.trainNumber] = poly to cum
         val key = "${entity.corridorId}_${entity.electrification}"
-        if (!uniqueCorridors.containsKey(key) && poly.size >= 2) {
+        val existing = uniqueCorridors[key]
+        if ((existing == null || (verified && !existing.isVerifiedTrack)) && poly.size >= 2) {
           uniqueCorridors[key] = CorridorTrackLine(
             corridorId = entity.corridorId,
             electrification = entity.electrification,
             points = poly,
+            isVerifiedTrack = verified,
           )
         }
       }
@@ -125,23 +182,41 @@ class RadarViewModel(
       }.combine(selectedFilter) { bundle, filter ->
         bundle to filter
       }.combine(container.networkMonitor.isOnline) { (bundle, filter), online ->
-        val filtered = applyRadarFilter(bundle.allTrains, filter)
+        val scrubHour = scrubbedHourFlow.value
+        val shiftedAll = applyTimeScrub(bundle.allTrains, scrubHour)
+        val enrichedAll = shiftedAll.map { tr ->
+          if (tr.isVerifiedTrack) tr
+          else tr.copy(isVerifiedTrack = IndiaRailCatalog.isTrainVerifiedTrack(tr.trainNumber))
+        }
+        val filtered = applyRadarFilter(enrichedAll, filter)
+        val delayMap = HashMap<String, Int>(bundle.stations.size)
+        val delayBuckets = HashMap<String, MutableList<Int>>()
+        enrichedAll.forEach { tr ->
+          if (!tr.isNotRunning && tr.nextStationCode.isNotBlank()) {
+            delayBuckets.getOrPut(tr.nextStationCode) { mutableListOf() }.add(tr.delayMinutes)
+          }
+        }
+        delayBuckets.forEach { (code, vals) ->
+          delayMap[code] = vals.average().toInt()
+        }
+
         _uiState.update { current ->
           val updatedDetail = current.selectedTrainDetail?.let { detail ->
-            val liveTrain = bundle.allTrains.firstOrNull { it.trainNumber == detail.trainNumber }
+            val liveTrain = enrichedAll.firstOrNull { it.trainNumber == detail.trainNumber }
             if (liveTrain != null) recomputeDynamicHalts(detail, liveTrain) else detail
           }
           val crossing = current.selectedTrainNumber?.let { selectedNo ->
-            computeCrossingAlert(selectedNo, bundle.allTrains)
+            computeCrossingAlert(selectedNo, enrichedAll)
           }
           val nearMe = lastUserPoint?.let { pt ->
-            buildNearMeSummary(pt, current.nearMeRadiusKm, bundle.stations, bundle.allTrains)
+            buildNearMeSummary(pt, current.nearMeRadiusKm, bundle.stations, enrichedAll)
           }
 
           current.copy(
             trains = filtered,
-            allTrains = bundle.allTrains,
+            allTrains = enrichedAll,
             stations = bundle.stations,
+            stationDelays = delayMap,
             selectedFilter = filter,
             selectedTrainDetail = updatedDetail,
             crossingAlert = crossing,
@@ -256,7 +331,23 @@ class RadarViewModel(
   }
 
   fun onSearchQueryChanged(query: String) {
-    _uiState.update { it.copy(searchQuery = query) }
+    val snap = _uiState.value
+    val parsed = NaturalLanguageRailQuery.parse(query, snap.stations, snap.allTrains)
+    if (parsed != null) {
+      if (parsed.filter != null) selectedFilter.value = parsed.filter
+      _uiState.update {
+        it.copy(
+          searchQuery = query,
+          nlpSearchSummary = parsed.summary,
+          nlpMatchedTrains = parsed.matchedTrains,
+        )
+      }
+      if (parsed.focusPoint != null) {
+        _uiEvents.tryEmit(RadarUiEvent.FlyToUserLocation(parsed.focusPoint, null))
+      }
+    } else {
+      _uiState.update { it.copy(searchQuery = query, nlpSearchSummary = null, nlpMatchedTrains = emptyList()) }
+    }
     viewModelScope.launch {
       val results = container.trainRepository.searchIndex(query)
       _uiState.update { it.copy(searchResults = results) }
@@ -264,7 +355,9 @@ class RadarViewModel(
   }
 
   fun clearSearch() {
-    _uiState.update { it.copy(searchQuery = "", searchResults = emptyList()) }
+    _uiState.update {
+      it.copy(searchQuery = "", searchResults = emptyList(), nlpSearchSummary = null, nlpMatchedTrains = emptyList())
+    }
   }
 
   fun onLocationPermissionUpdated(granted: Boolean, autoCenter: Boolean = false) {
@@ -354,6 +447,9 @@ class RadarViewModel(
   ) {
     val openIn3D = enter3D && pnrCoachCode == null
     _uiState.update {
+      if (openIn3D && it.mapStyle != RealMapStyle.SATELLITE_3D) {
+        preFollowMapStyle = it.mapStyle
+      }
       it.copy(
         selectedTrainNumber = trainNumber,
         selectedCoachCode = pnrCoachCode,
@@ -362,13 +458,19 @@ class RadarViewModel(
         highlightedPnrBerth = pnrBerthNumber,
         showNearMeSheet = false,
         showAlongTheWaySheet = false,
-        isTrain3DMapMode = false,
+        tracksideSpotter = null,
+        activeScenicReplay = null,
+        passingPlace = PassingPlaceInfo(),
+        followCameraAngle = FollowCameraAngle.TAIL,
+        mapStyle = if (openIn3D) RealMapStyle.SATELLITE_3D else it.mapStyle,
         cameraMode = when {
-          openIn3D -> CameraMode.ScenicCabRide(trainNumber, pitch = 62.0, isGoogle3DMap = false)
+          openIn3D -> CameraMode.ScenicCabRide(trainNumber, pitch = 68.0, isGoogle3DMap = true)
           lockFollow -> CameraMode.LockedFollow(trainNumber)
           else -> it.cameraMode
         },
         searchResults = emptyList(),
+        nlpSearchSummary = null,
+        nlpMatchedTrains = emptyList(),
       )
     }
     viewModelScope.launch {
@@ -402,7 +504,9 @@ class RadarViewModel(
         highlightedPnrBerth = null,
         crossingAlert = null,
         showAlongTheWaySheet = false,
-        isTrain3DMapMode = false,
+        activeScenicReplay = null,
+        passingPlace = PassingPlaceInfo(),
+        mapStyle = preFollowMapStyle,
         cameraMode = CameraMode.FreeExplore,
       )
     }
@@ -414,7 +518,9 @@ class RadarViewModel(
       _uiState.update {
         it.copy(
           showAlongTheWaySheet = false,
-          isTrain3DMapMode = false,
+          activeScenicReplay = null,
+          passingPlace = PassingPlaceInfo(),
+          mapStyle = preFollowMapStyle,
           cameraMode = CameraMode.LockedFollow(trainNo),
         )
       }
@@ -423,14 +529,124 @@ class RadarViewModel(
     }
   }
 
-  fun setTrain3DMapMode(enabled: Boolean) {
-    _uiState.update { current ->
-      val nextCam = when (val cam = current.cameraMode) {
-        is CameraMode.ScenicCabRide -> cam.copy(isGoogle3DMap = enabled)
-        else -> cam
-      }
-      current.copy(isTrain3DMapMode = enabled, cameraMode = nextCam)
+  fun setMapStyle(style: RealMapStyle) {
+    _uiState.update {
+      if (!it.is3DSceneActive) preFollowMapStyle = style
+      it.copy(mapStyle = style, showLayerPopover = false)
     }
+  }
+
+  fun setFollowCameraAngle(angle: FollowCameraAngle) {
+    _uiState.update { it.copy(followCameraAngle = angle) }
+  }
+
+  fun updatePassingPlace(info: PassingPlaceInfo) {
+    _uiState.update { it.copy(passingPlace = info) }
+  }
+
+  fun toggleLayerPopover(show: Boolean) {
+    _uiState.update { it.copy(showLayerPopover = show) }
+  }
+
+  fun togglePassportOverlay() {
+    _uiState.update {
+      val next = !it.showPassportOverlay
+      it.copy(
+        showPassportOverlay = next,
+        statusBannerMessage = if (next) {
+          if (it.passportJourneys.isEmpty()) "Log journeys in Passport to illuminate your rail routes"
+          else "Showing ${it.passportJourneys.size} logged journeys (${it.totalPassportDistanceKm} km)"
+        } else null,
+      )
+    }
+  }
+
+  fun toggleDelayOverlay() {
+    _uiState.update {
+      val next = !it.showDelayOverlay
+      it.copy(
+        showDelayOverlay = next,
+        statusBannerMessage = if (next) "Showing station delay congestion overlay" else null,
+      )
+    }
+  }
+
+  fun toggleTimeScrubber() {
+    _uiState.update { it.copy(showTimeScrubber = !it.showTimeScrubber) }
+  }
+
+  fun setScrubbedHour(hour: Float) {
+    val clamped = hour.coerceIn(0f, 23.98f)
+    scrubbedHourFlow.value = clamped
+    _uiState.update { it.copy(scrubbedHour = clamped) }
+  }
+
+  fun resetToLiveIst() {
+    scrubbedHourFlow.value = null
+    _uiState.update { it.copy(scrubbedHour = null) }
+  }
+
+  fun startScenicReplay(landmark: RailwayLandmark) {
+    _uiState.update {
+      if (!it.is3DSceneActive) preFollowMapStyle = it.mapStyle
+      it.copy(
+        selectedTrainNumber = null,
+        selectedTrainDetail = null,
+        activeScenicReplay = landmark,
+        mapStyle = RealMapStyle.SATELLITE_3D,
+        followCameraAngle = FollowCameraAngle.TAIL,
+        passingPlace = PassingPlaceInfo(landmark.name, landmark.region),
+        tracksideSpotter = null,
+        showAlongTheWaySheet = false,
+      )
+    }
+  }
+
+  fun stopScenicReplay() {
+    _uiState.update {
+      it.copy(
+        activeScenicReplay = null,
+        passingPlace = PassingPlaceInfo(),
+        mapStyle = preFollowMapStyle,
+        cameraMode = CameraMode.FreeExplore,
+      )
+    }
+  }
+
+  /**
+   * Long-press "Trackside Spotter" answering: Which train is passing now, just passed, or approaching?
+   */
+  fun onMapLongPressed(point: GeoPoint) {
+    val trains = _uiState.value.allTrains.filter { !it.isNotRunning }
+    val candidates = trains.mapNotNull { tr ->
+      val distKm = Haversine.distanceMeters(point.latitude, point.longitude, tr.latitude, tr.longitude) / 1000.0
+      if (distKm > 45.0) return@mapNotNull null
+      // Vector from train to pressed point
+      val dLat = point.latitude - tr.latitude
+      val dLon = (point.longitude - tr.longitude) * cos(Math.toRadians(point.latitude))
+      val hRad = Math.toRadians(tr.bearingDegrees.toDouble())
+      val forwardDot = (dLat * cos(hRad)) + (dLon * kotlin.math.sin(hRad))
+      Triple(tr, distKm, forwardDot)
+    }.sortedBy { it.second }
+
+    val passingNow = candidates.filter { it.second <= 4.5 }.map { it.first }.take(4)
+    val approaching = candidates.filter { it.second > 4.5 && it.third >= 0.0 }.map { it.first }.take(5)
+    val justPassed = candidates.filter { it.second > 4.5 && it.third < 0.0 }.map { it.first }.take(5)
+
+    _uiState.update {
+      it.copy(
+        tracksideSpotter = TracksideSpotterSummary(
+          point = point,
+          passingNow = passingNow,
+          justPassed = justPassed,
+          approachingNext = approaching,
+        ),
+      )
+    }
+  }
+
+  fun dismissTracksideSpotter() {
+    _uiState.update { it.copy(tracksideSpotter = null) }
   }
 
   fun openAlongTheWay(show: Boolean) {
@@ -456,19 +672,24 @@ class RadarViewModel(
     val trainNo = _uiState.value.selectedTrainNumber ?: return
     val nextMode = when (_uiState.value.cameraMode) {
       is CameraMode.ScenicCabRide -> CameraMode.LockedFollow(trainNo)
-      else -> CameraMode.ScenicCabRide(trainNo, pitch = 62.0, isGoogle3DMap = false)
+      else -> CameraMode.ScenicCabRide(trainNo, pitch = 68.0, isGoogle3DMap = true)
     }
-    _uiState.update { it.copy(isTrain3DMapMode = false, cameraMode = nextMode) }
+    _uiState.update {
+      it.copy(
+        mapStyle = if (nextMode is CameraMode.ScenicCabRide) RealMapStyle.SATELLITE_3D else preFollowMapStyle,
+        cameraMode = nextMode,
+      )
+    }
   }
 
   fun setLockedFollow() {
     val trainNo = _uiState.value.selectedTrainNumber ?: return
-    _uiState.update { it.copy(isTrain3DMapMode = false, cameraMode = CameraMode.LockedFollow(trainNo)) }
+    _uiState.update { it.copy(cameraMode = CameraMode.LockedFollow(trainNo)) }
   }
 
   fun setFreeExplore() {
     if (_uiState.value.cameraMode != CameraMode.FreeExplore) {
-      _uiState.update { it.copy(isTrain3DMapMode = false, cameraMode = CameraMode.FreeExplore) }
+      _uiState.update { it.copy(cameraMode = CameraMode.FreeExplore) }
     }
   }
 

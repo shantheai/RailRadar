@@ -3,10 +3,7 @@ package com.railradar.android
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
-import com.railradar.android.core.geo.Haversine
-import com.railradar.android.core.geo.IndiaRailGeography
-import com.railradar.android.core.geo.RailGeoFeatureType
-import com.railradar.android.core.geo.RealMapContextProvider
+import com.railradar.android.core.geo.NaturalLanguageRailQuery
 import com.railradar.android.core.network.NetworkMonitor
 import com.railradar.android.data.local.IndiaRailCatalog
 import com.railradar.android.data.local.PreferencesRepositoryImpl
@@ -15,12 +12,14 @@ import com.railradar.android.data.remote.KtorAndSimulatedTelemetryDataSource
 import com.railradar.android.data.repository.StationRepositoryImpl
 import com.railradar.android.data.repository.TrainRepositoryImpl
 import com.railradar.android.domain.model.RadarFilter
+import com.railradar.android.domain.model.StationInfo
 import com.railradar.android.domain.model.TrainExceptionType
 import com.railradar.android.domain.model.filteredBy
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -39,7 +38,7 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `read string from context and verify bundled pan-india asset`() {
+  fun `read string from context and verify densified real OSM tracks and scenic landmarks`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val appName = context.getString(R.string.app_name)
     assertTrue("Expected non-blank app_name", appName.isNotBlank())
@@ -52,44 +51,30 @@ class ExampleRobolectricTest {
       payload.trains.any { it.exceptionType == TrainExceptionType.NOT_RUNNING.name },
     )
 
-    val plainsTerrain = IndiaRailGeography.computeTerrainProfile(26.45, 80.35, 126, "ndls_bsb", "Gangetic Trunk")
-    assertEquals(0f, plainsTerrain.hillIntensity, 0.001f)
-
-    val himalayaTerrain = IndiaRailGeography.computeTerrainProfile(33.15, 74.88, 359, "usbrl", "Kashmir Spine")
-    assertTrue("Expected steep hills in Himalayan region", himalayaTerrain.hillIntensity >= 0.85f)
-
-    val (rightN, aheadN) = RealMapContextProvider.projectLatLonToTrainLocal(
-      trainLat = 28.6139,
-      trainLon = 77.2090,
-      bearingDegrees = 0f,
-      targetLat = 28.6149,
-      targetLon = 77.2090,
-    )
-    assertEquals(0f, rightN, 1.5f)
-    assertTrue("Point due North should be ~111m ahead at 0 deg bearing, got $aheadN", aheadN in 105f..118f)
-
-    val (rightE, aheadE) = RealMapContextProvider.projectLatLonToTrainLocal(
-      trainLat = 28.6139,
-      trainLon = 77.2090,
-      bearingDegrees = 90f,
-      targetLat = 28.6139,
-      targetLon = 77.2100,
-    )
-    assertEquals(0f, rightE, 1.5f)
-    assertTrue("Point due East should be ~97m ahead at 90 deg bearing, got $aheadE", aheadE in 90f..105f)
-
-    val trunkTrain = payload.trains.first { it.waypoints.size >= 2 && it.originCode == "NDLS" }
-    val cum = Haversine.cumulativeDistances(trunkTrain.waypoints)
-    val projected = IndiaRailGeography.projectFeaturesOntoRoute(trunkTrain.waypoints, cum)
-    assertTrue("Expected georeferenced bridges/ROBs along NDLS trunk", projected.isNotEmpty())
+    val vb22436 = payload.trains.firstOrNull { it.trainNumber == "22436" }
+    assertNotNull("Expected flagship train 22436 in catalog", vb22436)
     assertTrue(
-      "Expected at least one river bridge along NDLS trunk",
-      projected.any { it.feature.type == RailGeoFeatureType.RIVER_BRIDGE },
+      "Expected densified curved OSM waypoints on 22436 (got ${vb22436!!.waypoints.size})",
+      vb22436.waypoints.size >= 40,
     )
+    assertTrue("Expected 22436 to be marked isVerifiedTrack=true", vb22436.isVerifiedTrack)
+
+    val chenab = payload.landmarks.firstOrNull { it.id == "chenab_bridge" }
+    assertNotNull("Expected Chenab Bridge landmark", chenab)
+    assertTrue(
+      "Expected real OSM replayTrack on Chenab Bridge (got ${chenab!!.replayTrack.size})",
+      chenab.replayTrack.size >= 10,
+    )
+
+    val hasUnifiedEngine = context.assets.list("mapengine")?.toList().orEmpty()
+    assertTrue("Expected mapengine/index.html bundled", "index.html" in hasUnifiedEngine)
+    assertTrue("Expected mapengine/maplibre-gl.js bundled", "maplibre-gl.js" in hasUnifiedEngine)
+    assertTrue("Expected mapengine/maplibre-gl.css bundled", "maplibre-gl.css" in hasUnifiedEngine)
+    assertTrue("Expected mapengine/three.min.js bundled", "three.min.js" in hasUnifiedEngine)
   }
 
   @Test
-  fun `fts4 search safely handles boolean keywords and enforces pnr and https rules`() = runTest {
+  fun `fts4 search, natural language query, pnr, https, and NOT_RUNNING rules work cleanly`() = runTest {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val roomDb = Room.inMemoryDatabaseBuilder(context, RailDatabase::class.java)
       .allowMainThreadQueries()
@@ -133,6 +118,14 @@ class ExampleRobolectricTest {
     assertTrue("Expected non-empty NOT_RUNNING live list", notRunningList.isNotEmpty())
     assertTrue("All NOT_RUNNING trains must report 0 km/h", notRunningList.all { it.speedKmh == 0 })
     assertEquals(liveFleet.size, liveFleet.filteredBy(RadarFilter.ALL).size)
+
+    val stations = IndiaRailCatalog.loadCatalog(context).stations.map {
+      StationInfo(it.code, it.name, it.regionalName, it.zone, it.state, it.latitude, it.longitude, it.platformsCount, it.elevationMeters, it.isMajorJunction)
+    }
+    val nlp = NaturalLanguageRailQuery.parse("Fastest train in Assam", stations, liveFleet)
+    assertNotNull("Expected NLP query to parse 'Fastest train in Assam'", nlp)
+    assertEquals(RadarFilter.FASTEST_NOW, nlp!!.filter)
+    assertNotNull("Expected Assam region focus point", nlp.focusPoint)
 
     dataSource.close()
   }

@@ -62,8 +62,8 @@ import com.railradar.android.feature.radar.RadarScreen
 import com.railradar.android.feature.radar.RadarViewModel
 import com.railradar.android.feature.station.StationBoardScreen
 import com.railradar.android.feature.station.StationBoardViewModel
-import com.railradar.android.map3d.MapLibreRadarView
-import com.railradar.android.map3d.MapRadarController
+import com.railradar.android.map3d.UnifiedMapController
+import com.railradar.android.map3d.UnifiedMapEngineView
 import kotlinx.serialization.Serializable
 
 @Serializable data object RadarRoute
@@ -130,7 +130,7 @@ private fun RailRadarRoot(
   val navController = rememberNavController()
   val backStackEntry by navController.currentBackStackEntryAsState()
   val currentDestination = backStackEntry?.destination
-  val mapController = remember { MapRadarController() }
+  val mapController = remember { UnifiedMapController() }
   val reducedMotion = LocalReducedMotion.current
   val ext = LocalRailRadarColors.current
 
@@ -233,18 +233,26 @@ private fun RailRadarRoot(
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
-          MapLibreRadarView(
+          val ambientHour = radarState.scrubbedHour ?: run {
+            val now = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Kolkata"))
+            now.hour + now.minute / 60f
+          }
+          UnifiedMapEngineView(
             trains = mapTrains,
             corridors = radarState.corridors,
             trainRoutes = radarState.trainRoutes,
             stations = radarState.stations,
+            stationDelays = radarState.stationDelays,
+            passportJourneys = radarState.passportJourneys,
             selectedTrainNumber = radarState.selectedTrainNumber,
-            cameraMode = radarState.cameraMode,
+            mapStyle = radarState.mapStyle,
+            isNight = ext.isDark,
+            ambientHour = ambientHour,
             isOnline = radarState.isOnline,
-            hasLocationPermission = radarState.hasLocationPermission,
             showRegionalNames = radarState.showRegionalNames,
-            batterySaver30Fps = radarState.batterySaver30Fps,
-            isActiveSurface = isRadarActive && (!radarState.is3DSceneActive || radarState.isTrain3DMapMode),
+            showPassportOverlay = radarState.showPassportOverlay,
+            showDelayOverlay = radarState.showDelayOverlay,
+            isActiveSurface = isRadarActive,
             controller = mapController,
             onTrainSelected = { trainNo ->
               radarViewModel.selectTrain(trainNo, lockFollow = true, enter3D = true)
@@ -253,11 +261,19 @@ private fun RailRadarRoot(
               stationViewModel.selectStation(stationCode)
               navigateTab(StationsRoute)
             },
-            onGeoFeatureSelected = { info -> radarViewModel.showStatusBanner(info) },
+            onMapLongPress = { point ->
+              radarViewModel.onMapLongPressed(point)
+            },
+            onPassingPlace = { info ->
+              radarViewModel.updatePassingPlace(info)
+            },
             onUserPanStarted = {
               if (!radarState.is3DSceneActive) {
                 radarViewModel.setFreeExplore()
               }
+            },
+            onEngineError = { err ->
+              radarViewModel.showStatusBanner(err)
             },
             modifier = Modifier
               .fillMaxSize()
@@ -309,20 +325,29 @@ private fun RailRadarRoot(
                   navigateTab(RadarRoute)
                 },
                 onFlyToLandmark = { landmark ->
-                  radarViewModel.jumpToCityOrGhat(
-                    code = landmark.id,
-                    center = GeoPoint(landmark.latitude, landmark.longitude),
-                    zoom = 13.0,
-                    bearing = landmark.scenicBearing,
-                  )
                   navigateTab(RadarRoute)
-                  mapController.flyToPoint(
-                    point = GeoPoint(landmark.latitude, landmark.longitude),
-                    zoom = 13.0,
-                    tilt = 60.0,
-                    bearing = landmark.scenicBearing,
-                    reducedMotion = reducedMotion,
-                  )
+                  if (landmark.replayTrack.size >= 2) {
+                    radarViewModel.startScenicReplay(landmark)
+                    mapController.startScenicReplay(
+                      track = landmark.replayTrack,
+                      rakeType = if (landmark.id.contains("nilgiri") || landmark.id.contains("batasia")) "EXPRESS_ICF" else "VANDE_BHARAT",
+                      title = landmark.name,
+                    )
+                  } else {
+                    radarViewModel.jumpToCityOrGhat(
+                      code = landmark.id,
+                      center = GeoPoint(landmark.latitude, landmark.longitude),
+                      zoom = 14.5,
+                      bearing = landmark.scenicBearing,
+                    )
+                    mapController.flyToPoint(
+                      point = GeoPoint(landmark.latitude, landmark.longitude),
+                      zoom = 14.5,
+                      pitch = 62.0,
+                      bearing = landmark.scenicBearing,
+                      reducedMotion = reducedMotion,
+                    )
+                  }
                 },
               )
             }
