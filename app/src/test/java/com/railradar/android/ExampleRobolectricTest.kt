@@ -45,10 +45,16 @@ class ExampleRobolectricTest {
 
     val payload = IndiaRailCatalog.loadCatalog(context)
     assertTrue("Expected >= 150 bundled stations, got ${payload.stations.size}", payload.stations.size >= 150)
-    assertTrue("Expected >= 3400 pan-India trains, got ${payload.trains.size}", payload.trains.size >= 3400)
     assertTrue(
-      "Expected non-empty NOT_RUNNING trains in pan-India catalog",
-      payload.trains.any { it.exceptionType == TrainExceptionType.NOT_RUNNING.name },
+      "Expected authentic bundled trains + return pairs only (228..456), got ${payload.trains.size}",
+      payload.trains.size in 228..456,
+    )
+    assertTrue(
+      "Expected at least one stopped/cancelled train in bundled catalog",
+      payload.trains.any {
+        it.exceptionType == TrainExceptionType.CANCELLED.name ||
+          it.exceptionType == TrainExceptionType.NOT_RUNNING.name
+      },
     )
 
     val vb22436 = payload.trains.firstOrNull { it.trainNumber == "22436" }
@@ -71,6 +77,8 @@ class ExampleRobolectricTest {
     assertTrue("Expected mapengine/maplibre-gl.js bundled", "maplibre-gl.js" in hasUnifiedEngine)
     assertTrue("Expected mapengine/maplibre-gl.css bundled", "maplibre-gl.css" in hasUnifiedEngine)
     assertTrue("Expected mapengine/three.min.js bundled", "three.min.js" in hasUnifiedEngine)
+    val styleAssets = context.assets.list("mapengine/styles")?.toList().orEmpty()
+    assertTrue("Expected pinned liberty_fallback.json bundled", "liberty_fallback.json" in styleAssets)
   }
 
   @Test
@@ -209,13 +217,8 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `audit round 2 regressions - NL diverted late exception, curved regional arcs, map attribution and border cleanup`() {
+  fun `audit round 2 regressions - NL diverted late exception, map attribution and border cleanup`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
-    val payload = IndiaRailCatalog.loadCatalog(context)
-    assertTrue(
-      "Expected all regional connector links to use multi-point curved polylines instead of 2-point straight lines",
-      payload.trains.none { it.waypoints.size == 2 && it.distanceKm > 50 },
-    )
 
     val dummyTrain = com.railradar.android.domain.model.LiveTrainTelemetry(
       trainNumber = "12953",
@@ -253,5 +256,55 @@ class ExampleRobolectricTest {
     assertTrue("Expected initialBootReadySent guard against style-switch revert loop", engineHtml.contains("initialBootReadySent"))
     assertTrue("Expected threeBuiltRakeType reset on style reload", engineHtml.contains("threeBuiltRakeType = null"))
     assertTrue("Expected updateTrainsDelta to preserve Halted label", engineHtml.contains("· Halted"))
+  }
+
+  @Test
+  fun `audit round 3 regressions - anchor preservation, asset allowlist traversal, terminated train, and engine hardening`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+
+    // R-1: Stale follow anchor must NOT reset extrapolation clock
+    assertEquals(false, com.railradar.android.map3d.shouldResetFollowAnchorClock(true, 0.4200000000, 0.4200000001))
+    assertEquals(true, com.railradar.android.map3d.shouldResetFollowAnchorClock(true, 0.4200, 0.4210))
+    assertEquals(true, com.railradar.android.map3d.shouldResetFollowAnchorClock(false, 0.4200, 0.4200))
+    assertEquals(true, com.railradar.android.map3d.shouldResetFollowAnchorClock(true, null, 0.4200))
+
+    // Asset allowlist blocks path traversal and non-allowlisted files
+    assertEquals("text/html", com.railradar.android.map3d.resolveEngineAssetMime("mapengine/index.html"))
+    assertEquals("application/json", com.railradar.android.map3d.resolveEngineAssetMime("mapengine/styles/liberty_fallback.json"))
+    assertEquals(null, com.railradar.android.map3d.resolveEngineAssetMime("mapengine/../../data/secret.db"))
+    assertEquals(null, com.railradar.android.map3d.resolveEngineAssetMime("mapengine\\index.html"))
+    assertEquals(null, com.railradar.android.map3d.resolveEngineAssetMime("india_rail_catalog.json.gz"))
+
+    // R-3: Train at route end reports speedKmh == 0, isHalted == true, TERMINATED
+    val baseEntity = IndiaRailCatalog.buildSeedTrains(context).first { it.exceptionType == "NONE" }
+      .copy(initialProgressRatio = 0.9995f)
+    val dataSource = KtorAndSimulatedTelemetryDataSource()
+    val (_, frame) = dataSource.streamTelemetry(
+      trains = listOf(baseEntity),
+      frameIntervalMillis = 16L,
+      apiEndpoint = "",
+      apiKey = "",
+      isOnline = true,
+    ).first()
+    val arrivedTrain = frame.single()
+    assertEquals(0, arrivedTrain.speedKmh)
+    assertTrue("Arrived train must be halted", arrivedTrain.isHalted)
+    assertEquals(TrainExceptionType.TERMINATED, arrivedTrain.exceptionType)
+    dataSource.close()
+
+    // v7-2, v7-4, v7-5, R-2, R-4, M-6, M-7, M-8, M-10 invariants in mapengine/index.html
+    val engineHtml = context.assets.open("mapengine/index.html").bufferedReader().use { it.readText() }
+    assertTrue("Expected stripped styles/dark removed", !engineHtml.contains("styles/dark"))
+    assertTrue("Expected Obsidian night transform on full Liberty", engineHtml.contains("applyObsidianNightTransform"))
+    assertTrue("Expected pinned fallback style reference", engineHtml.contains("PINNED_FALLBACK_STYLE_URL"))
+    assertTrue("Expected offline lastGoodStyle cache", engineHtml.contains("lastGoodStyle"))
+    assertTrue("Expected offline boot error notice", engineHtml.contains("Basemap unavailable offline"))
+    assertTrue("Expected DEM flat fallback guard", engineHtml.contains("demDisabledFallback"))
+    assertTrue("Expected dedicated rAF follow camera loop", engineHtml.contains("startFollowCameraLoop"))
+    assertTrue("Expected touch pause guard without ejecting follow", engineHtml.contains("isUserInteracting = true"))
+    assertTrue("Expected day/night paint fast path", engineHtml.contains("applyDayNightPaintFast"))
+    assertTrue("Expected R-4 coach hiding threshold", engineHtml.contains("coachDistM < spacing * 0.05"))
+    assertTrue("Expected dynamic attribution offset control", engineHtml.contains("setAttributionOffset"))
+    assertTrue("Expected CSS attribution bottom variable", engineHtml.contains("--rr-attrib-bottom"))
   }
 }

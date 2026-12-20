@@ -344,6 +344,9 @@ private fun RadarMapHost(
   onStationSelected: (String) -> Unit,
 ) {
   val mapTrains by radarViewModel.mapTrainsFlow.collectAsStateWithLifecycle()
+  val attribBottomPx = with(androidx.compose.ui.platform.LocalDensity.current) {
+    (if (radarState.is3DSceneActive) 108.dp else 132.dp).roundToPx()
+  }
   UnifiedMapEngineView(
     trains = mapTrains,
     corridors = radarState.corridors,
@@ -377,6 +380,7 @@ private fun RadarMapHost(
     onEngineError = { err ->
       radarViewModel.showStatusBanner(err)
     },
+    attributionBottomOffsetPx = attribBottomPx,
     modifier = Modifier
       .fillMaxSize()
       .testTag("radar_map_canvas"),

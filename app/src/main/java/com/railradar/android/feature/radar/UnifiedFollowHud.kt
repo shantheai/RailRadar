@@ -395,17 +395,22 @@ fun UnifiedFollowHud(
               overflow = TextOverflow.Ellipsis,
             )
           } else if (train != null) {
-            val speedText = if (train.isNotRunning) "0 km/h · Not Running" else "${train.speedKmh} km/h"
-            val nextInfo = if (train.isNotRunning) {
-              "Stabled · ${train.nextStationCode} (PF ${train.platformNumber ?: "—"})"
-            } else {
-              "Next ${train.nextStationCode} · ETA ${etaUseCase.formatEtaIst(train.nextStationEtaMillis)}"
+            val isArrived = train.exceptionType == com.railradar.android.domain.model.TrainExceptionType.TERMINATED
+            val speedText = when {
+              train.isNotRunning -> "0 km/h · Not Running"
+              isArrived -> "0 km/h · Arrived"
+              else -> "${train.speedKmh} km/h"
+            }
+            val nextInfo = when {
+              train.isNotRunning -> "Stabled · ${train.nextStationCode} (PF ${train.platformNumber ?: "—"})"
+              isArrived -> "Terminated at ${train.destinationCode}"
+              else -> "Next ${train.nextStationCode} · ETA ${etaUseCase.formatEtaIst(train.nextStationEtaMillis)}"
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
               Text(
                 text = speedText,
                 style = TelemetryNumericStyle.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
-                color = if (train.isNotRunning) Color(0xFFF87171) else SignalAmber,
+                color = if (train.isNotRunning) Color(0xFFF87171) else if (isArrived) EmeraldOk else SignalAmber,
               )
               Text(
                 text = if (train.isVerifiedTrack) "· OSM Rail" else "· Est Track",
@@ -553,6 +558,13 @@ fun LayerSwitcherPopover(
             }
           }
         }
+      }
+      if (currentStyle == RealMapStyle.SATELLITE_3D) {
+        Text(
+          text = "Dev preview: Esri World Imagery requires a licensed key for public release.",
+          style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+          color = ext.statusMinorDelay,
+        )
       }
       HorizontalDivider(color = ext.glassStroke)
       Row(

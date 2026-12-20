@@ -20,10 +20,10 @@
       font-family: sans-serif;
     }
     .maplibregl-ctrl-attrib.maplibregl-compact {
-      background: rgba(10, 15, 26, 0.72) !important;
+      background: rgba(10, 15, 26, 0.78) !important;
       color: #CBD5E1 !important;
       font-size: 10px !important;
-      margin: 0 8px 8px 0 !important;
+      margin: 0 8px var(--rr-attrib-bottom, 96px) 0 !important;
     }
     .maplibregl-ctrl-attrib a {
       color: #FBBF24 !important;
@@ -43,7 +43,7 @@
   const AWS_TERRARIUM_TILES =
     'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
   const OPENFREEMAP_DAY_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
-  const OPENFREEMAP_NIGHT_STYLE = 'https://tiles.openfreemap.org/styles/dark';
+  const PINNED_FALLBACK_STYLE_URL = './styles/liberty_fallback.json';
 
   const SRC_CORRIDORS = 'rr-corridors';
   const SRC_SELECTED_ROUTE = 'rr-selected-route';
@@ -67,17 +67,43 @@
   const LYR_TRAINS_LABEL = 'rr-trains-label';
   const LYR_USER_LOC = 'rr-user-loc';
 
+  // Read boot config from URL query params to prevent initial daytime double-load (v7-4)
+  const bootParams = (function () {
+    try {
+      return new URLSearchParams(window.location.search || '');
+    } catch (e) {
+      return new URLSearchParams('');
+    }
+  })();
+
   // Runtime state
   let map = null;
-  let currentStyleKey = 'STREET_ATLAS'; // 'SATELLITE_3D' | 'STREET_ATLAS' | 'TERRAIN_3D'
-  let isNight = true;
-  let ambientHour = 21.0;
+  let currentStyleKey = bootParams.get('style') || 'STREET_ATLAS'; // 'SATELLITE_3D' | 'STREET_ATLAS' | 'TERRAIN_3D'
+  let isNight = bootParams.has('night') ? bootParams.get('night') === 'true' : false;
+  let ambientHour = bootParams.has('hour') ? (parseFloat(bootParams.get('hour')) || 12.0) : 12.0;
   let showPassportOverlay = false;
   let showDelayOverlay = false;
   let showRegionalNames = true;
-  let isOnline = true;
+  let isOnline = bootParams.has('online') ? bootParams.get('online') !== 'false' : true;
   let styleReady = false;
   let styleLoadSeq = 0;
+  let lastGoodStyle = null;
+  let demDisabledFallback = false;
+  let isUserInteracting = false;
+  let followRafId = null;
+  let lastFollowRafMs = 0;
+  let camCurLat = null;
+  let camCurLon = null;
+  let camCurZoom = null;
+  let camCurPitch = null;
+  let camCurBearing = null;
+
+  (function applyInitialAttribOffset() {
+    const px = parseInt(bootParams.get('attribBottom') || '96', 10);
+    if (!isNaN(px)) {
+      document.documentElement.style.setProperty('--rr-attrib-bottom', Math.max(8, Math.min(320, px)) + 'px');
+    }
+  })();
 
   let corridorsGeoJson = emptyFC();
   let stationsGeoJson = emptyFC();
@@ -172,21 +198,120 @@
     return JSON.parse(JSON.stringify(json));
   }
 
+  async function fetchLibertyOrFallback() {
+    try {
+      const live = await fetchJson(OPENFREEMAP_DAY_STYLE);
+      if (live && Array.isArray(live.layers) && live.layers.length >= 6) {
+        return live;
+      }
+      throw new Error('Upstream style returned unexpected layer count');
+    } catch (e) {
+      console.warn('Falling back to pinned local OpenMapTiles style:', e);
+      return await fetchJson(PINNED_FALLBACK_STYLE_URL);
+    }
+  }
+
+  function applyObsidianNightTransform(baseStyle) {
+    if (!baseStyle || !Array.isArray(baseStyle.layers)) return baseStyle;
+    baseStyle.layers.forEach(function (layer) {
+      const id = (layer.id || '').toLowerCase();
+      const sl = layer['source-layer'] || '';
+      layer.paint = layer.paint || {};
+      if (layer.type === 'background') {
+        layer.paint['background-color'] = '#0A1220';
+      } else if (layer.type === 'fill') {
+        if (sl === 'water' || id.includes('water')) {
+          layer.paint['fill-color'] = '#08182E';
+        } else if (sl === 'park' || id.includes('park') || id.includes('grass') || id.includes('wood') || id.includes('forest')) {
+          layer.paint['fill-color'] = '#102226';
+        } else if (sl === 'landcover' || sl === 'landuse' || id.includes('land')) {
+          layer.paint['fill-color'] = '#0F1A2B';
+        } else if (sl === 'building' || id.includes('building')) {
+          layer.paint['fill-color'] = '#1B2A40';
+        }
+      } else if (layer.type === 'line') {
+        if (sl === 'waterway' || id.includes('waterway')) {
+          layer.paint['line-color'] = '#1D4E89';
+        } else if (id.includes('rail')) {
+          layer.paint['line-color'] = '#94A3B8';
+        } else if (sl === 'transportation') {
+          if (id.includes('motorway') || id.includes('trunk')) {
+            layer.paint['line-color'] = '#475569';
+          } else if (id.includes('primary') || id.includes('secondary')) {
+            layer.paint['line-color'] = '#334155';
+          } else {
+            layer.paint['line-color'] = '#1E293B';
+          }
+        } else if (sl === 'boundary') {
+          layer.paint['line-color'] = '#475569';
+        }
+      } else if (layer.type === 'symbol') {
+        layer.paint['text-color'] = (sl === 'water_name' || id.includes('water')) ? '#7DD3FC' : '#E2E8F0';
+        layer.paint['text-halo-color'] = '#060C16';
+        layer.paint['text-halo-width'] = 1.5;
+      }
+    });
+    return baseStyle;
+  }
+
+  function applyDayNightPaintFast(nightFlag) {
+    if (!map || !styleReady) return false;
+    try {
+      const layers = (map.getStyle() && map.getStyle().layers) || [];
+      for (let i = 0; i < layers.length; i++) {
+        const layer = layers[i];
+        const id = (layer.id || '').toLowerCase();
+        const sl = layer['source-layer'] || '';
+        if (id === 'esri-sat-layer') {
+          map.setPaintProperty(layer.id, 'raster-brightness-max', nightFlag ? 0.82 : 1.0);
+        } else if (id === LYR_BUILDINGS_3D) {
+          map.setPaintProperty(layer.id, 'fill-extrusion-color', nightFlag ? '#1E2D45' : '#D2DCE8');
+        } else if (id === LYR_CORRIDOR_VERIFIED) {
+          map.setPaintProperty(layer.id, 'line-color', currentStyleKey === 'SATELLITE_3D' ? '#FBBF24' : (nightFlag ? '#64748B' : '#475569'));
+        } else if (id === LYR_STATIONS_LABEL) {
+          map.setPaintProperty(layer.id, 'text-color', (currentStyleKey === 'SATELLITE_3D' || nightFlag) ? '#F8FAFC' : '#0F172A');
+          map.setPaintProperty(layer.id, 'text-halo-color', (currentStyleKey === 'SATELLITE_3D' || nightFlag) ? '#0A0F1A' : '#FFFFFF');
+        } else if (currentStyleKey !== 'SATELLITE_3D') {
+          if (layer.type === 'background') {
+            map.setPaintProperty(layer.id, 'background-color', nightFlag ? '#0A1220' : '#F1F5F9');
+          } else if (layer.type === 'fill' && (sl === 'water' || id.includes('water'))) {
+            map.setPaintProperty(layer.id, 'fill-color', nightFlag ? '#08182E' : '#A5D8FF');
+          } else if (layer.type === 'symbol' && id.indexOf('rr-') !== 0) {
+            const isWaterTxt = sl === 'water_name' || id.includes('water');
+            map.setPaintProperty(layer.id, 'text-color', nightFlag ? (isWaterTxt ? '#7DD3FC' : '#E2E8F0') : (isWaterTxt ? '#1D4ED8' : '#1E293B'));
+            map.setPaintProperty(layer.id, 'text-halo-color', nightFlag ? '#060C16' : '#FFFFFF');
+          }
+        }
+      }
+      applySkyAndAtmosphere();
+      return true;
+    } catch (e) {
+      console.warn('Fast day/night paint mutation failed, falling back to style rebuild:', e);
+      return false;
+    }
+  }
+
   async function composeStyle(styleKey, nightFlag) {
     if (!isOnline) {
+      if (lastGoodStyle) {
+        return JSON.parse(JSON.stringify(lastGoodStyle));
+      }
+      bridgeCall('onEngineError', 'Basemap unavailable offline');
       return buildOfflineStyle();
     }
 
+    let composed = null;
+
     if (styleKey === 'SATELLITE_3D') {
       // Base: real ESRI World Imagery draped over AWS Terrarium 3D DEM
-      // Overlay: OpenFreeMap vector roads, railways, waterways, and village/town/city/river labels
+      // Overlay: OpenFreeMap vector roads, railways, waterways, and village/town/city/river labels (pinned fallback if live fetch fails)
       let overlayLayers = [];
       let glyphs = 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf';
       let sprite = 'https://tiles.openfreemap.org/sprites/ofm_f384/ofm';
       let vectorSrc = { type: 'vector', url: 'https://tiles.openfreemap.org/planet' };
 
       try {
-        const lib = await fetchJson(OPENFREEMAP_DAY_STYLE);
+        const lib = await fetchLibertyOrFallback();
         glyphs = lib.glyphs || glyphs;
         sprite = lib.sprite || sprite;
         if (lib.sources && lib.sources.openmaptiles) {
@@ -230,10 +355,10 @@
           return clone;
         });
       } catch (e) {
-        console.warn('Could not fetch OpenFreeMap overlay for satellite hybrid:', e);
+        console.warn('Could not load OpenFreeMap or fallback overlay for satellite hybrid:', e);
       }
 
-      return {
+      composed = {
         version: 8,
         name: 'RailRadar Satellite Hybrid 3D',
         glyphs: glyphs,
@@ -282,11 +407,12 @@
           }
         ].concat(overlayLayers)
       };
+      lastGoodStyle = JSON.parse(JSON.stringify(composed));
+      return composed;
     }
 
-    // STREET_ATLAS or TERRAIN_3D
-    const url = nightFlag ? OPENFREEMAP_NIGHT_STYLE : OPENFREEMAP_DAY_STYLE;
-    const baseStyle = await fetchJson(url);
+    // STREET_ATLAS or TERRAIN_3D — always derive Night from full Liberty so villages/hamlets/local streets remain visible (v7-4)
+    const baseStyle = await fetchLibertyOrFallback();
     baseStyle.sources = baseStyle.sources || {};
     baseStyle.sources['terrarium'] = {
       type: 'raster-dem',
@@ -296,17 +422,8 @@
       encoding: 'terrarium'
     };
 
-    // Darken water/land slightly in night atlas for RailRadar Obsidian contrast
-    if (nightFlag && Array.isArray(baseStyle.layers)) {
-      baseStyle.layers.forEach(function (layer) {
-        const id = (layer.id || '').toLowerCase();
-        layer.paint = layer.paint || {};
-        if (layer.type === 'background') {
-          layer.paint['background-color'] = '#0D1B2D';
-        } else if (id.includes('water') && layer.type === 'fill') {
-          layer.paint['fill-color'] = '#091526';
-        }
-      });
+    if (nightFlag) {
+      applyObsidianNightTransform(baseStyle);
     }
 
     if (styleKey === 'TERRAIN_3D') {
@@ -329,6 +446,7 @@
       else baseStyle.layers.push(hs);
     }
 
+    lastGoodStyle = JSON.parse(JSON.stringify(baseStyle));
     return baseStyle;
   }
 
@@ -404,8 +522,8 @@
     const sources = (style && style.sources) || {};
     const beforeSym = firstSymbolLayerId();
 
-    // Activate REAL 3D DEM terrain in SATELLITE_3D and TERRAIN_3D
-    if (sources['terrarium'] && (currentStyleKey === 'SATELLITE_3D' || currentStyleKey === 'TERRAIN_3D')) {
+    // Activate REAL 3D DEM terrain in SATELLITE_3D and TERRAIN_3D (with flat fallback on DEM failure — M-10)
+    if (!demDisabledFallback && sources['terrarium'] && (currentStyleKey === 'SATELLITE_3D' || currentStyleKey === 'TERRAIN_3D')) {
       const exag = currentStyleKey === 'TERRAIN_3D' ? 1.65 : 1.35;
       try {
         map.setTerrain({ source: 'terrarium', exaggeration: exag });
@@ -1041,7 +1159,9 @@
           if (followedTrain.polyline && followedTrain.polyline.length >= 2 && followedCumMeters.length >= 2) {
             const total = followedCumMeters[followedCumMeters.length - 1] || 1;
             const dMeters = (baseProg * total) + speedMps * sinceUpdateSec;
-            followedTrain.progress = Math.max(0, Math.min(1.0, dMeters / total));
+            const newPos = Math.max(0, Math.min(1.0, dMeters / total));
+            // R-1: Strictly monotonic extrapolation so the 3D rake never rewinds between ticks
+            followedTrain.progress = Math.max(followedTrain.progress || 0, newPos);
             const s = samplePolylineAtDist(followedTrain.polyline, followedCumMeters, followedTrain.progress * total);
             if (s) {
               followedTrain.lat = s.lat;
@@ -1080,8 +1200,8 @@
           const spacing = (car.userData.pitch || 23.0) * visualScale;
           const coachDistM = leadDistM - i * spacing;
 
-          // P1-6: Hide trailing coaches before route start instead of piling them on origin
-          if (hasPoly && coachDistM < -spacing * 0.15) {
+          // R-4: Hide trailing coaches below 5% spacing so tail coaches never compress onto the lead unit at route start
+          if (hasPoly && i > 0 && coachDistM < spacing * 0.05) {
             car.visible = false;
             continue;
           }
@@ -1149,9 +1269,8 @@
         threeRenderer.resetState();
         threeRenderer.render(threeScene, threeCamera);
 
-        // Keep rendering smoothly while following/replaying
+        // v7-2 / M-8: Camera updates run in a dedicated rAF loop, NOT inside threeLayer.render()
         if (isFollowActive || isReplayActive) {
-          updateFollowCamera(activeTarget, dtSec);
           maybeQueryPassingFeatures(activeTarget);
           map.triggerRepaint();
         }
@@ -1180,7 +1299,12 @@
     return followedTrain;
   }
 
-  function updateFollowCamera(target, dtSec) {
+  function angleLerpDeg(fromDeg, toDeg, t) {
+    const delta = ((((toDeg - fromDeg) % 360) + 540) % 360) - 180;
+    return (fromDeg + delta * t + 360) % 360;
+  }
+
+  function updateFollowCamera(target, dtSec, immediate) {
     if (!map || !target) return;
     if (followCamMode === 'ORBIT360') {
       orbitAngleOffset = (orbitAngleOffset + dtSec * 14.0) % 360.0;
@@ -1203,12 +1327,56 @@
         zoom = 15.0; pitch = 56.0; bearing = (target.bearing + 32.0) % 360.0;
         break;
     }
+    if (immediate || camCurLat === null || camCurLon === null) {
+      camCurLat = target.lat;
+      camCurLon = target.lon;
+      camCurZoom = zoom;
+      camCurPitch = pitch;
+      camCurBearing = bearing;
+    } else {
+      const alpha = Math.min(1.0, Math.max(0.08, dtSec * 7.5));
+      camCurLat = camCurLat + (target.lat - camCurLat) * alpha;
+      camCurLon = camCurLon + (target.lon - camCurLon) * alpha;
+      camCurZoom = camCurZoom + (zoom - camCurZoom) * alpha;
+      camCurPitch = camCurPitch + (pitch - camCurPitch) * alpha;
+      camCurBearing = angleLerpDeg(camCurBearing, bearing, alpha);
+    }
     map.jumpTo({
-      center: [target.lon, target.lat],
-      zoom: zoom,
-      pitch: pitch,
-      bearing: bearing
+      center: [camCurLon, camCurLat],
+      zoom: camCurZoom,
+      pitch: camCurPitch,
+      bearing: camCurBearing
     });
+  }
+
+  function startFollowCameraLoop() {
+    if (followRafId !== null) return;
+    lastFollowRafMs = performance.now();
+    function step(nowMs) {
+      if (!isFollowActive && !isReplayActive) {
+        followRafId = null;
+        return;
+      }
+      const dtSec = Math.min(0.1, Math.max(0.008, (nowMs - lastFollowRafMs) / 1000.0));
+      lastFollowRafMs = nowMs;
+      if (!isUserInteracting && map) {
+        const tgt = getActive3DTrainState();
+        if (tgt) {
+          updateFollowCamera(tgt, dtSec, false);
+        }
+      }
+      followRafId = window.requestAnimationFrame(step);
+    }
+    followRafId = window.requestAnimationFrame(step);
+  }
+
+  function stopFollowCameraLoop() {
+    if (followRafId !== null) {
+      window.cancelAnimationFrame(followRafId);
+      followRafId = null;
+    }
+    camCurLat = null;
+    camCurLon = null;
   }
 
   function maybeQueryPassingFeatures(target) {
@@ -1284,7 +1452,7 @@
       attachRailLayersAnd3D();
     });
 
-    // M-10 / M-14: Surface persistent basemap source errors to UI instead of silent console.warn
+    // M-10 / M-14: Surface persistent basemap source errors and disable DEM terrain cleanly as flat fallback
     map.on('error', function (e) {
       if (e && e.error && e.error.message) {
         const srcId = e.sourceId || 'basemap';
@@ -1292,7 +1460,11 @@
         console.warn('[MapLibre][' + srcId + ']', e.error.message);
         if (sourceErrorCounts[srcId] >= 2 && !reportedSourceErrors[srcId] && isOnline) {
           reportedSourceErrors[srcId] = true;
-          const label = srcId === 'terrarium' ? '3D elevation relief unavailable' :
+          if (srcId === 'terrarium') {
+            demDisabledFallback = true;
+            try { map.setTerrain(null); } catch (err) {}
+          }
+          const label = srcId === 'terrarium' ? '3D elevation relief unavailable — flat fallback active' :
             srcId === 'esri-satellite' ? 'Satellite tiles unavailable' : 'Map tile source degraded';
           bridgeCall('onEngineError', label);
         }
@@ -1365,17 +1537,21 @@
     });
 
     map.on('dragstart', function (e) {
-      if (e && e.originalEvent && !isReplayActive) {
-        if (followCamMode === 'ORBIT360') {
-          orbitAngleOffset += 0;
-        }
-        // B-7: Always honour user drag so follow mode yields to FreeExplore immediately
-        if (isFollowActive) {
-          isFollowActive = false;
+      if (e && e.originalEvent) {
+        // v7-2: Inside 3D follow or replay, pause camera auto-lock while user drags/orbits WITHOUT ejecting the 3D HUD
+        if (isFollowActive || isReplayActive) {
+          isUserInteracting = true;
+          return;
         }
         bridgeCall('onUserPanStarted');
       }
     });
+
+    canvas.addEventListener('pointerdown', function () {
+      if (isFollowActive || isReplayActive) {
+        isUserInteracting = true;
+      }
+    }, { passive: true });
 
     if (typeof ResizeObserver !== 'undefined') {
       new ResizeObserver(function () {
@@ -1387,13 +1563,22 @@
   // --- Public Kotlin -> JS Engine API ---
   window.RailMapEngine = {
     setMapStyle: async function (styleKey, nightFlag) {
-      const changed = (styleKey !== currentStyleKey) || (nightFlag !== isNight);
-      currentStyleKey = styleKey || currentStyleKey;
-      isNight = Boolean(nightFlag);
+      const nextStyleKey = styleKey || currentStyleKey;
+      const nextNight = Boolean(nightFlag);
+      const styleModeChanged = nextStyleKey !== currentStyleKey;
+      const nightChanged = nextNight !== isNight;
+      currentStyleKey = nextStyleKey;
+      isNight = nextNight;
       if (!map) return;
-      if (!changed && styleReady) {
+      if (!styleModeChanged && !nightChanged && styleReady) {
         applySkyAndAtmosphere();
         return;
+      }
+      // M-7: When staying inside the same mode, update day/night paint properties directly without rebuilding the whole style
+      if (!styleModeChanged && nightChanged && styleReady) {
+        if (applyDayNightPaintFast(isNight)) {
+          return;
+        }
       }
       const seq = ++styleLoadSeq;
       try {
@@ -1416,6 +1601,7 @@
         } else if (isOnline && map) {
           sourceErrorCounts = {};
           reportedSourceErrors = {};
+          demDisabledFallback = false;
           window.RailMapEngine.setMapStyle(currentStyleKey, isNight);
         }
       }
@@ -1546,6 +1732,11 @@
         const poly = Array.isArray(p.polyline) ? p.polyline : [];
         const isSameTrain = followedTrain && followedTrain.trainNumber === p.trainNumber;
         const prog = typeof p.progress === 'number' ? p.progress : 0;
+        const prevBase = isSameTrain ? followedTrain.baseProgress : null;
+        // R-1: Preserve extrapolation clock when Kotlin's anchor has not moved (fixes ~9 m sawtooth in saver/live-API modes)
+        const anchorMoved = (prevBase === null) || (Math.abs(prog - prevBase) > 1e-9);
+        const keptLastUpdateMs = anchorMoved ? performance.now() : followedTrain.lastUpdateMs;
+        const keptProgress = (isSameTrain && !anchorMoved) ? Math.max(prog, followedTrain.progress || prog) : prog;
         followedTrain = {
           trainNumber: p.trainNumber,
           rakeType: p.rakeType || 'EXPRESS_LHB',
@@ -1553,9 +1744,9 @@
           lon: p.lon,
           bearing: p.bearing || 0,
           speedKmh: p.speedKmh || 0,
-          progress: prog,
+          progress: keptProgress,
           baseProgress: prog,
-          lastUpdateMs: performance.now(),
+          lastUpdateMs: keptLastUpdateMs,
           isNotRunning: Boolean(p.isNotRunning),
           polyline: poly
         };
@@ -1573,18 +1764,22 @@
       followCamMode = modeStr || 'TAIL';
       isFollowActive = true;
       isReplayActive = false;
+      isUserInteracting = false;
       if (switchToSatellite && currentStyleKey !== 'SATELLITE_3D') {
         window.RailMapEngine.setMapStyle('SATELLITE_3D', isNight);
       }
       if (followedTrain && map) {
-        updateFollowCamera(followedTrain, 0);
+        updateFollowCamera(followedTrain, 0, true);
         map.triggerRepaint();
       }
+      startFollowCameraLoop();
     },
 
     exitFollowMode: function (keepSelected) {
       isFollowActive = false;
       isReplayActive = false;
+      isUserInteracting = false;
+      stopFollowCameraLoop();
       if (!keepSelected) {
         followedTrain = null;
         followedCumMeters = [];
@@ -1601,10 +1796,14 @@
 
     setFollowCameraMode: function (modeStr) {
       followCamMode = modeStr || 'TAIL';
+      isUserInteracting = false;
       if (map) {
         const tgt = getActive3DTrainState();
-        if (tgt) updateFollowCamera(tgt, 0);
+        if (tgt) updateFollowCamera(tgt, 0, true);
         map.triggerRepaint();
+      }
+      if (isFollowActive || isReplayActive) {
+        startFollowCameraLoop();
       }
     },
 
@@ -1626,7 +1825,9 @@
         replayRakeType = rakeType || 'VANDE_BHARAT';
         isReplayActive = true;
         isFollowActive = false;
+        isUserInteracting = false;
         followCamMode = 'TAIL';
+        startFollowCameraLoop();
 
         // Highlight replay track on map
         selectedRouteGeoJson = {
@@ -1694,6 +1895,11 @@
         bearing: deep ? map.getBearing() : 0,
         duration: reducedMotion ? 0 : 480
       });
+    },
+
+    setAttributionOffset: function (bottomPx) {
+      const safe = Math.max(8, Math.min(320, Number(bottomPx) || 96));
+      document.documentElement.style.setProperty('--rr-attrib-bottom', safe + 'px');
     },
 
     forceResize: function () {

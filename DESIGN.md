@@ -89,6 +89,9 @@ spacing:
   touch-min: 48px
 ```
 
+## Elevation & Depth
+Translucent floating cab overlays use 1px hairline strokes instead of heavy drop shadows, preserving contrast over live maps and satellite imagery.
+
 ## Shapes
 Consistent rounded geometry tuned for handheld readability over high-detail satellite and vector map surfaces.
 
@@ -99,9 +102,6 @@ rounded:
   lg: 22px
   full: 9999px
 ```
-
-## Elevation & Depth
-Translucent floating cab overlays use 1px hairline strokes instead of heavy drop shadows, preserving contrast over live maps and satellite imagery.
 
 ## Motion
 Damped 3D camera transitions paired with crisp 120ms interactive state transitions honoring `ANIMATOR_DURATION_SCALE`.
@@ -121,6 +121,9 @@ motion:
     delay: 0ms
     timingFunction: "cubic-bezier(0.2, 0, 0, 1)"
 ```
+
+## Voice & Content Strategy
+Concise, factual railway telemetry terminology. Always distinguish live API feeds (`✓ Live`) from simulated or estimated readings (`DEMO · ≈ Est`).
 
 ## Components
 Floating cab instrument strips sit on translucent glass with 1px hairline borders, while timetable sheets and corridor lists use solid high-contrast surfaces.
@@ -145,9 +148,6 @@ components:
     rounded: "{rounded.md}"
     height: "48px"
 ```
-
-## Voice & Content Strategy
-Concise, factual railway telemetry terminology. Always distinguish live API feeds (`✓ Live`) from simulated or estimated readings (`DEMO · ≈ Est`).
 
 ## Do's and Don'ts
 - **Do** use tabular numerals (`tnum`) for speeds, ETAs, delays, and train numbers.

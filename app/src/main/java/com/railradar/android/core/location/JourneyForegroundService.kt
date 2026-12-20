@@ -43,10 +43,15 @@ class JourneyForegroundService : Service() {
         geofenceMonitorJob?.cancel()
         val app = applicationContext as? RailRadarApp
         serviceScope.launch(Dispatchers.IO) {
-          runCatching { app?.container?.preferencesRepository?.setActiveJourney("", "") }
+          try {
+            runCatching { app?.container?.preferencesRepository?.setActiveJourney("", "") }
+          } finally {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main.immediate) {
+              stopForeground(STOP_FOREGROUND_REMOVE)
+              stopSelf(startId)
+            }
+          }
         }
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
         return START_NOT_STICKY
       }
       ACTION_START -> {

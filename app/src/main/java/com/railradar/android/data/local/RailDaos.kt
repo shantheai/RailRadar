@@ -45,6 +45,9 @@ interface TrainDao {
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertTrains(trains: List<TrainEntity>)
 
+  @Query("DELETE FROM trains")
+  suspend fun clearTrains()
+
   @Query("SELECT * FROM stations ORDER BY isMajorJunction DESC, name ASC")
   fun observeAllStations(): Flow<List<StationEntity>>
 
@@ -53,6 +56,9 @@ interface TrainDao {
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertStations(stations: List<StationEntity>)
+
+  @Query("DELETE FROM stations")
+  suspend fun clearStations()
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertFtsEntries(entries: List<RailSearchFtsEntity>)

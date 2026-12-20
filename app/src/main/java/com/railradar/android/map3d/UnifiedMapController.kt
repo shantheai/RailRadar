@@ -125,6 +125,11 @@ class UnifiedMapController {
     )
   }
 
+  fun setAttributionOffset(bottomPx: Int) {
+    val safePx = bottomPx.coerceIn(8, 320)
+    execJs("window.RailMapEngine && window.RailMapEngine.setAttributionOffset($safePx);")
+  }
+
   fun forceResize() {
     execJs("window.RailMapEngine && window.RailMapEngine.forceResize();")
   }

@@ -33,6 +33,7 @@ enum class TrainExceptionType(val label: String, val isSevere: Boolean) {
   DIVERTED("Diverted", false),
   RESCHEDULED("Rescheduled", false),
   NOT_RUNNING("Not Running", true),
+  TERMINATED("Arrived", false),
   ;
 
   val stopsTrain: Boolean

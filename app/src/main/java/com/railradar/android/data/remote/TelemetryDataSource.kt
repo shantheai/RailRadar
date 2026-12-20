@@ -260,7 +260,7 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
 
         val currentRatio = progressByTrain[corridor.train.trainNumber] ?: corridor.train.initialProgressRatio
         val speedVariation = ((now / 9000L + corridor.train.trainNumber.hashCode()) % 7).toInt() - 3
-        val liveSpeed = if (exceptionType.stopsTrain) {
+        val candidateSpeed = if (exceptionType.stopsTrain) {
           0
         } else {
           (remote?.speedKmh?.takeIf { it > 0 } ?: (corridor.train.averageSpeedKmh + speedVariation))
@@ -268,19 +268,23 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
         }
 
         // Strict 1x real-time pace for both live feeds and calibrated simulator dead-reckoning
-        val nextRatio = if (exceptionType.stopsTrain) {
+        val nextRatio = if (exceptionType.stopsTrain || currentRatio >= 0.999f) {
           currentRatio
         } else {
           TrackInterpolator.advanceProgress(
             currentProgressRatio = currentRatio,
-            speedKmh = liveSpeed,
+            speedKmh = candidateSpeed,
             totalRouteMeters = corridor.totalMeters,
             elapsedMillis = elapsed,
           )
         }
         progressByTrain[corridor.train.trainNumber] = nextRatio
 
-        val activePolyline = if (exceptionType == TrainExceptionType.DIVERTED && corridor.reroutePolyline.size >= 2) {
+        val arrived = !exceptionType.stopsTrain && nextRatio >= 0.999f
+        val effectiveExceptionType = if (arrived) TrainExceptionType.TERMINATED else exceptionType
+        val liveSpeed = if (arrived) 0 else candidateSpeed
+
+        val activePolyline = if (effectiveExceptionType == TrainExceptionType.DIVERTED && corridor.reroutePolyline.size >= 2) {
           corridor.reroutePolyline
         } else {
           corridor.polyline
@@ -311,8 +315,12 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
           ?: corridor.haltCodes.getOrElse(nextIdx) { corridor.train.destinationCode }
         val remainingMeters = (corridor.haltDistancesMeters.getOrElse(nextIdx) { corridor.totalMeters } - coveredMeters)
           .coerceAtLeast(200.0)
-        val etaMillis = remote?.nextStationEtaMillis?.takeIf { it > 0L }
-          ?: if (liveSpeed <= 0) 0L else (now + ((remainingMeters / (liveSpeed / 3.6)) * 1000.0).toLong())
+        val etaMillis = if (arrived || liveSpeed <= 0) {
+          0L
+        } else {
+          remote?.nextStationEtaMillis?.takeIf { it > 0L }
+            ?: (now + ((remainingMeters / (liveSpeed / 3.6)) * 1000.0).toLong())
+        }
 
         val prevHaltIdx = (nextIdx - 1).coerceAtLeast(0)
         val prevStElev = stationsByCode[corridor.haltCodes.getOrElse(prevHaltIdx) { "" }]?.elevationMeters ?: 120
@@ -339,8 +347,12 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
           originCode = corridor.train.originCode,
           destinationCode = corridor.train.destinationCode,
           corridorId = corridor.train.corridorId,
-          exceptionType = exceptionType,
-          exceptionSummary = remote?.exceptionSummary?.ifBlank { corridor.train.exceptionSummary } ?: corridor.train.exceptionSummary,
+          exceptionType = effectiveExceptionType,
+          exceptionSummary = if (arrived) {
+            "Arrived at ${corridor.train.destinationCode} · Terminated"
+          } else {
+            remote?.exceptionSummary?.ifBlank { corridor.train.exceptionSummary } ?: corridor.train.exceptionSummary
+          },
           reroutePolyline = corridor.reroutePolyline,
           isLiveApiFeed = isLiveConnected,
           elevationMeters = blendedElev,

@@ -888,10 +888,10 @@ fun RadarScreen(
                                   overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                  text = if (train.isNotRunning) {
-                                    "${train.originCode} → ${train.destinationCode} · Not running · Stabled at ${train.nextStationCode}"
-                                  } else {
-                                    "${train.originCode} → ${train.destinationCode} · ${train.speedKmh} km/h · Next ${train.nextStationCode}"
+                                  text = when {
+                                    train.isNotRunning -> "${train.originCode} → ${train.destinationCode} · Not running · Stabled at ${train.nextStationCode}"
+                                    train.exceptionType == TrainExceptionType.TERMINATED -> "${train.originCode} → ${train.destinationCode} · Arrived · 0 km/h"
+                                    else -> "${train.originCode} → ${train.destinationCode} · ${train.speedKmh} km/h · Next ${train.nextStationCode}"
                                   },
                                   style = TelemetryNumericStyle,
                                   color = ext.onSurfaceMuted,
@@ -903,6 +903,11 @@ fun RadarScreen(
                                 ExceptionSignalBadge(
                                   label = if (train.exceptionType == TrainExceptionType.CANCELLED) "Cancelled" else "Not Running",
                                   isCritical = true,
+                                )
+                              } else if (train.exceptionType == TrainExceptionType.TERMINATED) {
+                                ExceptionSignalBadge(
+                                  label = "Arrived",
+                                  isCritical = false,
                                 )
                               } else {
                                 DelaySignalBadge(delayMinutes = train.delayMinutes)

@@ -494,7 +494,7 @@ fun OsmCreditsDialog(onDismiss: () -> Unit) {
     title = { Text("Map Data & Attribution") },
     text = {
       Text(
-        "Vector tiles & railway geometry: © OpenStreetMap contributors (ODbL) and OpenFreeMap. Satellite imagery: Tiles © Esri, Maxar, Earthstar Geographics. Elevation relief DEM: AWS Terrain Tiles (Mapzen/Terrarium). Note: Public store distribution of satellite mode requires a licensed imagery key. 3D rolling stock models rendered on device.",
+        "Vector tiles & railway geometry: © OpenStreetMap contributors (ODbL) and OpenFreeMap. Satellite imagery: Tiles © Esri, Maxar, Earthstar Geographics. DEV LICENSE WARNING: Anonymous Esri World Imagery is enabled for development testing only — public Play Store distribution requires switching to a licensed ArcGIS / imagery key. Elevation relief DEM: AWS Terrain Tiles (Mapzen/Terrarium) with flat fallback. 3D rolling stock models rendered on device.",
       )
     },
     confirmButton = {
@@ -655,10 +655,10 @@ fun AllLiveTrainsBottomSheet(
                   overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                  text = if (train.isNotRunning) {
-                    "${train.originCode} → ${train.destinationCode} · Not running · Stabled at ${train.nextStationCode}"
-                  } else {
-                    "${train.originCode} → ${train.destinationCode} · ${train.speedKmh} km/h · Next ${train.nextStationCode}"
+                  text = when {
+                    train.isNotRunning -> "${train.originCode} → ${train.destinationCode} · Not running · Stabled at ${train.nextStationCode}"
+                    train.exceptionType == TrainExceptionType.TERMINATED -> "${train.originCode} → ${train.destinationCode} · Arrived · 0 km/h"
+                    else -> "${train.originCode} → ${train.destinationCode} · ${train.speedKmh} km/h · Next ${train.nextStationCode}"
                   },
                   style = TelemetryNumericStyle,
                   color = ext.onSurfaceMuted,
@@ -670,6 +670,11 @@ fun AllLiveTrainsBottomSheet(
                 ExceptionSignalBadge(
                   label = if (train.exceptionType == TrainExceptionType.CANCELLED) "Cancelled" else "Not Running",
                   isCritical = true,
+                )
+              } else if (train.exceptionType == TrainExceptionType.TERMINATED) {
+                ExceptionSignalBadge(
+                  label = "Arrived",
+                  isCritical = false,
                 )
               } else {
                 DelaySignalBadge(delayMinutes = train.delayMinutes)

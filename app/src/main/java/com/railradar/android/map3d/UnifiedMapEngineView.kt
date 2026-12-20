@@ -44,12 +44,32 @@ import org.json.JSONObject
 
 private const val VIRTUAL_ASSET_HOST = "appassets.androidplatform.net"
 private const val MAP_ENGINE_URL = "https://$VIRTUAL_ASSET_HOST/assets/mapengine/index.html"
-private val ALLOWED_ENGINE_ASSETS = mapOf(
+internal val ALLOWED_ENGINE_ASSETS = mapOf(
   "mapengine/index.html" to "text/html",
   "mapengine/maplibre-gl.js" to "application/javascript",
   "mapengine/maplibre-gl.css" to "text/css",
   "mapengine/three.min.js" to "application/javascript",
+  "mapengine/styles/liberty_fallback.json" to "application/json",
 )
+
+internal fun resolveEngineAssetMime(rawAssetPath: String?): String? {
+  if (rawAssetPath.isNullOrBlank()) return null
+  val normalized = rawAssetPath.trimStart('/')
+  if (normalized.contains("..") || normalized.contains('\\') || normalized.contains('\u0000')) {
+    return null
+  }
+  return ALLOWED_ENGINE_ASSETS[normalized]
+}
+
+internal fun shouldResetFollowAnchorClock(
+  isSameTrain: Boolean,
+  prevBaseProgress: Double?,
+  nextProgress: Double,
+  epsilon: Double = 1e-9,
+): Boolean {
+  if (!isSameTrain || prevBaseProgress == null) return true
+  return kotlin.math.abs(nextProgress - prevBaseProgress) > epsilon
+}
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -76,6 +96,7 @@ fun UnifiedMapEngineView(
   onPassingPlace: (PassingPlaceInfo) -> Unit,
   onUserPanStarted: () -> Unit,
   onEngineError: (String) -> Unit = {},
+  attributionBottomOffsetPx: Int = 96,
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -137,7 +158,7 @@ fun UnifiedMapEngineView(
             if (assetPath.equals("favicon.ico", ignoreCase = true)) {
               return WebResourceResponse("image/x-icon", "UTF-8", 204, "No Content", emptyMap(), null)
             }
-            val mime = ALLOWED_ENGINE_ASSETS[assetPath] ?: run {
+            val mime = resolveEngineAssetMime(assetPath) ?: run {
               Log.w("RailMapEngine", "Blocked non-allowlisted asset: $assetPath")
               return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), null)
             }
@@ -157,7 +178,7 @@ fun UnifiedMapEngineView(
             mapReady = false
             controller.detach()
             webViewEpoch += 1
-            onEngineError("Map renderer restarted")
+            currentOnEngineError("Map renderer restarted")
           }
           return true
         }
@@ -212,7 +233,8 @@ fun UnifiedMapEngineView(
       )
 
       controller.attach(this)
-      post { loadUrl(MAP_ENGINE_URL) }
+      val bootUrl = "$MAP_ENGINE_URL?style=${android.net.Uri.encode(currentMapStyle.jsKey)}&night=$currentIsNight&online=$currentIsOnline&hour=$currentAmbientHour&attribBottom=$attributionBottomOffsetPx"
+      post { loadUrl(bootUrl) }
     }
   }
 
@@ -266,6 +288,10 @@ fun UnifiedMapEngineView(
 
   LaunchedEffect(mapReady, showDelayOverlay) {
     if (mapReady) controller.setDelayOverlayVisible(showDelayOverlay)
+  }
+
+  LaunchedEffect(mapReady, attributionBottomOffsetPx) {
+    if (mapReady) controller.setAttributionOffset(attributionBottomOffsetPx)
   }
 
   // Stream corridors GeoJSON (solid verified OSM tracks vs dashed unverified)
