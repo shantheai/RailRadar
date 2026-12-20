@@ -721,8 +721,15 @@ class RadarViewModel(
   }
 
   fun setFreeExplore() {
-    if (_uiState.value.cameraMode != CameraMode.FreeExplore) {
-      _uiState.update { it.copy(cameraMode = CameraMode.FreeExplore) }
+    val current = _uiState.value
+    if (current.cameraMode != CameraMode.FreeExplore) {
+      val restoreStyle = current.cameraMode is CameraMode.ScenicCabRide
+      _uiState.update {
+        it.copy(
+          cameraMode = CameraMode.FreeExplore,
+          mapStyle = if (restoreStyle) preFollowMapStyle else it.mapStyle,
+        )
+      }
     }
   }
 
@@ -785,7 +792,7 @@ class RadarViewModel(
         geofenceRadiusMeters = 10_000f,
       )
       val savedId = container.passportRepository.saveAlarm(alarm)
-      val geofenceActive = container.alarmScheduler.schedule(alarm.copy(id = savedId))
+      container.alarmScheduler.schedule(alarm.copy(id = savedId))
       val canExact = container.alarmScheduler.canScheduleExactAlarms()
       if (!canExact) {
         container.alarmScheduler.buildExactAlarmSettingsIntent()?.let { intent ->
@@ -793,10 +800,10 @@ class RadarViewModel(
         }
       }
 
-      val statusPrefix = when {
-        canExact && geofenceActive -> "Exact alarm + 10 km geofence set"
-        canExact -> "Exact alarm set (GPS proximity needs active journey tracking)"
-        else -> "Inexact alarm set — allow Exact Alarms in Settings"
+      val statusPrefix = if (canExact) {
+        "Exact alarm set (GPS proximity needs active journey tracking)"
+      } else {
+        "Inexact alarm set — allow Exact Alarms in Settings"
       }
       _uiState.update {
         it.copy(

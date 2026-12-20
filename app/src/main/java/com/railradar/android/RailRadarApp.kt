@@ -11,7 +11,6 @@ import com.railradar.android.data.remote.RailSyncWorker
 import com.railradar.android.data.repository.PassportRepositoryImpl
 import com.railradar.android.data.repository.StationRepositoryImpl
 import com.railradar.android.data.repository.TrainRepositoryImpl
-import org.maplibre.android.MapLibre
 
 class RailRadarContainer(application: Application) {
   val database: RailDatabase by lazy { RailDatabase.create(application) }
@@ -61,11 +60,6 @@ class RailRadarApp : Application() {
     container = RailRadarContainer(this)
     container.alarmScheduler.ensureChannel()
     if (android.os.Build.FINGERPRINT != "robolectric") {
-      try {
-        MapLibre.getInstance(this)
-      } catch (_: UnsatisfiedLinkError) {
-        // Native MapLibre binaries are unavailable on host JVM test runners.
-      }
       RailSyncWorker.schedulePeriodic(this)
     }
   }

@@ -21,7 +21,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
 data class UserPreferencesState(
-  val lightingMode: LightingMode = LightingMode.NIGHT_CAB,
+  val lightingMode: LightingMode = LightingMode.AUTO_IST,
   val batterySaver30Fps: Boolean = false,
   val customApiEndpoint: String = "",
   val customApiKeyHint: String = "",

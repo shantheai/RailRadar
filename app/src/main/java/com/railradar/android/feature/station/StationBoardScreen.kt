@@ -46,6 +46,7 @@ import com.railradar.android.core.designsystem.LocalRailRadarColors
 import com.railradar.android.core.designsystem.StationCodeChip
 import com.railradar.android.core.designsystem.TactileFilterPill
 import com.railradar.android.core.designsystem.TelemetryNumericStyle
+import com.railradar.android.domain.model.DataSourceMode
 import com.railradar.android.domain.model.PunctualityDayStat
 import com.railradar.android.domain.model.StationBoardEntry
 import com.railradar.android.domain.model.StationInfo
@@ -66,6 +67,7 @@ data class StationBoardUiState(
   val entries: List<StationBoardEntry> = emptyList(),
   val heatmap: List<PunctualityDayStat> = emptyList(),
   val showRegionalNames: Boolean = true,
+  val isLiveData: Boolean = false,
   val isLoading: Boolean = true,
 ) {
   val filteredStations: List<StationInfo>
@@ -95,10 +97,11 @@ class StationBoardViewModel(
       combine(
         container.stationRepository.observeStations(),
         container.preferencesRepository.observePreferences(),
-      ) { stations, prefs ->
-        stations to prefs.showRegionalNames
-      }.collect { (stations, showRegional) ->
-        _uiState.update { it.copy(stations = stations, showRegionalNames = showRegional) }
+        container.trainRepository.observeDataSourceMode(),
+      ) { stations, prefs, mode ->
+        Triple(stations, prefs.showRegionalNames, mode == DataSourceMode.LIVE_API_CONNECTED)
+      }.collect { (stations, showRegional, isLive) ->
+        _uiState.update { it.copy(stations = stations, showRegionalNames = showRegional, isLiveData = isLive) }
       }
     }
     loadBoard("NDLS", 4)
@@ -181,12 +184,12 @@ fun StationBoardScreen(
         )
         Surface(
           shape = MaterialTheme.shapes.extraSmall,
-          color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+          color = (if (state.isLiveData) ext.statusOnTime else MaterialTheme.colorScheme.primary).copy(alpha = 0.14f),
         ) {
           Text(
-            text = "DEMO · ≈ EST",
+            text = if (state.isLiveData) "✓ LIVE" else "DEMO · ≈ EST",
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary,
+            color = if (state.isLiveData) ext.statusOnTime else MaterialTheme.colorScheme.primary,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
           )
         }
@@ -284,7 +287,7 @@ fun StationBoardScreen(
       modifier = Modifier.fillMaxSize(),
     ) {
       item(key = "heatmap") {
-        DelayHeatmap(stats = state.heatmap)
+        DelayHeatmap(stats = state.heatmap, isLiveData = state.isLiveData)
       }
 
       if (!state.isLoading && state.entries.isEmpty()) {

@@ -423,45 +423,60 @@ fun UnifiedFollowHud(
           }
         }
 
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          Surface(
-            onClick = {
-              isPlaying = !isPlaying
-              onReplayPlayback(isPlaying, speedMult)
-            },
-            shape = CircleShape,
-            color = SignalAmber,
-            modifier = Modifier.size(48.dp).testTag("follow_play_pause_button"),
-          ) {
-            Box(contentAlignment = Alignment.Center) {
-              Icon(
-                imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                contentDescription = if (isPlaying) "Pause" else "Play",
-                tint = Color(0xFF0A0F1A),
-              )
+        if (isReplay) {
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Surface(
+              onClick = {
+                isPlaying = !isPlaying
+                onReplayPlayback(isPlaying, speedMult)
+              },
+              shape = CircleShape,
+              color = SignalAmber,
+              modifier = Modifier.size(48.dp).testTag("follow_play_pause_button"),
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                Icon(
+                  imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                  contentDescription = if (isPlaying) "Pause" else "Play",
+                  tint = Color(0xFF0A0F1A),
+                )
+              }
+            }
+            Surface(
+              onClick = {
+                speedMult = when (speedMult) {
+                  1 -> 2
+                  2 -> 5
+                  else -> 1
+                }
+                onReplayPlayback(isPlaying, speedMult)
+              },
+              shape = RoundedCornerShape(12.dp),
+              color = Color(0xFF1B2538),
+              border = BorderStroke(1.dp, HudBorder),
+              modifier = Modifier.heightIn(min = 48.dp).testTag("follow_speed_multiplier_button"),
+            ) {
+              Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                Text(
+                  text = "${speedMult}x",
+                  style = TelemetryNumericStyle.copy(fontWeight = FontWeight.Bold),
+                  color = Color.White,
+                )
+              }
             }
           }
+        } else {
           Surface(
-            onClick = {
-              speedMult = when (speedMult) {
-                1 -> 2
-                2 -> 5
-                else -> 1
-              }
-              onReplayPlayback(isPlaying, speedMult)
-            },
-            shape = RoundedCornerShape(12.dp),
-            color = Color(0xFF1B2538),
-            border = BorderStroke(1.dp, HudBorder),
-            modifier = Modifier.heightIn(min = 48.dp).testTag("follow_speed_multiplier_button"),
+            shape = RoundedCornerShape(10.dp),
+            color = if (isLive) EmeraldOk.copy(alpha = 0.18f) else SignalAmber.copy(alpha = 0.18f),
+            border = BorderStroke(1.dp, (if (isLive) EmeraldOk else SignalAmber).copy(alpha = 0.45f)),
           ) {
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
-              Text(
-                text = "${speedMult}x",
-                style = TelemetryNumericStyle.copy(fontWeight = FontWeight.Bold),
-                color = Color.White,
-              )
-            }
+            Text(
+              text = if (isLive) "LIVE 1×" else "DEMO 1×",
+              style = TelemetryNumericStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+              color = if (isLive) EmeraldOk else SignalAmber,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            )
           }
         }
       }

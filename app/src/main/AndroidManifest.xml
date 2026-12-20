@@ -46,10 +46,6 @@
             android:exported="false" />
 
         <receiver
-            android:name=".core.location.GeofenceAlarmReceiver"
-            android:exported="false" />
-
-        <receiver
             android:name=".core.location.AlarmDismissReceiver"
             android:exported="false" />
 
@@ -59,7 +55,6 @@
             android:permission="android.permission.RECEIVE_BOOT_COMPLETED">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
 

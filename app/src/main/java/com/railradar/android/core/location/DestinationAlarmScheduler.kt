@@ -17,10 +17,6 @@ import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import com.google.android.gms.location.Geofence
-import com.google.android.gms.location.GeofencingEvent
-import com.google.android.gms.location.GeofencingRequest
-import com.google.android.gms.location.LocationServices
 import com.railradar.android.MainActivity
 import com.railradar.android.R
 import com.railradar.android.RailRadarApp
@@ -32,7 +28,6 @@ import kotlinx.coroutines.launch
 class DestinationAlarmScheduler(private val context: Context) {
 
   private val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-  private val geofencingClient = LocationServices.getGeofencingClient(context)
 
   fun ensureChannel() {
     val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -88,18 +83,11 @@ class DestinationAlarmScheduler(private val context: Context) {
     }
   }
 
-  fun hasBackgroundGeofencePermission(): Boolean {
-    val fineGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
-      PackageManager.PERMISSION_GRANTED
-    if (!fineGranted) return false
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) ==
-        PackageManager.PERMISSION_GRANTED
-    } else {
-      true
-    }
-  }
-
+  /**
+   * Schedules an exact (when permitted) or inexact wake-up alarm.
+   * Proximity arrival alerts run inside JourneyForegroundService while active journey tracking is on
+   * (no ACCESS_BACKGROUND_LOCATION permission required).
+   */
   @SuppressLint("MissingPermission")
   fun schedule(alarm: DestinationAlarm): Boolean {
     ensureChannel()
@@ -116,43 +104,7 @@ class DestinationAlarmScheduler(private val context: Context) {
     } else {
       alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
     }
-
-    return registerStationGeofence(alarm)
-  }
-
-  @SuppressLint("MissingPermission")
-  private fun registerStationGeofence(alarm: DestinationAlarm): Boolean {
-    if (alarm.geofenceLatitude == 0.0 && alarm.geofenceLongitude == 0.0) return false
-    if (!hasBackgroundGeofencePermission()) return false
-
-    val radius = alarm.geofenceRadiusMeters.coerceIn(8_000f, 15_000f)
-    val geofence = Geofence.Builder()
-      .setRequestId(geofenceKey(alarm.id, alarm.targetStationCode))
-      .setCircularRegion(alarm.geofenceLatitude, alarm.geofenceLongitude, radius)
-      .setExpirationDuration(24 * 60 * 60 * 1000L)
-      .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER)
-      .build()
-
-    val request = GeofencingRequest.Builder()
-      .setInitialTrigger(GeofencingRequest.INITIAL_TRIGGER_ENTER)
-      .addGeofence(geofence)
-      .build()
-
-    val geofencePendingIntent = PendingIntent.getBroadcast(
-      context,
-      ("geo_${alarm.id}").hashCode(),
-      Intent(context, GeofenceAlarmReceiver::class.java).apply {
-        putExtra(EXTRA_ALARM_ID, alarm.id)
-        putExtra(EXTRA_TRAIN_NO, alarm.trainNumber)
-        putExtra(EXTRA_STATION_CODE, alarm.targetStationCode)
-        putExtra(EXTRA_STATION_NAME, alarm.targetStationName)
-      },
-      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
-    )
-
-    return runCatching {
-      geofencingClient.addGeofences(request, geofencePendingIntent)
-    }.isSuccess
+    return false
   }
 
   fun cancel(alarmId: Long, stationCode: String = "") {
@@ -164,12 +116,7 @@ class DestinationAlarmScheduler(private val context: Context) {
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
     alarmManager.cancel(pending)
-    if (stationCode.isNotBlank()) {
-      runCatching { geofencingClient.removeGeofences(listOf(geofenceKey(alarmId, stationCode))) }
-    }
   }
-
-  private fun geofenceKey(alarmId: Long, stationCode: String): String = "railradar_${alarmId}_$stationCode"
 
   private fun buildPendingIntent(
     alarmId: Long,
@@ -276,29 +223,6 @@ class DestinationAlarmReceiver : BroadcastReceiver() {
   }
 }
 
-class GeofenceAlarmReceiver : BroadcastReceiver() {
-  override fun onReceive(context: Context, intent: Intent) {
-    val event = GeofencingEvent.fromIntent(intent) ?: return
-    if (event.hasError()) return
-    if (event.geofenceTransition != Geofence.GEOFENCE_TRANSITION_ENTER) return
-    val alarmId = intent.getLongExtra(DestinationAlarmScheduler.EXTRA_ALARM_ID, 201L)
-    val trainNo = intent.getStringExtra(DestinationAlarmScheduler.EXTRA_TRAIN_NO).orEmpty()
-    val stationCode = intent.getStringExtra(DestinationAlarmScheduler.EXTRA_STATION_CODE).orEmpty()
-    val stationName = intent.getStringExtra(DestinationAlarmScheduler.EXTRA_STATION_NAME).orEmpty()
-    postArrivalWakeNotification(
-      context = context,
-      alarmId = alarmId,
-      trainNo = trainNo,
-      stationCode = stationCode,
-      stationName = stationName,
-      subtitle = "Entered 10 km approach zone for $stationCode. Prepare to alight.",
-    )
-    if (alarmId > 0L) {
-      deactivateAlarmAsync(context, alarmId, goAsync())
-    }
-  }
-}
-
 private fun deactivateAlarmAsync(
   context: Context,
   alarmId: Long,
@@ -331,8 +255,7 @@ class AlarmDismissReceiver : BroadcastReceiver() {
 
 class BootAlarmReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
-    val action = intent.action
-    if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_LOCKED_BOOT_COMPLETED) return
+    if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
     val app = context.applicationContext as? RailRadarApp ?: return
     val pendingResult = goAsync()
     CoroutineScope(Dispatchers.IO).launch {

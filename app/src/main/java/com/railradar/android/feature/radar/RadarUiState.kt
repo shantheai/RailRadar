@@ -56,7 +56,7 @@ data class RadarUiState(
   val dataSourceMode: DataSourceMode = DataSourceMode.SIMULATOR_ACTIVE,
   val lastTelemetryError: String? = null,
   val isOnline: Boolean = true,
-  val lightingMode: LightingMode = LightingMode.NIGHT_CAB,
+  val lightingMode: LightingMode = LightingMode.AUTO_IST,
   val batterySaver30Fps: Boolean = false,
   val customApiEndpoint: String = "",
   val customApiKeyHint: String = "",

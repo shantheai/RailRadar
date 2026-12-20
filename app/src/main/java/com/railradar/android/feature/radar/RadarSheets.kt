@@ -494,7 +494,7 @@ fun OsmCreditsDialog(onDismiss: () -> Unit) {
     title = { Text("Map Data & Attribution") },
     text = {
       Text(
-        "Vector tiles and railway geometry powered by OpenStreetMap contributors and OpenFreeMap. Elevation relief DEM tiles provided by AWS Terrain Tiles (Mapzen/Terrarium). 3D rolling stock and telemetry models rendered offline on device.",
+        "Vector tiles & railway geometry: © OpenStreetMap contributors (ODbL) and OpenFreeMap. Satellite imagery: Tiles © Esri, Maxar, Earthstar Geographics. Elevation relief DEM: AWS Terrain Tiles (Mapzen/Terrarium). Note: Public store distribution of satellite mode requires a licensed imagery key. 3D rolling stock models rendered on device.",
       )
     },
     confirmButton = {

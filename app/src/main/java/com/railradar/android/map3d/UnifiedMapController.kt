@@ -40,6 +40,7 @@ class UnifiedMapController {
   fun detach() {
     webView = null
     isReady = false
+    pendingQueue.clear()
   }
 
   private fun execJs(script: String) {

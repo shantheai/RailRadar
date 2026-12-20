@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -232,9 +233,13 @@ private fun RailRadarRoot(
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
-          val liveIstMinuteBucket = remember(radarState.scrubbedHour) {
-            val now = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Kolkata"))
-            now.hour + now.minute / 60f
+          val liveIstMinuteBucket by produceState(
+            initialValue = currentIstHourFloat(),
+          ) {
+            while (true) {
+              kotlinx.coroutines.delay(60_000L)
+              value = currentIstHourFloat()
+            }
           }
           val ambientHour = radarState.scrubbedHour ?: liveIstMinuteBucket
           RadarMapHost(
@@ -376,4 +381,9 @@ private fun RadarMapHost(
       .fillMaxSize()
       .testTag("radar_map_canvas"),
   )
+}
+
+private fun currentIstHourFloat(): Float {
+  val now = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Kolkata"))
+  return now.hour + now.minute / 60f
 }

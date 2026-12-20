@@ -11,6 +11,4 @@
 
 -dontwarn io.ktor.**
 -dontwarn org.slf4j.**
--keep class org.maplibre.** { *; }
--dontwarn org.maplibre.**
 -keep class androidx.glance.** { *; }

@@ -124,8 +124,8 @@ class PreferencesRepositoryImpl(private val context: Context) : PreferencesRepos
 
   override fun observePreferences(): Flow<UserPreferencesState> =
     context.railRadarDataStore.data.map { prefs ->
-      val modeName = prefs[Keys.LIGHTING_MODE] ?: LightingMode.NIGHT_CAB.name
-      val mode = runCatching { LightingMode.valueOf(modeName) }.getOrDefault(LightingMode.NIGHT_CAB)
+      val modeName = prefs[Keys.LIGHTING_MODE] ?: LightingMode.AUTO_IST.name
+      val mode = runCatching { LightingMode.valueOf(modeName) }.getOrDefault(LightingMode.AUTO_IST)
       val decryptedKey = prefs[Keys.CUSTOM_API_KEY_ENC]?.let { ApiKeyCrypto.decrypt(it) } ?: ""
       val activeTrain = prefs[Keys.ACTIVE_JOURNEY_TRAIN] ?: ""
       val activeDest = prefs[Keys.ACTIVE_JOURNEY_DEST] ?: ""

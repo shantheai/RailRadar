@@ -207,4 +207,51 @@ class ExampleRobolectricTest {
     assertEquals(100, stats.first().onTimePercent)
     dataSource.close()
   }
+
+  @Test
+  fun `audit round 2 regressions - NL diverted late exception, curved regional arcs, map attribution and border cleanup`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val payload = IndiaRailCatalog.loadCatalog(context)
+    assertTrue(
+      "Expected all regional connector links to use multi-point curved polylines instead of 2-point straight lines",
+      payload.trains.none { it.waypoints.size == 2 && it.distanceKm > 50 },
+    )
+
+    val dummyTrain = com.railradar.android.domain.model.LiveTrainTelemetry(
+      trainNumber = "12953",
+      trainName = "Aug Kranti Rajdhani",
+      rakeType = com.railradar.android.domain.model.RakeType.RAJDHANI_LHB,
+      latitude = 21.1,
+      longitude = 79.0,
+      bearingDegrees = 0f,
+      speedKmh = 95,
+      delayMinutes = 22,
+      nextStationCode = "NGP",
+      nextStationEtaMillis = 0L,
+      platformNumber = "1",
+      routeProgressRatio = 0.4f,
+      lastUpdatedMillis = System.currentTimeMillis(),
+      exceptionType = TrainExceptionType.DIVERTED,
+    )
+    val diverted = NaturalLanguageRailQuery.parse("diverted trains", emptyList(), listOf(dummyTrain))
+    assertNotNull("Expected 'diverted trains' NL query to parse", diverted)
+    assertEquals(RadarFilter.EXCEPTIONS, diverted!!.filter)
+    assertEquals(1, diverted.matchedTrains.size)
+
+    val late = NaturalLanguageRailQuery.parse("late trains", emptyList(), listOf(dummyTrain))
+    assertNotNull("Expected 'late trains' NL query to parse", late)
+    assertEquals(RadarFilter.DELAYED, late!!.filter)
+    assertEquals(1, late.matchedTrains.size)
+
+    val exceptionQ = NaturalLanguageRailQuery.parse("exception trains", emptyList(), listOf(dummyTrain))
+    assertNotNull("Expected 'exception trains' NL query to parse", exceptionQ)
+    assertEquals(RadarFilter.EXCEPTIONS, exceptionQ!!.filter)
+
+    val engineHtml = context.assets.open("mapengine/index.html").bufferedReader().use { it.readText() }
+    assertTrue("Expected compliant AttributionControl in mapengine/index.html", engineHtml.contains("AttributionControl"))
+    assertTrue("Expected hand-drawn INDIA_BORDER_COORDS removed", !engineHtml.contains("INDIA_BORDER_COORDS"))
+    assertTrue("Expected initialBootReadySent guard against style-switch revert loop", engineHtml.contains("initialBootReadySent"))
+    assertTrue("Expected threeBuiltRakeType reset on style reload", engineHtml.contains("threeBuiltRakeType = null"))
+    assertTrue("Expected updateTrainsDelta to preserve Halted label", engineHtml.contains("· Halted"))
+  }
 }

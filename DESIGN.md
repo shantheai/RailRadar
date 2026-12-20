@@ -9,8 +9,8 @@ RailRadar pairs an Obsidian Carbon (`#0A0F1A`) railway radar canvas with a live 
 
 ## Colors
 - **Primary Signal Amber (#F59E0B):** Locomotive cab telemetry highlight, route scrubber fill, active railfan camera indicator, and primary CTAs (`#B45309` on light).
-- **Clearance Emerald (#10B981):** On-time aspect, live corridor status dot, and geofence armed state (`#047857` on light).
-- **Obsidian Carbon (#0A0F1A / #111827):** High-contrast railway instrument surfaces eliminating glare and competitor blue/purple chrome.
+- **Clearance Emerald (#10B981):** On-time aspect, live corridor status dot, and active tracking indicator (`#047857` on light).
+- **Obsidian Carbon (#0A0F1A / #111827):** High-contrast railway instrument surfaces eliminating glare on night cab views.
 
 ```yaml
 colors:
@@ -42,7 +42,7 @@ colors:
 ```
 
 ## Typography
-Two font families only: **Plus Jakarta Sans** (600/700) for headings and titles, and **Inter** (400/500/600/700) with tabular numerals (`"tnum" 1`) for speeds, timestamps, berth numbers, and station codes. Three body sizes below the hero: 16px, 14px, 12px.
+Two font families only: **Plus Jakarta Sans** (600/700) for headings and titles, and **Inter** (400/500/600/700) with tabular numerals (`'tnum' on`) for speeds, timestamps, berth numbers, and station codes.
 
 ```yaml
 typography:
@@ -78,7 +78,7 @@ typography:
 ```
 
 ## Layout & Spacing
-Strict 8px spatial rhythm with 16px screen margins and minimum 48dp touch targets across all map buttons, camera toggles, and navigation items.
+Strict 8px spatial rhythm with 16px screen margins and minimum `48px` interactive targets across all map buttons, camera toggles, and navigation items.
 
 ```yaml
 spacing:
@@ -87,12 +87,21 @@ spacing:
   md: 16px
   lg: 24px
   touch-min: 48px
+```
+
+## Shapes
+Consistent rounded geometry tuned for handheld readability over high-detail satellite and vector map surfaces.
+
+```yaml
 rounded:
   sm: 10px
   md: 16px
   lg: 22px
   full: 9999px
 ```
+
+## Elevation & Depth
+Translucent floating cab overlays use 1px hairline strokes instead of heavy drop shadows, preserving contrast over live maps and satellite imagery.
 
 ## Motion
 Damped 3D camera transitions paired with crisp 120ms interactive state transitions honoring `ANIMATOR_DURATION_SCALE`.
@@ -114,22 +123,35 @@ motion:
 ```
 
 ## Components
-Floating cab instrument strips sit on Obsidian Carbon translucent glass with 1px hairline borders, while timetable sheets and corridor lists use solid high-contrast surfaces.
+Floating cab instrument strips sit on translucent glass with 1px hairline borders, while timetable sheets and corridor lists use solid high-contrast surfaces.
 
 ```yaml
 components:
   cab-telemetry-strip:
-    surface: "glass-fill"
-    border: "1px solid glass-stroke"
-    radius: "md"
-    minHeight: "48dp"
+    backgroundColor: "{colors.dark.glass-fill}"
+    textColor: "{colors.dark.on-surface}"
+    typography: "{typography.body-md}"
+    rounded: "{rounded.md}"
+    height: "48px"
   radar-bottom-hub:
-    surface: "surface-elevated"
-    border: "1px solid glass-stroke"
-    radius: "lg"
+    backgroundColor: "{colors.dark.surface-elevated}"
+    textColor: "{colors.dark.on-surface}"
+    typography: "{typography.title-md}"
+    rounded: "{rounded.lg}"
   camera-rail:
-    surface: "glass-fill"
-    activeBackground: "surface-subtle"
-    activeTint: "primary"
-    minHeight: "48dp"
+    backgroundColor: "{colors.dark.glass-fill}"
+    textColor: "{colors.primary}"
+    typography: "{typography.label-sm}"
+    rounded: "{rounded.md}"
+    height: "48px"
 ```
+
+## Voice & Content Strategy
+Concise, factual railway telemetry terminology. Always distinguish live API feeds (`✓ Live`) from simulated or estimated readings (`DEMO · ≈ Est`).
+
+## Do's and Don'ts
+- **Do** use tabular numerals (`tnum`) for speeds, ETAs, delays, and train numbers.
+- **Do** preserve a minimum `48px` touch target for every interactive control.
+- **Do** surface honest `DEMO` / `≈ Est` labels whenever simulated catalog data is displayed.
+- **Don't** suppress map attribution controls required by OpenStreetMap, OpenFreeMap, or imagery providers.
+- **Don't** show non-functional playback controls during live train following.

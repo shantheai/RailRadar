@@ -46,9 +46,10 @@ object NaturalLanguageRailQuery {
     if (q.length < 4 || q.all { it.isDigit() }) return null
 
     val hasIntent = q.contains("fastest") || q.contains("near ") || q.contains(" in ") ||
-      q.contains("delayed") || q.contains("not running") || q.contains("stopped") ||
+      q.contains("delayed") || q.contains("late") || q.contains("not running") || q.contains("stopped") ||
       q.contains("rajdhani") || q.contains("vande") || q.contains("shatabdi") ||
-      q.contains("cancelled") || q.contains("freight")
+      q.contains("cancelled") || q.contains("diverted") || q.contains("exception") ||
+      q.contains("freight") || q.contains("express")
     if (!hasIntent) return null
 
     val filter = when {

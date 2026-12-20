@@ -23,6 +23,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
 
@@ -40,6 +41,10 @@ class JourneyForegroundService : Service() {
       ACTION_STOP -> {
         trackingJob?.cancel()
         geofenceMonitorJob?.cancel()
+        val app = applicationContext as? RailRadarApp
+        serviceScope.launch(Dispatchers.IO) {
+          runCatching { app?.container?.preferencesRepository?.setActiveJourney("", "") }
+        }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
         return START_NOT_STICKY
@@ -54,13 +59,44 @@ class JourneyForegroundService : Service() {
         startOngoingJourneyTracking(trainNumber, destCode)
       }
       else -> {
+        // P0-1.4: Post foreground notification immediately on sticky restart (Android 8+ 5s rule),
+        // then recover active journey from cache or DataStore asynchronously if process was cold-killed.
         val app = applicationContext as? RailRadarApp
         val cached = app?.container?.preferencesRepository?.getCachedActiveJourney()
-        if (app == null || cached == null || cached.first.isBlank()) {
+        if (app == null) {
           stopSelf()
           return START_NOT_STICKY
         }
-        startOngoingJourneyTracking(cached.first, cached.second)
+        if (cached != null && cached.first.isNotBlank()) {
+          startOngoingJourneyTracking(cached.first, cached.second)
+        } else {
+          val scheduler = DestinationAlarmScheduler(this)
+          scheduler.ensureChannel()
+          val placeholder = buildNotification("—", 0, 0, "--", "—")
+          try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+              startForeground(NOTIFICATION_ID, placeholder, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+            } else {
+              startForeground(NOTIFICATION_ID, placeholder)
+            }
+          } catch (_: SecurityException) {
+            stopSelf()
+            return START_NOT_STICKY
+          }
+          serviceScope.launch(Dispatchers.IO) {
+            val prefs = runCatching { app.container.preferencesRepository.observePreferences().first() }.getOrNull()
+            val trainNo = prefs?.activeJourneyTrainNumber.orEmpty()
+            val destCode = prefs?.activeJourneyDestinationCode.orEmpty()
+            kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+              if (trainNo.isBlank()) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+              } else {
+                startOngoingJourneyTracking(trainNo, destCode)
+              }
+            }
+          }
+        }
       }
     }
     return START_STICKY
@@ -230,9 +266,9 @@ class JourneyForegroundService : Service() {
     }
 
     fun stop(context: Context) {
-      context.startService(
-        Intent(context, JourneyForegroundService::class.java).apply { action = ACTION_STOP },
-      )
+      runCatching {
+        context.stopService(Intent(context, JourneyForegroundService::class.java))
+      }
     }
   }
 }

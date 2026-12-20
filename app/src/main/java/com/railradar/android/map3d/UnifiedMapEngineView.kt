@@ -21,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -83,8 +84,20 @@ fun UnifiedMapEngineView(
   var mapReady by remember { mutableStateOf(false) }
   var webViewEpoch by remember { mutableIntStateOf(0) }
   val sentFullTrainSnapshot = remember(webViewEpoch) { mutableStateOf(false) }
-  val lastSentTrainSignatures = remember(webViewEpoch) { HashMap<String, String>(4096) }
+  val lastSentTrainSignatures = remember(webViewEpoch) { mutableStateOf<Map<String, String>>(emptyMap()) }
   val lastSentSelectedTrain = remember(webViewEpoch) { mutableStateOf<String?>(null) }
+
+  // P0-1.1: Always read latest Compose state & callbacks inside WebView JS bridge closures
+  val currentMapStyle by rememberUpdatedState(mapStyle)
+  val currentIsNight by rememberUpdatedState(isNight)
+  val currentAmbientHour by rememberUpdatedState(ambientHour)
+  val currentIsOnline by rememberUpdatedState(isOnline)
+  val currentOnTrainSelected by rememberUpdatedState(onTrainSelected)
+  val currentOnStationSelected by rememberUpdatedState(onStationSelected)
+  val currentOnMapLongPress by rememberUpdatedState(onMapLongPress)
+  val currentOnPassingPlace by rememberUpdatedState(onPassingPlace)
+  val currentOnUserPanStarted by rememberUpdatedState(onUserPanStarted)
+  val currentOnEngineError by rememberUpdatedState(onEngineError)
 
   if (isInspection) {
     Box(modifier = modifier.fillMaxSize())
@@ -155,42 +168,44 @@ fun UnifiedMapEngineView(
           @JavascriptInterface
           fun onMapReady(styleKey: String) {
             post {
-              mapReady = true
-              controller.markReady()
-              controller.setMapStyle(mapStyle, isNight)
-              controller.setAmbientHour(ambientHour)
-              controller.setOnline(isOnline)
+              if (!mapReady) {
+                mapReady = true
+                controller.markReady()
+                controller.setMapStyle(currentMapStyle, currentIsNight)
+                controller.setAmbientHour(currentAmbientHour)
+                controller.setOnline(currentIsOnline)
+              }
             }
           }
 
           @JavascriptInterface
           fun onTrainSelected(trainNumber: String) {
-            post { onTrainSelected(trainNumber) }
+            post { currentOnTrainSelected(trainNumber) }
           }
 
           @JavascriptInterface
           fun onStationSelected(stationCode: String) {
-            post { onStationSelected(stationCode) }
+            post { currentOnStationSelected(stationCode) }
           }
 
           @JavascriptInterface
           fun onMapLongPress(lat: Double, lon: Double) {
-            post { onMapLongPress(GeoPoint(lat, lon)) }
+            post { currentOnMapLongPress(GeoPoint(lat, lon)) }
           }
 
           @JavascriptInterface
           fun onPassingPlace(placeName: String, waterName: String) {
-            post { onPassingPlace(PassingPlaceInfo(placeName.trim(), waterName.trim())) }
+            post { currentOnPassingPlace(PassingPlaceInfo(placeName.trim(), waterName.trim())) }
           }
 
           @JavascriptInterface
           fun onUserPanStarted() {
-            post { onUserPanStarted() }
+            post { currentOnUserPanStarted() }
           }
 
           @JavascriptInterface
           fun onEngineError(message: String) {
-            post { onEngineError(message) }
+            post { currentOnEngineError(message) }
           }
         },
         "RailMapBridge",
@@ -286,34 +301,36 @@ fun UnifiedMapEngineView(
     )
   }
 
-  // P-1: Stream initial full GeoJSON once, then compact per-train coordinate delta arrays
+  // P-1 / P0-1.3: Stream initial full GeoJSON once, then compact per-train coordinate delta arrays
+  // using an immutable signature map snapshot to prevent ConcurrentModificationException across frames.
   LaunchedEffect(mapReady, trains, selectedTrainNumber, webViewEpoch) {
     if (!mapReady) return@LaunchedEffect
-    val countChanged = trains.size != lastSentTrainSignatures.size
+    val previousSigs = lastSentTrainSignatures.value
+    val countChanged = trains.size != previousSigs.size
     val selectionChanged = selectedTrainNumber != lastSentSelectedTrain.value
     if (!sentFullTrainSnapshot.value || countChanged) {
-      val (jsonStr, signatures) = withContext(Dispatchers.Default) {
+      val (jsonStr, nextSigs) = withContext(Dispatchers.Default) {
         val sigs = HashMap<String, String>(trains.size)
         trains.forEach { tr ->
           val isSel = tr.trainNumber == selectedTrainNumber
-          sigs[tr.trainNumber] = "${tr.latitude},${tr.longitude},${tr.bearingDegrees.toInt()},${tr.speedKmh},${tr.isNotRunning},$isSel"
+          sigs[tr.trainNumber] = "${tr.latitude},${tr.longitude},${tr.bearingDegrees.toInt()},${tr.speedKmh},${tr.isNotRunning},${tr.isHalted},$isSel"
         }
         buildTrainsGeoJson(trains, selectedTrainNumber) to sigs
       }
-      lastSentTrainSignatures.clear()
-      lastSentTrainSignatures.putAll(signatures)
+      lastSentTrainSignatures.value = nextSigs
       lastSentSelectedTrain.value = selectedTrainNumber
       sentFullTrainSnapshot.value = true
       val quoted = JSONObject.quote(jsonStr)
       webView.evaluateJavascript("window.RailMapEngine && window.RailMapEngine.setTrains($quoted);", null)
     } else {
-      val deltaPayload = withContext(Dispatchers.Default) {
+      val (deltaPayload, nextSigs) = withContext(Dispatchers.Default) {
         val arr = JSONArray()
+        val updatedSigs = HashMap<String, String>(previousSigs)
         trains.forEach { tr ->
           val isSel = tr.trainNumber == selectedTrainNumber
-          val sig = "${tr.latitude},${tr.longitude},${tr.bearingDegrees.toInt()},${tr.speedKmh},${tr.isNotRunning},$isSel"
-          if (selectionChanged || lastSentTrainSignatures[tr.trainNumber] != sig) {
-            lastSentTrainSignatures[tr.trainNumber] = sig
+          val sig = "${tr.latitude},${tr.longitude},${tr.bearingDegrees.toInt()},${tr.speedKmh},${tr.isNotRunning},${tr.isHalted},$isSel"
+          if (selectionChanged || previousSigs[tr.trainNumber] != sig) {
+            updatedSigs[tr.trainNumber] = sig
             arr.put(
               JSONArray()
                 .put(tr.trainNumber)
@@ -323,12 +340,14 @@ fun UnifiedMapEngineView(
                 .put(tr.speedKmh)
                 .put(if (tr.isNotRunning) 1 else 0)
                 .put(if (isSel) 1 else 0)
-                .put(trainMarkerColor(tr, isSel)),
+                .put(trainMarkerColor(tr, isSel))
+                .put(if (tr.isHalted) 1 else 0),
             )
           }
         }
-        if (arr.length() > 0) arr.toString() else null
+        (if (arr.length() > 0) arr.toString() else null) to updatedSigs
       }
+      lastSentTrainSignatures.value = nextSigs
       lastSentSelectedTrain.value = selectedTrainNumber
       if (deltaPayload != null) {
         val quoted = JSONObject.quote(deltaPayload)

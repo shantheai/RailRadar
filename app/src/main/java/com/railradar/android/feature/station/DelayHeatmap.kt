@@ -27,6 +27,7 @@ import com.railradar.android.domain.model.PunctualityDayStat
 @Composable
 fun DelayHeatmap(
   stats: List<PunctualityDayStat>,
+  isLiveData: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
   val ext = LocalRailRadarColors.current
@@ -58,12 +59,12 @@ fun DelayHeatmap(
           )
           Surface(
             shape = RoundedCornerShape(4.dp),
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+            color = (if (isLiveData) ext.statusOnTime else MaterialTheme.colorScheme.primary).copy(alpha = 0.14f),
           ) {
             Text(
-              text = "DEMO",
+              text = if (isLiveData) "✓ LIVE" else "DEMO",
               style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.primary,
+              color = if (isLiveData) ext.statusOnTime else MaterialTheme.colorScheme.primary,
               modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
             )
           }

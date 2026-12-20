@@ -425,7 +425,12 @@ object IndiaRailCatalog {
               distanceKm = rawKm,
               initialProgressRatio = if (regStopped) 0.0f else (((slot * 0.381966f) + 0.17f) % 0.92f + 0.04f).coerceIn(0.04f, 0.96f),
               defaultDelayMinutes = if (regStopped) 0 else if (slot % 12 == 0) 8 else 0,
-              waypoints = listOf(GeoPoint(stA.latitude, stA.longitude), GeoPoint(stB.latitude, stB.longitude)),
+              waypoints = buildCurvedConnectorArc(
+                start = GeoPoint(stA.latitude, stA.longitude),
+                end = GeoPoint(stB.latitude, stB.longitude),
+                curvature = if (slot % 2 == 0) 0.08 else -0.08,
+                segments = 8,
+              ),
               halts = listOf(
                 SerializedHalt(stA.code, stA.name, stA.regionalName, "--", depTime, 0, "1", 0, 0, stA.latitude, stA.longitude),
                 SerializedHalt(stB.code, stB.name, stB.regionalName, arrTime, "--", 0, "2", rawKm, rawKm / 900, stB.latitude, stB.longitude),
@@ -438,7 +443,42 @@ object IndiaRailCatalog {
       }
     }
 
-    return payload.copy(trains = expanded)
+    val curvedExpanded = expanded.mapIndexed { idx, dto ->
+      if (dto.waypoints.size == 2 && dto.distanceKm > 50) {
+        dto.copy(
+          waypoints = buildCurvedConnectorArc(
+            start = dto.waypoints[0],
+            end = dto.waypoints[1],
+            curvature = if (idx % 2 == 0) 0.08 else -0.08,
+            segments = 8,
+          ),
+        )
+      } else {
+        dto
+      }
+    }
+
+    return payload.copy(trains = curvedExpanded)
+  }
+
+  private fun buildCurvedConnectorArc(
+    start: GeoPoint,
+    end: GeoPoint,
+    curvature: Double,
+    segments: Int,
+  ): List<GeoPoint> {
+    val dLat = end.latitude - start.latitude
+    val dLon = end.longitude - start.longitude
+    val ctrlLat = (start.latitude + end.latitude) / 2.0 + (-dLon * curvature)
+    val ctrlLon = (start.longitude + end.longitude) / 2.0 + (dLat * curvature)
+    return (0..segments).map { i ->
+      val t = i.toDouble() / segments
+      val oneMinus = 1.0 - t
+      GeoPoint(
+        latitude = oneMinus * oneMinus * start.latitude + 2 * oneMinus * t * ctrlLat + t * t * end.latitude,
+        longitude = oneMinus * oneMinus * start.longitude + 2 * oneMinus * t * ctrlLon + t * t * end.longitude,
+      )
+    }
   }
 
   private fun readAssetCatalog(context: Context, assetName: String): BundledCatalogPayload? {
