@@ -54,6 +54,10 @@ data class ExploreUiState(
   val lastMysteryFeedback: String? = null,
   val photoArchive: List<RailPhotoItem> = RailwayStoriesAndArchive.photoArchiveCatalog,
   val selectedPhotoCategory: PhotoCategory = PhotoCategory.ALL,
+  val photoSearchQuery: String = "",
+  val liveSearchPhotos: List<RailPhotoItem> = emptyList(),
+  val isSearchingPhotos: Boolean = false,
+  val photoSearchStatus: String? = null,
   val activePhotoModal: RailPhotoItem? = null,
   val selectedDelayDayIndex: Int = LocalDate.now(ZoneId.of("Asia/Kolkata")).dayOfWeek.value - 1,
   val delayCompareByDay: List<Pair<String, Int>> = listOf(
@@ -195,6 +199,55 @@ class ExploreViewModel(
       } finally {
         hydrationInFlight = false
       }
+    }
+  }
+
+  fun onPhotoSearchQueryChanged(query: String) {
+    _uiState.update { it.copy(photoSearchQuery = query, photoSearchStatus = null) }
+  }
+
+  fun searchMorePhotos(queryOverride: String? = null) {
+    val raw = (queryOverride ?: _uiState.value.photoSearchQuery).trim()
+    if (raw.isBlank()) {
+      _uiState.update { it.copy(photoSearchStatus = "Enter a locomotive, bridge, or station name") }
+      return
+    }
+    val enrichedQuery = if (raw.contains("india", ignoreCase = true) || raw.contains("rail", ignoreCase = true)) {
+      raw
+    } else {
+      "$raw Indian Railways"
+    }
+    _uiState.update {
+      it.copy(
+        photoSearchQuery = raw,
+        isSearchingPhotos = true,
+        photoSearchStatus = null,
+      )
+    }
+    viewModelScope.launch {
+      val fetched = container.photoClient.searchPhotos(enrichedQuery, limit = 10)
+      _uiState.update { state ->
+        state.copy(
+          liveSearchPhotos = fetched,
+          isSearchingPhotos = false,
+          photoSearchStatus = if (fetched.isEmpty()) {
+            "No online Wikimedia photos found for \"$raw\" (check internet or try another term)"
+          } else {
+            "Found ${fetched.size} CC-licensed photos from Wikimedia Commons"
+          },
+        )
+      }
+    }
+  }
+
+  fun clearPhotoSearch() {
+    _uiState.update {
+      it.copy(
+        photoSearchQuery = "",
+        liveSearchPhotos = emptyList(),
+        isSearchingPhotos = false,
+        photoSearchStatus = null,
+      )
     }
   }
 

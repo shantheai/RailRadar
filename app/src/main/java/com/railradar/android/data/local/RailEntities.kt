@@ -127,3 +127,12 @@ data class MysteryProgressEntity(
   val isSolved: Boolean,
   val attemptsUsed: Int,
 )
+
+@Entity(tableName = "saved_bookmarks")
+data class SavedBookmarkEntity(
+  @PrimaryKey val bookmarkKey: String,
+  val itemType: String, // "TRAIN" | "STATION"
+  val codeOrNumber: String,
+  val label: String,
+  val savedAtMillis: Long,
+)

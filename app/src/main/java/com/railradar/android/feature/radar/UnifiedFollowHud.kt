@@ -964,6 +964,10 @@ fun NetworkTimeScrubberBar(
   scrubbedHour: Float?,
   onScrubHour: (Float) -> Unit,
   onResetLive: () -> Unit,
+  isPlaying: Boolean = false,
+  speedMult: Int = 60,
+  onTogglePlay: () -> Unit = {},
+  onSelectSpeed: (Int) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val ext = LocalRailRadarColors.current
@@ -1005,6 +1009,54 @@ fun NetworkTimeScrubberBar(
           activeTrackColor = MaterialTheme.colorScheme.primary,
         ),
       )
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Surface(
+          onClick = onTogglePlay,
+          shape = RoundedCornerShape(10.dp),
+          color = if (isPlaying) MaterialTheme.colorScheme.primary else ext.surfaceElevated,
+          border = BorderStroke(1.dp, ext.glassStroke),
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("map_time_play_toggle"),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Icon(
+              imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+              contentDescription = if (isPlaying) "Pause time playback" else "Play time playback",
+              tint = if (isPlaying) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.size(16.dp),
+            )
+            Text(
+              text = if (isPlaying) "Pause" else "Play",
+              style = MaterialTheme.typography.labelSmall,
+              color = if (isPlaying) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+            )
+          }
+        }
+        listOf(1, 10, 60, 300).forEach { mult ->
+          val active = speedMult == mult
+          Surface(
+            onClick = { onSelectSpeed(mult) },
+            shape = RoundedCornerShape(10.dp),
+            color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else ext.surfaceElevated,
+            border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else ext.glassStroke),
+            modifier = Modifier.minimumInteractiveComponentSize().testTag("map_time_speed_${mult}x"),
+          ) {
+            Text(
+              text = "${mult}x",
+              style = TelemetryNumericStyle.copy(fontSize = 11.sp),
+              color = if (active) MaterialTheme.colorScheme.primary else ext.onSurfaceMuted,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            )
+          }
+        }
+      }
     }
   }
 }

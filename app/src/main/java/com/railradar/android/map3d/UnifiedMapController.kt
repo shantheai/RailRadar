@@ -43,6 +43,14 @@ class UnifiedMapController {
     pendingQueue.clear()
   }
 
+  fun detachIf(view: WebView) {
+    if (webView === view) {
+      webView = null
+      isReady = false
+      pendingQueue.clear()
+    }
+  }
+
   private fun execJs(script: String) {
     val view = webView
     if (view != null && isReady) {
@@ -54,6 +62,15 @@ class UnifiedMapController {
 
   fun setMapStyle(style: RealMapStyle, isNight: Boolean) {
     execJs("window.RailMapEngine && window.RailMapEngine.setMapStyle(${JSONObject.quote(style.jsKey)}, $isNight);")
+  }
+
+  fun setSatelliteProvider(provider: String) {
+    val safe = if (provider.equals("ESRI", ignoreCase = true)) "ESRI" else "EOX"
+    execJs("window.RailMapEngine && window.RailMapEngine.setSatelliteProvider(${JSONObject.quote(safe)});")
+  }
+
+  fun setStationDelays(delaysJson: String) {
+    execJs("window.RailMapEngine && window.RailMapEngine.setStationDelays(${JSONObject.quote(delaysJson)});")
   }
 
   fun setOnline(isOnline: Boolean) {

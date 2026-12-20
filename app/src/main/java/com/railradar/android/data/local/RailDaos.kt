@@ -142,4 +142,13 @@ interface PassportDao {
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsertMysteryProgress(progress: MysteryProgressEntity)
+
+  @Query("SELECT * FROM saved_bookmarks ORDER BY savedAtMillis DESC")
+  fun observeBookmarks(): Flow<List<SavedBookmarkEntity>>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertBookmark(bookmark: SavedBookmarkEntity)
+
+  @Query("DELETE FROM saved_bookmarks WHERE bookmarkKey = :key")
+  suspend fun deleteBookmark(key: String)
 }

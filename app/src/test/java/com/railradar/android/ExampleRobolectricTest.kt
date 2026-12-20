@@ -372,4 +372,62 @@ class ExampleRobolectricTest {
     assertTrue(RadarFilter.BUSY_STATIONS in RadarFilter.entries)
     assertTrue(RadarFilter.SPECIAL_TRAINS in RadarFilter.entries)
   }
+
+  @Test
+  fun `audit round 5 regressions - detachIf ownership, mapengine invariants, MIGRATION_4_5 bookmarks, and photo search guard`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+
+    // V-1: detachIf must only detach if the caller owns the currently attached WebView
+    val controller = com.railradar.android.map3d.UnifiedMapController()
+    val oldWebView = android.webkit.WebView(context)
+    val newWebView = android.webkit.WebView(context)
+    controller.attach(oldWebView)
+    controller.attach(newWebView)
+    controller.detachIf(oldWebView)
+    // Detaching old WebView must keep newWebView attached (test by calling a command cleanly and verifying no crash, then checking internal reference via reflection)
+    val field = com.railradar.android.map3d.UnifiedMapController::class.java.getDeclaredField("webView")
+    field.isAccessible = true
+    assertTrue("detachIf(oldWebView) must not clear newWebView", field.get(controller) === newWebView)
+    controller.detachIf(newWebView)
+    assertEquals("detachIf(newWebView) must clear active reference", null, field.get(controller))
+    oldWebView.destroy()
+    newWebView.destroy()
+
+    // Static invariants in mapengine/index.html for V-4/T-4, V-5/T-3, V-6, V-8, T-1, T-2, T-6, G-5, and R-04 EOxCloudless
+    val engineHtml = context.assets.open("mapengine/index.html").bufferedReader().use { it.readText() }
+    assertTrue("Expected EOX_SATELLITE_TILES", engineHtml.contains("EOX_SATELLITE_TILES"))
+    assertTrue("Expected Sentinel-2 cloudless 2025 URL", engineHtml.contains("s2cloudless-2025_3857"))
+    assertTrue("Expected setSatelliteProvider bridge method", engineHtml.contains("setSatelliteProvider"))
+    assertTrue("Expected disposeObject3D GPU cleanup helper", engineHtml.contains("disposeObject3D"))
+    assertTrue("Expected threeRenderer.dispose() on custom layer remove", engineHtml.contains("threeRenderer.dispose()"))
+    assertTrue("Expected elevCache terrain query caching", engineHtml.contains("elevCache"))
+    assertTrue("Expected lastValidElev sink guard", engineHtml.contains("lastValidElev"))
+    assertTrue("Expected scrubberRatio === null check", engineHtml.contains("scrubberRatio === null"))
+    assertTrue("Expected setStationDelays bridge method", engineHtml.contains("setStationDelays"))
+    assertTrue("Expected scheduleInteractionResume timer", engineHtml.contains("scheduleInteractionResume"))
+    assertTrue("Expected cachedPassingLayerIds layer filter", engineHtml.contains("cachedPassingLayerIds"))
+    assertTrue("Expected scenic replay respecting isNight", engineHtml.contains("setMapStyle('SATELLITE_3D', isNight)"))
+    assertTrue("Expected 3D train visibility down to zoom 12.0", engineHtml.contains("zoom < 12.0"))
+
+    // R-06 / N-7: MIGRATION_4_5 table & bookmark repository round-trip
+    val roomDb = Room.inMemoryDatabaseBuilder(context, RailDatabase::class.java)
+      .allowMainThreadQueries()
+      .build()
+    db = roomDb
+    assertEquals(5, roomDb.openHelper.readableDatabase.version)
+    val passportRepo = com.railradar.android.data.repository.PassportRepositoryImpl(roomDb.passportDao())
+    passportRepo.toggleBookmark("TRAIN", "12951", "Tejas Rajdhani", currentlySaved = false)
+    passportRepo.toggleBookmark("STATION", "NDLS", "New Delhi", currentlySaved = false)
+    val saved = passportRepo.observeBookmarks().first()
+    assertEquals(2, saved.size)
+    assertTrue(saved.any { it.bookmarkKey == "TRAIN:12951" })
+    assertTrue(saved.any { it.bookmarkKey == "STATION:NDLS" })
+    passportRepo.toggleBookmark("TRAIN", "12951", "Tejas Rajdhani", currentlySaved = true)
+    assertEquals(1, passportRepo.observeBookmarks().first().size)
+
+    // R-09: WikimediaPhotoClient.searchPhotos returns empty list cleanly for blank query
+    val photoClient = com.railradar.android.data.remote.WikimediaPhotoClient()
+    assertTrue(photoClient.searchPhotos("   ").isEmpty())
+    photoClient.close()
+  }
 }

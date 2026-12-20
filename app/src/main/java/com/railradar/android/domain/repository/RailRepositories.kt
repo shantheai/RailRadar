@@ -32,6 +32,15 @@ data class UserPreferencesState(
   val showRegionalNames: Boolean = true,
   val activeJourneyTrainNumber: String = "",
   val activeJourneyDestinationCode: String = "",
+  val satelliteProvider: String = "EOX", // "EOX" (CC BY 4.0) | "ESRI" (Dev-only)
+)
+
+data class SavedBookmark(
+  val bookmarkKey: String,
+  val itemType: String, // "TRAIN" | "STATION"
+  val codeOrNumber: String,
+  val label: String,
+  val savedAtMillis: Long,
 )
 
 sealed interface SyncOutcome {
@@ -73,6 +82,8 @@ interface PassportRepository {
   suspend fun toggleAlarm(alarmId: Long, active: Boolean)
   suspend fun deleteAlarm(alarmId: Long)
   suspend fun getActiveAlarms(): List<DestinationAlarm>
+  fun observeBookmarks(): Flow<List<SavedBookmark>>
+  suspend fun toggleBookmark(itemType: String, codeOrNumber: String, label: String, currentlySaved: Boolean)
 }
 
 interface PreferencesRepository {
@@ -84,4 +95,5 @@ interface PreferencesRepository {
   suspend fun markInitialLocationRequested()
   suspend fun setShowRegionalNames(enabled: Boolean)
   suspend fun setActiveJourney(trainNumber: String, destinationCode: String)
+  suspend fun setSatelliteProvider(provider: String)
 }

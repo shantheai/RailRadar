@@ -17,8 +17,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -46,17 +48,30 @@ import com.railradar.android.core.designsystem.LocalRailRadarColors
 import com.railradar.android.core.designsystem.StationCodeChip
 import com.railradar.android.core.designsystem.TactileFilterPill
 import com.railradar.android.core.designsystem.TelemetryNumericStyle
+import com.railradar.android.core.geo.Haversine
 import com.railradar.android.domain.model.DataSourceMode
+import com.railradar.android.domain.model.LiveTrainTelemetry
 import com.railradar.android.domain.model.PunctualityDayStat
 import com.railradar.android.domain.model.StationBoardEntry
 import com.railradar.android.domain.model.StationInfo
 import com.railradar.android.domain.model.TrainExceptionType
+import com.railradar.android.domain.repository.SavedBookmark
+import java.util.Locale
+import kotlin.math.roundToInt
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+@Immutable
+data class PassingTrainRow(
+  val train: LiveTrainTelemetry,
+  val distanceKm: Double,
+)
 
 @Immutable
 data class StationBoardUiState(
@@ -64,8 +79,11 @@ data class StationBoardUiState(
   val stationQuery: String = "",
   val selectedStationCode: String = "NDLS",
   val windowHours: Int = 4,
+  val boardMode: String = "STOPPING", // "STOPPING" | "PASSING"
   val entries: List<StationBoardEntry> = emptyList(),
+  val passingTrains: List<PassingTrainRow> = emptyList(),
   val heatmap: List<PunctualityDayStat> = emptyList(),
+  val savedBookmarks: List<SavedBookmark> = emptyList(),
   val showRegionalNames: Boolean = true,
   val isLiveData: Boolean = false,
   val isLoading: Boolean = true,
@@ -84,12 +102,15 @@ data class StationBoardUiState(
     }
 }
 
+@OptIn(FlowPreview::class)
 class StationBoardViewModel(
   private val container: RailRadarContainer,
 ) : ViewModel() {
 
   private val _uiState = MutableStateFlow(StationBoardUiState())
   val uiState: StateFlow<StationBoardUiState> = _uiState.asStateFlow()
+
+  private var latestLiveTrains: List<LiveTrainTelemetry> = emptyList()
 
   init {
     viewModelScope.launch {
@@ -98,14 +119,53 @@ class StationBoardViewModel(
         container.stationRepository.observeStations(),
         container.preferencesRepository.observePreferences(),
         container.trainRepository.observeDataSourceMode(),
-      ) { stations, prefs, mode ->
-        Triple(stations, prefs.showRegionalNames, mode == DataSourceMode.LIVE_API_CONNECTED)
-      }.collect { (stations, showRegional, isLive) ->
-        _uiState.update { it.copy(stations = stations, showRegionalNames = showRegional, isLiveData = isLive) }
+        container.passportRepository.observeBookmarks(),
+      ) { stations, prefs, mode, bookmarks ->
+        StationMeta(stations, prefs.showRegionalNames, mode == DataSourceMode.LIVE_API_CONNECTED, bookmarks)
+      }.collect { meta ->
+        _uiState.update { state ->
+          val passing = computePassingTrains(
+            stationCode = state.selectedStationCode,
+            stations = meta.stations,
+            stoppingNumbers = state.entries.map { it.trainNumber }.toSet(),
+            liveTrains = latestLiveTrains,
+          )
+          state.copy(
+            stations = meta.stations,
+            showRegionalNames = meta.showRegional,
+            isLiveData = meta.isLive,
+            savedBookmarks = meta.bookmarks,
+            passingTrains = passing,
+          )
+        }
       }
+    }
+    viewModelScope.launch {
+      container.trainRepository.observeLiveTrains()
+        .sample(2000L)
+        .collect { live ->
+          latestLiveTrains = live
+          _uiState.update { state ->
+            state.copy(
+              passingTrains = computePassingTrains(
+                stationCode = state.selectedStationCode,
+                stations = state.stations,
+                stoppingNumbers = state.entries.map { it.trainNumber }.toSet(),
+                liveTrains = live,
+              ),
+            )
+          }
+        }
     }
     loadBoard("NDLS", 4)
   }
+
+  private data class StationMeta(
+    val stations: List<StationInfo>,
+    val showRegional: Boolean,
+    val isLive: Boolean,
+    val bookmarks: List<SavedBookmark>,
+  )
 
   fun onStationQueryChanged(query: String) {
     _uiState.update { it.copy(stationQuery = query) }
@@ -119,6 +179,43 @@ class StationBoardViewModel(
     loadBoard(_uiState.value.selectedStationCode, hours)
   }
 
+  fun selectBoardMode(mode: String) {
+    _uiState.update { it.copy(boardMode = mode) }
+  }
+
+  fun toggleStationBookmark(station: StationInfo) {
+    val key = "STATION:${station.code.uppercase()}"
+    val saved = _uiState.value.savedBookmarks.any { it.bookmarkKey == key }
+    viewModelScope.launch {
+      container.passportRepository.toggleBookmark(
+        itemType = "STATION",
+        codeOrNumber = station.code,
+        label = station.name,
+        currentlySaved = saved,
+      )
+    }
+  }
+
+  private fun computePassingTrains(
+    stationCode: String,
+    stations: List<StationInfo>,
+    stoppingNumbers: Set<String>,
+    liveTrains: List<LiveTrainTelemetry>,
+  ): List<PassingTrainRow> {
+    val st = stations.firstOrNull { it.code == stationCode } ?: return emptyList()
+    return liveTrains
+      .asSequence()
+      .filter { !it.isNotRunning && it.trainNumber !in stoppingNumbers }
+      .map { tr ->
+        val distKm = Haversine.distanceMeters(st.latitude, st.longitude, tr.latitude, tr.longitude) / 1000.0
+        PassingTrainRow(tr, distKm)
+      }
+      .filter { it.distanceKm <= 30.0 }
+      .sortedBy { it.distanceKm }
+      .take(25)
+      .toList()
+  }
+
   private fun loadBoard(stationCode: String, windowHours: Int) {
     viewModelScope.launch {
       _uiState.update {
@@ -130,10 +227,16 @@ class StationBoardViewModel(
       }
       val board = container.stationRepository.getStationBoard(stationCode, windowHours)
       val heatmap = container.stationRepository.getSevenDayPunctuality(stationCode)
-      _uiState.update {
-        it.copy(
+      _uiState.update { state ->
+        state.copy(
           entries = board,
           heatmap = heatmap,
+          passingTrains = computePassingTrains(
+            stationCode = stationCode,
+            stations = state.stations,
+            stoppingNumbers = board.map { it.trainNumber }.toSet(),
+            liveTrains = latestLiveTrains,
+          ),
           isLoading = false,
         )
       }
@@ -174,24 +277,46 @@ fun StationBoardScreen(
       verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
       Row(
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        Text(
-          text = "Live station board",
-          style = MaterialTheme.typography.headlineLarge,
-          color = MaterialTheme.colorScheme.onSurface,
-        )
-        Surface(
-          shape = MaterialTheme.shapes.extraSmall,
-          color = (if (state.isLiveData) ext.statusOnTime else MaterialTheme.colorScheme.primary).copy(alpha = 0.14f),
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          modifier = Modifier.weight(1f),
         ) {
           Text(
-            text = if (state.isLiveData) "✓ LIVE" else "DEMO · ≈ EST",
-            style = MaterialTheme.typography.labelSmall,
-            color = if (state.isLiveData) ext.statusOnTime else MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            text = "Live station board",
+            style = MaterialTheme.typography.headlineLarge,
+            color = MaterialTheme.colorScheme.onSurface,
           )
+          Surface(
+            shape = MaterialTheme.shapes.extraSmall,
+            color = (if (state.isLiveData) ext.statusOnTime else MaterialTheme.colorScheme.primary).copy(alpha = 0.14f),
+          ) {
+            Text(
+              text = if (state.isLiveData) "✓ LIVE" else "DEMO · ≈ EST",
+              style = MaterialTheme.typography.labelSmall,
+              color = if (state.isLiveData) ext.statusOnTime else MaterialTheme.colorScheme.primary,
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+          }
+        }
+        if (selectedStation != null) {
+          val isBookmarked = state.savedBookmarks.any {
+            it.bookmarkKey == "STATION:${selectedStation.code.uppercase()}"
+          }
+          IconButton(
+            onClick = { viewModel.toggleStationBookmark(selectedStation) },
+            modifier = Modifier.testTag("station_bookmark_button"),
+          ) {
+            Icon(
+              imageVector = if (isBookmarked) Icons.Filled.Star else Icons.Outlined.StarBorder,
+              contentDescription = if (isBookmarked) "Remove station bookmark" else "Bookmark station",
+              tint = if (isBookmarked) MaterialTheme.colorScheme.primary else ext.onSurfaceMuted,
+            )
+          }
         }
       }
       if (selectedStation != null) {
@@ -256,17 +381,36 @@ fun StationBoardScreen(
 
     Spacer(Modifier.height(10.dp))
 
-    Row(
-      modifier = Modifier.padding(horizontal = 16.dp),
+    LazyRow(
+      contentPadding = PaddingValues(horizontal = 16.dp),
       horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically,
     ) {
-      listOf(2, 4, 8).forEach { hours ->
+      item(key = "mode_stopping") {
         TactileFilterPill(
-          label = "${hours}h window",
-          selected = state.windowHours == hours,
-          onClick = { viewModel.selectWindowHours(hours) },
-          modifier = Modifier.testTag("window_${hours}h_pill"),
+          label = "Stopping (${state.entries.size})",
+          selected = state.boardMode == "STOPPING",
+          onClick = { viewModel.selectBoardMode("STOPPING") },
+          modifier = Modifier.testTag("station_tab_stopping"),
         )
+      }
+      item(key = "mode_passing") {
+        TactileFilterPill(
+          label = "Passing (${state.passingTrains.size})",
+          selected = state.boardMode == "PASSING",
+          onClick = { viewModel.selectBoardMode("PASSING") },
+          modifier = Modifier.testTag("station_tab_passing"),
+        )
+      }
+      if (state.boardMode == "STOPPING") {
+        items(listOf(2, 4, 8), key = { "win_$it" }) { hours ->
+          TactileFilterPill(
+            label = "${hours}h",
+            selected = state.windowHours == hours,
+            onClick = { viewModel.selectWindowHours(hours) },
+            modifier = Modifier.testTag("window_${hours}h_pill"),
+          )
+        }
       }
     }
 
@@ -281,16 +425,137 @@ fun StationBoardScreen(
 
     Spacer(Modifier.height(12.dp))
 
+    val currentAvgDelay = if (state.entries.isNotEmpty()) {
+      state.entries.map { it.delayMinutes.coerceAtLeast(0) }.average().roundToInt()
+    } else {
+      0
+    }
+    val usualAvgDelay = if (state.heatmap.isNotEmpty()) {
+      state.heatmap.map { it.averageDelayMinutes.coerceAtLeast(0) }.average().roundToInt()
+    } else {
+      0
+    }
+    val delayDeltaVsUsual = currentAvgDelay - usualAvgDelay
+
     LazyColumn(
       contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
       modifier = Modifier.fillMaxSize(),
     ) {
+      if (state.entries.isNotEmpty() || state.heatmap.isNotEmpty()) {
+        item(key = "delay_vs_usual") {
+          Surface(
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("delay_vs_usual_chip"),
+            shape = MaterialTheme.shapes.small,
+            color = (if (delayDeltaVsUsual <= 2) ext.statusOnTime else ext.statusMinorDelay).copy(alpha = 0.12f),
+            border = BorderStroke(
+              1.dp,
+              (if (delayDeltaVsUsual <= 2) ext.statusOnTime else ext.statusMinorDelay).copy(alpha = 0.35f),
+            ),
+          ) {
+            val deltaLabel = when {
+              delayDeltaVsUsual > 0 -> "+${delayDeltaVsUsual}m slower than usual"
+              delayDeltaVsUsual < 0 -> "${delayDeltaVsUsual}m faster than usual"
+              else -> "on par with usual"
+            }
+            Text(
+              text = "Avg delay +${currentAvgDelay}m vs usual +${usualAvgDelay}m · $deltaLabel",
+              style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+              color = if (delayDeltaVsUsual <= 2) ext.statusOnTime else ext.statusMinorDelay,
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+          }
+        }
+      }
+
       item(key = "heatmap") {
         DelayHeatmap(stats = state.heatmap, isLiveData = state.isLiveData)
       }
 
-      if (!state.isLoading && state.entries.isEmpty()) {
+      if (state.boardMode == "PASSING") {
+        if (state.passingTrains.isEmpty()) {
+          item(key = "passing_empty") {
+            Surface(
+              modifier = Modifier.fillMaxWidth(),
+              shape = MaterialTheme.shapes.medium,
+              color = ext.surfaceElevated,
+              border = BorderStroke(1.dp, ext.glassStroke),
+            ) {
+              Text(
+                text = "No non-stopping corridor trains currently detected within 30 km of ${state.selectedStationCode}.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = ext.onSurfaceMuted,
+                modifier = Modifier.padding(16.dp),
+              )
+            }
+          }
+        } else {
+          items(state.passingTrains, key = { "pass_${it.train.trainNumber}" }) { row ->
+            val tr = row.train
+            Surface(
+              onClick = { onInspectTrain(tr.trainNumber) },
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("passing_train_row_${tr.trainNumber}"),
+              shape = MaterialTheme.shapes.medium,
+              color = ext.surfaceElevated,
+              border = BorderStroke(1.dp, ext.glassStroke),
+            ) {
+              Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    Text(
+                      text = tr.trainNumber,
+                      style = TelemetryNumericStyle.copy(fontWeight = FontWeight.Bold),
+                      color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                      text = "PASSING",
+                      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                      color = ext.statusOnTime,
+                    )
+                  }
+                  DelaySignalBadge(delayMinutes = tr.delayMinutes)
+                }
+                Text(
+                  text = tr.trainName,
+                  style = MaterialTheme.typography.titleSmall,
+                  color = MaterialTheme.colorScheme.onSurface,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                  Text(
+                    text = String.format(Locale.US, "%.1f km from %s · hdg %d°", row.distanceKm, state.selectedStationCode, tr.bearingDegrees.roundToInt()),
+                    style = TelemetryNumericStyle,
+                    color = ext.onSurfaceMuted,
+                  )
+                  Text(
+                    text = "${tr.speedKmh} km/h",
+                    style = TelemetryNumericStyle.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary,
+                  )
+                }
+              }
+            }
+          }
+        }
+      } else if (!state.isLoading && state.entries.isEmpty()) {
         item(key = "empty") {
           Surface(
             modifier = Modifier.fillMaxWidth(),

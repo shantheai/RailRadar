@@ -186,6 +186,13 @@ fun RadarScreen(
     }
   }
 
+  // V-2: Ensure JS follow loop & soundscape always stop whenever Kotlin leaves 3D scene mode
+  LaunchedEffect(state.is3DSceneActive) {
+    if (!state.is3DSceneActive) {
+      mapController.exitFollowMode(keepSelected = state.selectedTrainNumber != null)
+    }
+  }
+
   LaunchedEffect(state.is3DSceneActive, state.liveWeather) {
     if (state.is3DSceneActive) {
       mapController.setWeatherEffect(state.liveWeather.fogDensity, state.liveWeather.rainIntensity)
@@ -377,6 +384,10 @@ fun RadarScreen(
             scrubbedHour = state.scrubbedHour,
             onScrubHour = viewModel::setScrubbedHour,
             onResetLive = viewModel::resetToLiveIst,
+            isPlaying = state.isMapTimePlaying,
+            speedMult = state.mapTimeSpeedMult,
+            onTogglePlay = viewModel::toggleMapTimePlay,
+            onSelectSpeed = viewModel::setMapTimeSpeed,
           )
         }
 
@@ -548,7 +559,7 @@ fun RadarScreen(
             modifier = Modifier.padding(end = 12.dp, bottom = 6.dp),
           ) {
             Text(
-              text = "© OpenStreetMap · OpenFreeMap",
+              text = "© OSM · EOxCloudless",
               style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
               color = ext.onSurfaceMuted,
               modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -1137,6 +1148,29 @@ fun RadarScreen(
                         Text("Daily Mystery", maxLines = 1)
                       }
                     }
+                    if (state.savedBookmarks.isNotEmpty()) {
+                      Text(
+                        text = "Saved Bookmarks (${state.savedBookmarks.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                      )
+                      LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(state.savedBookmarks, key = { it.bookmarkKey }) { bm ->
+                          TactileFilterPill(
+                            label = "${if (bm.itemType == "STATION") "STN" else "TRN"} · ${bm.codeOrNumber}",
+                            selected = false,
+                            onClick = {
+                              if (bm.itemType == "STATION") {
+                                onOpenStationBoard(bm.codeOrNumber)
+                              } else {
+                                viewModel.selectTrain(bm.codeOrNumber, lockFollow = true, enter3D = true)
+                              }
+                            },
+                            modifier = Modifier.testTag("bookmark_chip_${bm.bookmarkKey}"),
+                          )
+                        }
+                      }
+                    }
                   }
                 }
               }
@@ -1259,6 +1293,15 @@ fun RadarScreen(
         onScheduleAlarm = viewModel::scheduleArrivalAlarm,
         onLogJourney = viewModel::logSelectedTrainToPassport,
         onLogCustomJourney = viewModel::logCustomJourney,
+        isBookmarked = state.selectedTrain?.let { tr ->
+          state.savedBookmarks.any { it.bookmarkKey == "TRAIN:${tr.trainNumber.uppercase()}" }
+        } ?: false,
+        onToggleBookmark = {
+          state.selectedTrain?.let { tr ->
+            viewModel.toggleBookmark("TRAIN", tr.trainNumber, tr.trainName)
+          }
+        },
+        allTrains = state.allTrains,
         modifier = Modifier.align(Alignment.BottomCenter),
       )
     }
@@ -1279,7 +1322,11 @@ fun RadarScreen(
     RadarFilterBottomSheet(
       selectedFilter = state.selectedFilter,
       allTrains = state.allTrains,
+      minSpeedKmh = state.minSpeedFilterKmh,
+      movingOnly = state.movingOnlyFilter,
       onSelectFilter = viewModel::onFilterSelected,
+      onMinSpeedChange = viewModel::setMinSpeedFilter,
+      onMovingOnlyChange = viewModel::setMovingOnlyFilter,
       onOpenAllLiveTrains = { showAllLiveTrainsSheet = true },
       onDismiss = { viewModel.openFilterSheet(false) },
     )
@@ -1318,13 +1365,16 @@ fun RadarScreen(
       lightingMode = state.lightingMode,
       batterySaver30Fps = state.batterySaver30Fps,
       showRegionalNames = state.showRegionalNames,
+      satelliteProvider = state.satelliteProvider,
       customApiEndpoint = state.customApiEndpoint,
       customApiKeyHint = state.customApiKeyHint,
       hasCustomApiKey = state.hasCustomApiKey,
       apiConfigError = state.apiConfigError,
       onSelectLighting = viewModel::setLightingMode,
+      onSelectSatelliteProvider = viewModel::setSatelliteProvider,
       onToggleBatterySaver = viewModel::setBatterySaver30Fps,
       onToggleRegionalNames = viewModel::setShowRegionalNames,
+      onExportOpenData = { viewModel.exportOpenDataJson(context) },
       onSaveApi = viewModel::saveCustomApi,
       onSyncNow = viewModel::syncCacheNow,
       onDismiss = { viewModel.openSettings(false) },

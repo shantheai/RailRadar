@@ -86,9 +86,16 @@ class RadarViewModel(
   val uiEvents: SharedFlow<RadarUiEvent> = _uiEvents.asSharedFlow()
 
   private val selectedFilter = MutableStateFlow(RadarFilter.ALL)
+  private val minSpeedFilterFlow = MutableStateFlow(0)
+  private val movingOnlyFilterFlow = MutableStateFlow(false)
   private val scrubbedHourFlow = MutableStateFlow<Float?>(null)
+  private val isMapTimePlayingFlow = MutableStateFlow(false)
+  private val mapTimeSpeedMultFlow = MutableStateFlow(60)
   private val searchQueryFlow = MutableStateFlow("")
   private val routeDistancesCache = ConcurrentHashMap<String, Pair<List<GeoPoint>, DoubleArray>>()
+  private data class RouteBounds(val minLat: Double, val maxLat: Double, val minLon: Double, val maxLon: Double)
+  private val routeBoundsCache = ConcurrentHashMap<String, RouteBounds>()
+  @Volatile
   private var lastUserPoint: GeoPoint? = null
   private var preFollowMapStyle: RealMapStyle = RealMapStyle.STREET_ATLAS
   private val istZone = ZoneId.of("Asia/Kolkata")
@@ -97,16 +104,45 @@ class RadarViewModel(
     container.trainRepository.observeLiveTrains().sample(300L),
     selectedFilter,
     scrubbedHourFlow,
-  ) { allTrains, filter, scrubHour ->
+    minSpeedFilterFlow,
+    movingOnlyFilterFlow,
+  ) { allTrains, filter, scrubHour, minSpd, movingOnly ->
     val timeShifted = applyTimeScrub(allTrains, scrubHour)
-    applyRadarFilter(timeShifted, filter)
+    applyRadarFilter(timeShifted, filter, minSpd, movingOnly)
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
 
   init {
     loadCorridorsAndRoutes()
     observeThrottledStreams()
     observePassportJourneys()
+    observeBookmarks()
     observeDebouncedSearch()
+    observeMapTimePlayback()
+  }
+
+  private fun observeBookmarks() {
+    viewModelScope.launch {
+      container.passportRepository.observeBookmarks().collect { list ->
+        _uiState.update { it.copy(savedBookmarks = list) }
+      }
+    }
+  }
+
+  private fun observeMapTimePlayback() {
+    viewModelScope.launch {
+      while (true) {
+        kotlinx.coroutines.delay(250L)
+        if (isMapTimePlayingFlow.value) {
+          val mult = mapTimeSpeedMultFlow.value.coerceIn(1, 300)
+          val base = scrubbedHourFlow.value ?: currentIstHourFloat()
+          // Advance simulated IST clock proportional to speed multiplier
+          val deltaHours = (0.25f * mult) / 3600f
+          val next = (base + deltaHours) % 24f
+          scrubbedHourFlow.value = next
+          _uiState.update { it.copy(scrubbedHour = next) }
+        }
+      }
+    }
   }
 
   private fun observeDebouncedSearch() {
@@ -179,6 +215,20 @@ class RadarViewModel(
         val verified = IndiaRailCatalog.isTrainVerifiedTrack(entity.trainNumber)
         routes[entity.trainNumber] = poly
         routeDistancesCache[entity.trainNumber] = poly to cum
+        if (poly.size >= 2) {
+          var minLat = Double.MAX_VALUE
+          var maxLat = -Double.MAX_VALUE
+          var minLon = Double.MAX_VALUE
+          var maxLon = -Double.MAX_VALUE
+          for (i in poly.indices) {
+            val pt = poly[i]
+            if (pt.latitude < minLat) minLat = pt.latitude
+            if (pt.latitude > maxLat) maxLat = pt.latitude
+            if (pt.longitude < minLon) minLon = pt.longitude
+            if (pt.longitude > maxLon) maxLon = pt.longitude
+          }
+          routeBoundsCache[entity.trainNumber] = RouteBounds(minLat, maxLat, minLon, maxLon)
+        }
         val key = "${entity.corridorId}_${entity.electrification}"
         val existing = uniqueCorridors[key]
         if ((existing == null || (verified && !existing.isVerifiedTrack)) && poly.size >= 2) {
@@ -211,9 +261,11 @@ class RadarViewModel(
         bundle to filter
       }.combine(container.networkMonitor.isOnline) { (bundle, filter), online ->
         val scrubHour = scrubbedHourFlow.value
+        val minSpd = minSpeedFilterFlow.value
+        val movingOnly = movingOnlyFilterFlow.value
         val (filtered, enrichedAll, delayMap, nearMe) = withContext(Dispatchers.Default) {
           val shiftedAll = applyTimeScrub(bundle.allTrains, scrubHour)
-          val f = applyRadarFilter(shiftedAll, filter)
+          val f = applyRadarFilter(shiftedAll, filter, minSpd, movingOnly)
           val dMap = HashMap<String, Int>(bundle.stations.size)
           val delayBuckets = HashMap<String, MutableList<Int>>()
           shiftedAll.forEach { tr ->
@@ -247,6 +299,8 @@ class RadarViewModel(
             stations = bundle.stations,
             stationDelays = delayMap,
             selectedFilter = filter,
+            minSpeedFilterKmh = minSpd,
+            movingOnlyFilter = movingOnly,
             selectedTrainDetail = updatedDetail,
             crossingAlert = crossing,
             nearMeSummary = nearMe,
@@ -255,6 +309,7 @@ class RadarViewModel(
             isOnline = online,
             lightingMode = bundle.prefs.lightingMode,
             batterySaver30Fps = bundle.prefs.batterySaver30Fps,
+            satelliteProvider = bundle.prefs.satelliteProvider,
             customApiEndpoint = bundle.prefs.customApiEndpoint,
             customApiKeyHint = bundle.prefs.customApiKeyHint,
             hasCustomApiKey = bundle.prefs.hasCustomApiKey,
@@ -274,7 +329,18 @@ class RadarViewModel(
   private fun applyRadarFilter(
     allTrains: List<LiveTrainTelemetry>,
     filter: RadarFilter,
-  ): List<LiveTrainTelemetry> = allTrains.filteredBy(filter)
+    minSpeedKmh: Int = 0,
+    movingOnly: Boolean = false,
+  ): List<LiveTrainTelemetry> {
+    var list = allTrains.filteredBy(filter)
+    if (movingOnly) {
+      list = list.filter { !it.isNotRunning && !it.isHalted && it.speedKmh > 0 }
+    }
+    if (minSpeedKmh > 0) {
+      list = list.filter { it.speedKmh >= minSpeedKmh }
+    }
+    return list
+  }
 
   private fun recomputeDynamicHalts(
     detail: com.railradar.android.domain.model.TrainDetail,
@@ -333,15 +399,16 @@ class RadarViewModel(
 
     var minTrackMeters = Double.MAX_VALUE
     val bboxDeg = (radiusKm.coerceAtLeast(50) / 111.0) + 1.0
-    routeDistancesCache.values.forEach { (poly, cum) ->
+    // N-3: Prefilter routes with cached bounding box instead of scanning every polyline vertex
+    routeDistancesCache.forEach { (trainNo, pair) ->
+      val (poly, cum) = pair
       if (poly.size >= 2) {
-        var intersectsBbox = false
-        for (i in poly.indices) {
-          val p = poly[i]
-          if (abs(p.latitude - userPoint.latitude) <= bboxDeg && abs(p.longitude - userPoint.longitude) <= bboxDeg) {
-            intersectsBbox = true
-            break
-          }
+        val b = routeBoundsCache[trainNo]
+        val intersectsBbox = if (b != null) {
+          userPoint.latitude in (b.minLat - bboxDeg)..(b.maxLat + bboxDeg) &&
+            userPoint.longitude in (b.minLon - bboxDeg)..(b.maxLon + bboxDeg)
+        } else {
+          true
         }
         if (intersectsBbox) {
           val proj = TrackInterpolator.projectPointOntoPolyline(poly, cum, userPoint.latitude, userPoint.longitude)
@@ -698,8 +765,51 @@ class RadarViewModel(
   }
 
   fun resetToLiveIst() {
+    isMapTimePlayingFlow.value = false
     scrubbedHourFlow.value = null
-    _uiState.update { it.copy(scrubbedHour = null) }
+    _uiState.update { it.copy(scrubbedHour = null, isMapTimePlaying = false) }
+  }
+
+  fun toggleMapTimePlay() {
+    val next = !isMapTimePlayingFlow.value
+    isMapTimePlayingFlow.value = next
+    if (next && scrubbedHourFlow.value == null) {
+      val nowHr = currentIstHourFloat()
+      scrubbedHourFlow.value = nowHr
+      _uiState.update { it.copy(scrubbedHour = nowHr, isMapTimePlaying = true, mapTimeSpeedMult = mapTimeSpeedMultFlow.value) }
+    } else {
+      _uiState.update { it.copy(isMapTimePlaying = next, mapTimeSpeedMult = mapTimeSpeedMultFlow.value) }
+    }
+  }
+
+  fun setMapTimeSpeed(speedMult: Int) {
+    val clamped = speedMult.coerceIn(1, 300)
+    mapTimeSpeedMultFlow.value = clamped
+    _uiState.update { it.copy(mapTimeSpeedMult = clamped) }
+  }
+
+  fun setMinSpeedFilter(minSpeedKmh: Int) {
+    val clamped = minSpeedKmh.coerceIn(0, 140)
+    minSpeedFilterFlow.value = clamped
+    _uiState.update { it.copy(minSpeedFilterKmh = clamped) }
+  }
+
+  fun setMovingOnlyFilter(enabled: Boolean) {
+    movingOnlyFilterFlow.value = enabled
+    _uiState.update { it.copy(movingOnlyFilter = enabled) }
+  }
+
+  fun toggleBookmark(itemType: String, codeOrNumber: String, label: String) {
+    val key = "${itemType.uppercase()}:${codeOrNumber.uppercase()}"
+    val saved = _uiState.value.savedBookmarks.any { it.bookmarkKey == key }
+    viewModelScope.launch {
+      container.passportRepository.toggleBookmark(itemType, codeOrNumber, label, saved)
+      _uiState.update {
+        it.copy(
+          statusBannerMessage = if (saved) "Removed $codeOrNumber from bookmarks" else "Saved $codeOrNumber to bookmarks",
+        )
+      }
+    }
   }
 
   fun startScenicReplay(landmark: RailwayLandmark) {
@@ -997,6 +1107,64 @@ class RadarViewModel(
 
   fun setShowRegionalNames(enabled: Boolean) {
     viewModelScope.launch { container.preferencesRepository.setShowRegionalNames(enabled) }
+  }
+
+  fun setSatelliteProvider(provider: String) {
+    viewModelScope.launch {
+      container.preferencesRepository.setSatelliteProvider(provider)
+      _uiState.update {
+        it.copy(
+          statusBannerMessage = if (provider.equals("ESRI", ignoreCase = true)) {
+            "Switched to Esri World Imagery (Dev-only)"
+          } else {
+            "Switched to EOxCloudless Sentinel-2 (CC BY 4.0)"
+          },
+        )
+      }
+    }
+  }
+
+  fun exportOpenDataJson(context: android.content.Context) {
+    viewModelScope.launch(Dispatchers.IO) {
+      val snap = _uiState.value
+      val root = org.json.JSONObject()
+      root.put("app", "RailRadar")
+      root.put("stationCount", snap.stations.size)
+      root.put("trainCount", snap.allTrains.size)
+      val stArr = org.json.JSONArray()
+      snap.stations.forEach { st ->
+        stArr.put(
+          org.json.JSONObject()
+            .put("code", st.code)
+            .put("name", st.name)
+            .put("regionalName", st.regionalName)
+            .put("zone", st.zone)
+            .put("lat", st.latitude)
+            .put("lon", st.longitude),
+        )
+      }
+      root.put("stations", stArr)
+      val file = java.io.File(context.cacheDir, "railradar_open_data.json")
+      file.writeText(root.toString(2))
+      val uri = androidx.core.content.FileProvider.getUriForFile(
+        context,
+        "${context.packageName}.fileprovider",
+        file,
+      )
+      val share = Intent(Intent.ACTION_SEND).apply {
+        type = "application/json"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        putExtra(Intent.EXTRA_SUBJECT, "RailRadar Open-Data Catalog (${snap.stations.size} stations)")
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+      withContext(Dispatchers.Main) {
+        runCatching {
+          context.startActivity(Intent.createChooser(share, "Export open-data JSON"))
+        }.onFailure {
+          _uiState.update { st -> st.copy(statusBannerMessage = "Unable to open share sheet") }
+        }
+      }
+    }
   }
 
   fun saveCustomApi(endpoint: String, apiKey: String) {

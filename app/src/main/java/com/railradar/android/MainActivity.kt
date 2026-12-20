@@ -381,6 +381,7 @@ private fun RadarMapHost(
       radarViewModel.showStatusBanner(err)
     },
     attributionBottomOffsetPx = attribBottomPx,
+    satelliteProvider = radarState.satelliteProvider,
     modifier = Modifier
       .fillMaxSize()
       .testTag("radar_map_canvas"),

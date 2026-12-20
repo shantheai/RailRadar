@@ -197,6 +197,7 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
         lastApiPollMillis = now
         if (!isValidHttpsUrl(apiEndpoint)) {
           _lastError.value = "Live telemetry endpoint must use https://"
+          remoteSnapshot = emptyMap()
           activeMode = DataSourceMode.SIMULATOR_ACTIVE
         } else {
           val fetchResult = runCatching {
@@ -233,16 +234,19 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
               }
               activeMode = DataSourceMode.LIVE_API_CONNECTED
             } else {
+              remoteSnapshot = emptyMap()
               activeMode = DataSourceMode.SIMULATOR_ACTIVE
             }
           }.onFailure { err ->
             _lastError.value = err.message ?: "Live telemetry request failed"
+            remoteSnapshot = emptyMap()
             activeMode = DataSourceMode.SIMULATOR_ACTIVE
           }
         }
       } else {
         if (apiEndpoint.isBlank()) {
           _lastError.value = null
+          remoteSnapshot = emptyMap()
         }
         activeMode = when {
           !isOnline -> DataSourceMode.OFFLINE_DEAD_RECKONING
@@ -253,7 +257,7 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
 
       val isLiveConnected = activeMode == DataSourceMode.LIVE_API_CONNECTED
       val frame = corridors.map { corridor ->
-        val remote = remoteSnapshot[corridor.train.trainNumber]
+        val remote = if (isLiveConnected) remoteSnapshot[corridor.train.trainNumber] else null
         val exceptionType = remote?.exceptionType?.let {
           runCatching { TrainExceptionType.valueOf(it) }.getOrNull()
         } ?: corridor.exceptionType

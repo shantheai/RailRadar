@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Search
@@ -31,12 +32,15 @@ import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -550,21 +554,110 @@ fun ExploreScreen(
         }
 
         ExploreSection.PHOTO_ARCHIVE -> {
-          item(key = "archive_filters") {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              items(PhotoCategory.entries, key = { it.name }) { category ->
-                TactileFilterPill(
-                  label = category.label,
-                  selected = state.selectedPhotoCategory == category,
-                  onClick = { viewModel.selectPhotoCategory(category) },
-                  modifier = Modifier.testTag("photo_cat_${category.name.lowercase()}"),
+          item(key = "archive_live_search") {
+            Surface(
+              modifier = Modifier.fillMaxWidth(),
+              shape = MaterialTheme.shapes.medium,
+              color = ext.surfaceElevated,
+              border = BorderStroke(1.dp, ext.glassStroke),
+            ) {
+              Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Text(
+                  text = "Search Wikimedia Commons (CC-BY-SA online)",
+                  style = MaterialTheme.typography.titleSmall,
                 )
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  OutlinedTextField(
+                    value = state.photoSearchQuery,
+                    onValueChange = viewModel::onPhotoSearchQueryChanged,
+                    placeholder = { Text("WAP-7, Pamban Bridge, CSMT...") },
+                    leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    trailingIcon = {
+                      if (state.photoSearchQuery.isNotEmpty() || state.liveSearchPhotos.isNotEmpty()) {
+                        IconButton(onClick = viewModel::clearPhotoSearch) {
+                          Icon(Icons.Outlined.Close, contentDescription = "Clear photo search", modifier = Modifier.size(18.dp))
+                        }
+                      }
+                    },
+                    singleLine = true,
+                    modifier = Modifier
+                      .weight(1f)
+                      .testTag("photo_archive_search_input"),
+                  )
+                  Button(
+                    onClick = { viewModel.searchMorePhotos() },
+                    enabled = !state.isSearchingPhotos,
+                    modifier = Modifier
+                      .heightIn(min = 48.dp)
+                      .testTag("photo_archive_search_button"),
+                  ) {
+                    Text("Search")
+                  }
+                }
+                if (state.isSearchingPhotos) {
+                  LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                state.photoSearchStatus?.let { status ->
+                  Text(
+                    text = status,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (state.liveSearchPhotos.isNotEmpty()) ext.statusOnTime else ext.onSurfaceMuted,
+                  )
+                }
               }
             }
           }
 
-          val visiblePhotos = state.photoArchive.filter {
-            state.selectedPhotoCategory == PhotoCategory.ALL || it.category == state.selectedPhotoCategory
+          if (state.liveSearchPhotos.isNotEmpty()) {
+            item(key = "live_results_header") {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = "Live results (${state.liveSearchPhotos.size})",
+                  style = MaterialTheme.typography.titleSmall,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+                TextButton(
+                  onClick = viewModel::clearPhotoSearch,
+                  modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                  Text("Show curated")
+                }
+              }
+            }
+          }
+
+          if (state.liveSearchPhotos.isEmpty()) {
+            item(key = "archive_filters") {
+              LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(PhotoCategory.entries, key = { it.name }) { category ->
+                  TactileFilterPill(
+                    label = category.label,
+                    selected = state.selectedPhotoCategory == category,
+                    onClick = { viewModel.selectPhotoCategory(category) },
+                    modifier = Modifier.testTag("photo_cat_${category.name.lowercase()}"),
+                  )
+                }
+              }
+            }
+          }
+
+          val visiblePhotos = if (state.liveSearchPhotos.isNotEmpty()) {
+            state.liveSearchPhotos
+          } else {
+            state.photoArchive.filter {
+              state.selectedPhotoCategory == PhotoCategory.ALL || it.category == state.selectedPhotoCategory
+            }
           }
           items(visiblePhotos, key = { it.id }) { item ->
             Surface(

@@ -23,6 +23,7 @@ import com.railradar.android.domain.model.TracksideSpotterSummary
 import com.railradar.android.domain.model.TrainDetail
 import com.railradar.android.domain.model.WeatherSnapshot
 import com.railradar.android.domain.model.WindowSeatSide
+import com.railradar.android.domain.repository.SavedBookmark
 import com.railradar.android.map3d.CorridorTrackLine
 
 @Immutable
@@ -60,6 +61,8 @@ data class RadarUiState(
   val activeScenicReplay: RailwayLandmark? = null,
   val tracksideSpotter: TracksideSpotterSummary? = null,
   val scrubbedHour: Float? = null,
+  val isMapTimePlaying: Boolean = false,
+  val mapTimeSpeedMult: Int = 1,
   val showTimeScrubber: Boolean = false,
   val showPassportOverlay: Boolean = false,
   val showDelayOverlay: Boolean = false,
@@ -69,6 +72,10 @@ data class RadarUiState(
   val isOnline: Boolean = true,
   val lightingMode: LightingMode = LightingMode.AUTO_IST,
   val batterySaver30Fps: Boolean = false,
+  val satelliteProvider: String = "EOX",
+  val savedBookmarks: List<SavedBookmark> = emptyList(),
+  val minSpeedFilterKmh: Int = 0,
+  val movingOnlyFilter: Boolean = false,
   val customApiEndpoint: String = "",
   val customApiKeyHint: String = "",
   val hasCustomApiKey: Boolean = false,

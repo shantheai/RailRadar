@@ -40,6 +40,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -109,7 +110,11 @@ fun RadarBrandEmblem(modifier: Modifier = Modifier) {
 fun RadarFilterBottomSheet(
   selectedFilter: RadarFilter,
   allTrains: List<LiveTrainTelemetry>,
+  minSpeedKmh: Int = 0,
+  movingOnly: Boolean = false,
   onSelectFilter: (RadarFilter) -> Unit,
+  onMinSpeedChange: (Int) -> Unit = {},
+  onMovingOnlyChange: (Boolean) -> Unit = {},
   onOpenAllLiveTrains: () -> Unit = {},
   onDismiss: () -> Unit,
 ) {
@@ -195,6 +200,41 @@ fun RadarFilterBottomSheet(
             }
           }
         }
+      }
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text("Moving trains only", style = MaterialTheme.typography.titleSmall)
+          Text("Hide halted and not-running rakes", style = MaterialTheme.typography.bodySmall, color = ext.onSurfaceMuted)
+        }
+        Switch(
+          checked = movingOnly,
+          onCheckedChange = onMovingOnlyChange,
+          modifier = Modifier.testTag("filter_moving_only_switch"),
+        )
+      }
+      Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Text("Minimum speed", style = MaterialTheme.typography.titleSmall)
+          Text(
+            text = if (minSpeedKmh == 0) "Any" else "≥ $minSpeedKmh km/h",
+            style = TelemetryNumericStyle,
+            color = MaterialTheme.colorScheme.primary,
+          )
+        }
+        Slider(
+          value = minSpeedKmh.toFloat(),
+          onValueChange = { onMinSpeedChange(((it / 10f).toInt()) * 10) },
+          valueRange = 0f..140f,
+          steps = 13,
+          modifier = Modifier.testTag("filter_min_speed_slider"),
+        )
       }
       Spacer(Modifier.height(8.dp))
     }
@@ -344,13 +384,16 @@ fun TelemetrySettingsBottomSheet(
   lightingMode: LightingMode,
   batterySaver30Fps: Boolean,
   showRegionalNames: Boolean,
+  satelliteProvider: String = "EOX",
   customApiEndpoint: String,
   customApiKeyHint: String,
   hasCustomApiKey: Boolean,
   apiConfigError: String?,
   onSelectLighting: (LightingMode) -> Unit,
+  onSelectSatelliteProvider: (String) -> Unit = {},
   onToggleBatterySaver: (Boolean) -> Unit,
   onToggleRegionalNames: (Boolean) -> Unit,
+  onExportOpenData: () -> Unit = {},
   onSaveApi: (String, String) -> Unit,
   onSyncNow: () -> Unit,
   onDismiss: () -> Unit,
@@ -420,6 +463,34 @@ fun TelemetrySettingsBottomSheet(
         Switch(checked = showRegionalNames, onCheckedChange = onToggleRegionalNames)
       }
 
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Satellite 3D imagery source", style = MaterialTheme.typography.titleSmall)
+        val satOptions = listOf(
+          "EOX" to "EOxCloudless (CC BY)",
+          "ESRI" to "Esri (Dev-only)",
+        )
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+          satOptions.forEachIndexed { idx, (code, label) ->
+            SegmentedButton(
+              selected = satelliteProvider.equals(code, ignoreCase = true),
+              onClick = { onSelectSatelliteProvider(code) },
+              shape = SegmentedButtonDefaults.itemShape(index = idx, count = satOptions.size),
+              label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+              modifier = Modifier.testTag("sat_provider_${code.lowercase()}"),
+            )
+          }
+        }
+        Text(
+          text = if (satelliteProvider.equals("ESRI", ignoreCase = true)) {
+            "Warning: Anonymous Esri tiles are for dev testing only — not for Play Store release."
+          } else {
+            "Play-safe Sentinel-2 cloudless (CC BY 4.0) by EOX IT Services GmbH."
+          },
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+
       OutlinedTextField(
         value = endpointInput,
         onValueChange = { endpointInput = it },
@@ -461,6 +532,16 @@ fun TelemetrySettingsBottomSheet(
         Text("Check telemetry endpoint health")
       }
 
+      OutlinedButton(
+        onClick = onExportOpenData,
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(min = 48.dp)
+          .testTag("export_open_data_button"),
+      ) {
+        Text("Export open-data station catalog (JSON)")
+      }
+
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -491,10 +572,14 @@ fun TelemetrySettingsBottomSheet(
 fun OsmCreditsDialog(onDismiss: () -> Unit) {
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("Map Data & Attribution") },
+    title = { Text("Map Data, Credits & Licenses") },
     text = {
       Text(
-        "Vector tiles & railway geometry: © OpenStreetMap contributors (ODbL) and OpenFreeMap. Satellite imagery: Tiles © Esri, Maxar, Earthstar Geographics. DEV LICENSE WARNING: Anonymous Esri World Imagery is enabled for development testing only — public Play Store distribution requires switching to a licensed ArcGIS / imagery key. Elevation relief DEM: AWS Terrain Tiles (Mapzen/Terrarium) with flat fallback. 3D rolling stock models rendered on device.",
+        "Vector tiles & railway geometry: © OpenStreetMap contributors (ODbL) and OpenFreeMap.\n\n" +
+          "Default Satellite 3D imagery: Sentinel-2 cloudless – https://s2maps.eu by EOX IT Services GmbH (CC BY 4.0, contains modified Copernicus Sentinel data 2025).\n\n" +
+          "Optional dev-only imagery: Tiles © Esri, Maxar, Earthstar Geographics (switch back to EOxCloudless before public distribution).\n\n" +
+          "Elevation relief DEM: AWS Terrain Tiles (Mapzen/Terrarium) with flat fallback.\n\n" +
+          "Live weather: Open-Meteo (CC BY 4.0). Photos: Wikimedia Commons (CC BY-SA / Public Domain). 3D rolling stock models rendered procedurally on device.",
       )
     },
     confirmButton = {

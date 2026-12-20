@@ -40,6 +40,8 @@
 (function () {
   'use strict';
 
+  const EOX_SATELLITE_TILES =
+    'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/{z}/{y}/{x}.jpg';
   const ESRI_SATELLITE_TILES =
     'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
   const AWS_TERRARIUM_TILES =
@@ -81,6 +83,7 @@
   // Runtime state
   let map = null;
   let currentStyleKey = bootParams.get('style') || 'STREET_ATLAS'; // 'SATELLITE_3D' | 'STREET_ATLAS' | 'TERRAIN_3D'
+  let satelliteProvider = (bootParams.get('satProvider') || 'EOX').toUpperCase() === 'ESRI' ? 'ESRI' : 'EOX';
   let isNight = bootParams.has('night') ? bootParams.get('night') === 'true' : false;
   let ambientHour = bootParams.has('hour') ? (parseFloat(bootParams.get('hour')) || 12.0) : 12.0;
   let showPassportOverlay = false;
@@ -92,6 +95,11 @@
   let lastGoodStyle = null;
   let demDisabledFallback = false;
   let isUserInteracting = false;
+  let interactionResumeTimer = null;
+  let cachedPassingLayerIds = null;
+  const elevCache = new Map();
+  let lastValidElev = 0;
+  let lastValidElevAtMs = 0;
   let followRafId = null;
   let lastFollowRafMs = 0;
   let camCurLat = null;
@@ -374,6 +382,7 @@
         console.warn('Could not load OpenFreeMap or fallback overlay for satellite hybrid:', e);
       }
 
+      const isEsri = satelliteProvider === 'ESRI';
       composed = {
         version: 8,
         name: 'RailRadar Satellite Hybrid 3D',
@@ -382,10 +391,12 @@
         sources: {
           'esri-satellite': {
             type: 'raster',
-            tiles: [ESRI_SATELLITE_TILES],
+            tiles: [isEsri ? ESRI_SATELLITE_TILES : EOX_SATELLITE_TILES],
             tileSize: 256,
-            maxzoom: 19,
-            attribution: 'Tiles © Esri, Maxar, Earthstar Geographics · © OpenStreetMap contributors · OpenFreeMap'
+            maxzoom: isEsri ? 19 : 15,
+            attribution: isEsri
+              ? 'Tiles © Esri, Maxar, Earthstar Geographics (Dev-only) · © OpenStreetMap contributors · OpenFreeMap'
+              : 'Sentinel-2 cloudless – https://s2maps.eu by EOX IT Services GmbH (CC BY 4.0, Copernicus Sentinel 2025) · © OpenStreetMap contributors'
           },
           'terrarium': {
             type: 'raster-dem',
@@ -981,10 +992,31 @@
     }
   }
 
+  // T-2: Recursively dispose geometries & non-shared materials to prevent WebGL VRAM leaks on rake rebuild/remove
+  function disposeObject3D(obj) {
+    if (!obj) return;
+    obj.traverse(function (node) {
+      if (node.geometry && typeof node.geometry.dispose === 'function') {
+        try { node.geometry.dispose(); } catch (e) {}
+      }
+      if (node.material) {
+        const mats = Array.isArray(node.material) ? node.material : [node.material];
+        for (let i = 0; i < mats.length; i++) {
+          const m = mats[i];
+          if (m && typeof m.dispose === 'function') {
+            try { m.dispose(); } catch (e) {}
+          }
+        }
+      }
+    });
+  }
+
   function buildRakeIntoGroup(targetGroup, rakeType, variantKey, coachCountOverride) {
     const meshes = [];
     while (targetGroup.children.length > 0) {
-      targetGroup.remove(targetGroup.children[0]);
+      const child = targetGroup.children[0];
+      targetGroup.remove(child);
+      disposeObject3D(child);
     }
     const pal = createRakePalette(rakeType);
     const totalCars = coachCountOverride || pal.coaches;
@@ -1223,6 +1255,10 @@
         threeRenderer.autoClear = false;
       },
       onRemove: function () {
+        if (threeScene) disposeObject3D(threeScene);
+        if (threeRenderer && typeof threeRenderer.dispose === 'function') {
+          try { threeRenderer.dispose(); } catch (e) {}
+        }
         threeCoachMeshes = [];
         threeBuiltRakeType = null;
         threeBuiltVariant = null;
@@ -1238,10 +1274,10 @@
       render: function (gl, options) {
         if (!threeRenderer || !threeScene || !threeCamera || !map) return;
 
-        // Only draw 3D train when zoomed in close enough OR actively following/replaying
+        // V-4 / T-4: Keep 3D train visible down to zoom 12.0 (covers MAP camera preset at 12.8) with smooth scale transition
         const zoom = map.getZoom();
         const activeTarget = getActive3DTrainState();
-        if (!activeTarget || zoom < 13.0) {
+        if (!activeTarget || zoom < 12.0) {
           threeTrainGroup.visible = false;
           if (threeWorld) threeWorld.group.visible = false;
           if (threeOncomingGroup) threeOncomingGroup.visible = false;
@@ -1302,7 +1338,10 @@
           buildArticulatedTrain(rake, variant);
         }
 
-        const visualScale = zoom < 15.0 ? (2.0 - (zoom - 13.0) * 0.40) : (1.20 - Math.min(0.22, (zoom - 15.0) * 0.08));
+        // T-4 / V-4: Smooth scale ramp from zoom 12.0..15.0 so switching to MAP view stays readable without popping
+        const visualScale = zoom < 13.0
+          ? (0.55 + (zoom - 12.0) * 1.45)
+          : (zoom < 15.0 ? (2.0 - (zoom - 13.0) * 0.40) : (1.20 - Math.min(0.22, (zoom - 15.0) * 0.08)));
 
         const leadElev = queryRealTerrainElevation(activeTarget.lon, activeTarget.lat);
         const originMerc = maplibregl.MercatorCoordinate.fromLngLat([activeTarget.lon, activeTarget.lat], leadElev);
@@ -1497,7 +1536,8 @@
         // --- Live 3D Oncoming Train Crossing Animation on adjacent parallel track (+5.4 m) ---
         if (oncomingTrain && threeOncomingGroup) {
           const closingMps = ((activeTarget.speedKmh || 80) + (oncomingTrain.speedKmh || 80)) / 3.6;
-          if (!scrubberRatio) {
+          // V-6: Use strict null check so scrubber parked at 0.0 still pauses oncoming train
+          if (scrubberRatio === null) {
             oncomingTrain.distanceM -= closingMps * dtSec;
             if (oncomingTrain.distanceM < -240) {
               oncomingTrain = null;
@@ -1603,13 +1643,29 @@
     return best;
   }
 
+  // T-3 & V-5: 100 ms grid-bucketed elevation cache + 1.5s hold of last valid non-zero elevation to prevent DEM-load dives
   function queryRealTerrainElevation(lon, lat) {
-    if (!map || typeof map.queryTerrainElevation !== 'function') return 0;
+    if (!map || typeof map.queryTerrainElevation !== 'function') return lastValidElev;
+    const now = performance.now();
+    const key = Math.round(lon * 5000) + ':' + Math.round(lat * 5000);
+    const cached = elevCache.get(key);
+    if (cached && (now - cached.t) < 120) {
+      return cached.v;
+    }
     try {
-      const e = map.queryTerrainElevation([lon, lat], { exaggerated: true });
-      return (typeof e === 'number' && isFinite(e)) ? e : 0;
+      const raw = map.queryTerrainElevation([lon, lat], { exaggerated: true });
+      let val = (typeof raw === 'number' && isFinite(raw)) ? raw : null;
+      if (val === null || (val === 0 && lastValidElev > 5 && (now - lastValidElevAtMs) < 1500)) {
+        val = (cached ? cached.v : lastValidElev);
+      } else if (val > 0) {
+        lastValidElev = val;
+        lastValidElevAtMs = now;
+      }
+      if (elevCache.size > 400) elevCache.clear();
+      elevCache.set(key, { v: val, t: now });
+      return val;
     } catch (err) {
-      return 0;
+      return cached ? cached.v : lastValidElev;
     }
   }
 
@@ -1662,7 +1718,7 @@
         zoom = 15.0; pitch = 56.0; bearing = (target.bearing + 32.0) % 360.0;
         break;
       case 'MAP':
-        zoom = 12.2; pitch = 24.0; bearing = 0.0;
+        zoom = 12.8; pitch = 24.0; bearing = 0.0;
         break;
     }
     if (immediate || camCurLat === null || camCurLon === null) {
@@ -1727,7 +1783,20 @@
     try {
       const px = map.project([target.lon, target.lat]);
       const bbox = [[px.x - 95, px.y - 95], [px.x + 95, px.y + 95]];
-      const features = map.queryRenderedFeatures(bbox);
+      // G-5: Query only label/place/waterway layers instead of scanning every layer on the map
+      if (!cachedPassingLayerIds) {
+        const layers = (map.getStyle() && map.getStyle().layers) || [];
+        cachedPassingLayerIds = layers.filter(function (l) {
+          const sl = l['source-layer'] || '';
+          const lid = (l.id || '').toLowerCase();
+          return sl === 'place' || sl === 'waterway' || sl === 'water_name' ||
+            lid.includes('label_village') || lid.includes('label_town') || lid.includes('label_city') ||
+            lid.includes('place_') || lid.includes('water_name') || lid.includes('waterway');
+        }).map(function (l) { return l.id; });
+      }
+      const features = cachedPassingLayerIds.length > 0
+        ? map.queryRenderedFeatures(bbox, { layers: cachedPassingLayerIds })
+        : [];
 
       let foundPlace = '';
       let foundWater = '';
@@ -1787,6 +1856,7 @@
     map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
 
     map.on('style.load', function () {
+      cachedPassingLayerIds = null;
       attachRailLayersAnd3D();
     });
 
@@ -1874,10 +1944,20 @@
       }
     });
 
+    function scheduleInteractionResume() {
+      if (!isFollowActive && !isReplayActive) return;
+      if (interactionResumeTimer) clearTimeout(interactionResumeTimer);
+      interactionResumeTimer = setTimeout(function () {
+        isUserInteracting = false;
+        interactionResumeTimer = null;
+      }, 250);
+    }
+
     map.on('dragstart', function (e) {
       if (e && e.originalEvent) {
         // v7-2: Inside 3D follow or replay, pause camera auto-lock while user drags/orbits WITHOUT ejecting the 3D HUD
         if (isFollowActive || isReplayActive) {
+          if (interactionResumeTimer) { clearTimeout(interactionResumeTimer); interactionResumeTimer = null; }
           isUserInteracting = true;
           return;
         }
@@ -1890,9 +1970,15 @@
         window.RailAudioEngine.ensureContext();
       }
       if (isFollowActive || isReplayActive) {
+        if (interactionResumeTimer) { clearTimeout(interactionResumeTimer); interactionResumeTimer = null; }
         isUserInteracting = true;
       }
     }, { passive: true });
+
+    // T-1: Resume auto-follow camera smoothly 250 ms after user lifts fingers
+    ['pointerup', 'pointercancel', 'touchend'].forEach(function (evName) {
+      canvas.addEventListener(evName, scheduleInteractionResume, { passive: true });
+    });
 
     if (typeof ResizeObserver !== 'undefined') {
       new ResizeObserver(function () {
@@ -1929,6 +2015,23 @@
         map.setStyle(nextStyle, { diff: false });
       } catch (err) {
         logErr('Style switch failed: ' + err.message);
+      }
+    },
+
+    setSatelliteProvider: async function (provider) {
+      const next = String(provider || 'EOX').toUpperCase() === 'ESRI' ? 'ESRI' : 'EOX';
+      if (next === satelliteProvider) return;
+      satelliteProvider = next;
+      if (map && currentStyleKey === 'SATELLITE_3D') {
+        const seq = ++styleLoadSeq;
+        try {
+          const nextStyle = await composeStyle(currentStyleKey, isNight);
+          if (seq !== styleLoadSeq) return;
+          styleReady = false;
+          map.setStyle(nextStyle, { diff: false });
+        } catch (err) {
+          logErr('Satellite provider switch failed: ' + err.message);
+        }
       }
     },
 
@@ -1982,6 +2085,30 @@
         }
         if (map && styleReady) addOrUpdateSource(SRC_STATIONS, stationsGeoJson);
       } catch (e) { console.warn('setStations err', e); }
+    },
+
+    // V-8: Fast in-place avgDelay update without re-parsing station coordinates or resetting board cache
+    setStationDelays: function (jsonStr) {
+      try {
+        if (!stationsGeoJson || !Array.isArray(stationsGeoJson.features)) return;
+        const mapObj = typeof jsonStr === 'string' ? JSON.parse(jsonStr) : jsonStr;
+        if (!mapObj) return;
+        let dirty = false;
+        for (let i = 0; i < stationsGeoJson.features.length; i++) {
+          const f = stationsGeoJson.features[i];
+          const code = f && f.properties && f.properties.code;
+          if (!code) continue;
+          const nextDelay = typeof mapObj[code] === 'number' ? mapObj[code] : 0;
+          if (f.properties.avgDelay !== nextDelay) {
+            f.properties.avgDelay = nextDelay;
+            dirty = true;
+          }
+        }
+        if (dirty && map && styleReady) {
+          const src = map.getSource(SRC_STATIONS);
+          if (src && typeof src.setData === 'function') src.setData(stationsGeoJson);
+        }
+      } catch (e) { console.warn('setStationDelays err', e); }
     },
 
     setPassportRoutes: function (jsonStr, visible) {
@@ -2085,8 +2212,10 @@
       try {
         const p = typeof payloadJson === 'string' ? JSON.parse(payloadJson) : payloadJson;
         if (!p) return;
-        const poly = Array.isArray(p.polyline) ? p.polyline : [];
+        const rawPoly = Array.isArray(p.polyline) ? p.polyline : [];
         const isSameTrain = followedTrain && followedTrain.trainNumber === p.trainNumber;
+        // N-5: Keep previously cached polyline when omitted for the same train
+        const poly = (rawPoly.length >= 2) ? rawPoly : (isSameTrain && Array.isArray(followedTrain.polyline) ? followedTrain.polyline : rawPoly);
         const prog = typeof p.progress === 'number' ? p.progress : 0;
         const prevBase = isSameTrain ? followedTrain.baseProgress : null;
         // R-1: Preserve extrapolation clock when Kotlin's anchor has not moved (fixes ~9 m sawtooth in saver/live-API modes)
@@ -2267,8 +2396,9 @@
         };
         if (map && styleReady) addOrUpdateSource(SRC_SELECTED_ROUTE, selectedRouteGeoJson);
 
+        // T-6: Respect the user's night preference during scenic replays instead of forcing day mode
         if (currentStyleKey !== 'SATELLITE_3D') {
-          window.RailMapEngine.setMapStyle('SATELLITE_3D', false);
+          window.RailMapEngine.setMapStyle('SATELLITE_3D', isNight);
         }
         const start = samplePolylineAtDist(replayTrack, replayCumMeters, 0);
         if (start && map) {

@@ -99,6 +99,7 @@ fun UnifiedMapEngineView(
   onUserPanStarted: () -> Unit,
   onEngineError: (String) -> Unit = {},
   attributionBottomOffsetPx: Int = 96,
+  satelliteProvider: String = "EOX",
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -109,6 +110,7 @@ fun UnifiedMapEngineView(
   val sentFullTrainSnapshot = remember(webViewEpoch) { mutableStateOf(false) }
   val lastSentTrainSignatures = remember(webViewEpoch) { mutableStateOf<Map<String, String>>(emptyMap()) }
   val lastSentSelectedTrain = remember(webViewEpoch) { mutableStateOf<String?>(null) }
+  val lastSentFollowedPolyTrain = remember(webViewEpoch) { mutableStateOf<String?>(null) }
 
   // P0-1.1: Always read latest Compose state & callbacks inside WebView JS bridge closures
   val currentMapStyle by rememberUpdatedState(mapStyle)
@@ -178,7 +180,7 @@ fun UnifiedMapEngineView(
           Log.e("RailMapEngine", "WebView renderer gone (didCrash=${detail.didCrash()})")
           view.post {
             mapReady = false
-            controller.detach()
+            controller.detachIf(view)
             webViewEpoch += 1
             currentOnEngineError("Map renderer restarted")
           }
@@ -234,10 +236,15 @@ fun UnifiedMapEngineView(
         "RailMapBridge",
       )
 
-      controller.attach(this)
-      val bootUrl = "$MAP_ENGINE_URL?style=${android.net.Uri.encode(currentMapStyle.jsKey)}&night=$currentIsNight&online=$currentIsOnline&hour=$currentAmbientHour&attribBottom=$attributionBottomOffsetPx"
+      val bootSat = if (satelliteProvider.equals("ESRI", ignoreCase = true)) "ESRI" else "EOX"
+      val bootUrl = "$MAP_ENGINE_URL?style=${android.net.Uri.encode(currentMapStyle.jsKey)}&night=$currentIsNight&online=$currentIsOnline&hour=$currentAmbientHour&attribBottom=$attributionBottomOffsetPx&satProvider=$bootSat"
       post { loadUrl(bootUrl) }
     }
+  }
+
+  // V-1: Attach controller in keyed LaunchedEffect & detach only if still owner to survive crash recovery
+  LaunchedEffect(webView) {
+    controller.attach(webView)
   }
 
   DisposableEffect(lifecycleOwner, webView) {
@@ -256,7 +263,7 @@ fun UnifiedMapEngineView(
     lifecycleOwner.lifecycle.addObserver(observer)
     onDispose {
       lifecycleOwner.lifecycle.removeObserver(observer)
-      controller.detach()
+      controller.detachIf(webView)
       webView.stopLoading()
       webView.destroy()
     }
@@ -274,6 +281,10 @@ fun UnifiedMapEngineView(
 
   LaunchedEffect(mapReady, mapStyle, isNight) {
     if (mapReady) controller.setMapStyle(mapStyle, isNight)
+  }
+
+  LaunchedEffect(mapReady, satelliteProvider) {
+    if (mapReady) controller.setSatelliteProvider(satelliteProvider)
   }
 
   LaunchedEffect(mapReady, isOnline) {
@@ -306,14 +317,24 @@ fun UnifiedMapEngineView(
     webView.evaluateJavascript("window.RailMapEngine && window.RailMapEngine.setCorridors($quoted);", null)
   }
 
-  // Stream stations GeoJSON with real 7-day average delay values
-  LaunchedEffect(mapReady, stations, stationDelays, showRegionalNames) {
+  // V-8: Push station geometry once per catalog/language change, then mutate avgDelay in place
+  LaunchedEffect(mapReady, stations, showRegionalNames) {
     if (!mapReady || stations.isEmpty()) return@LaunchedEffect
     val jsonStr = withContext(Dispatchers.Default) {
       buildStationsGeoJson(stations, stationDelays, showRegionalNames)
     }
     val quoted = JSONObject.quote(jsonStr)
     webView.evaluateJavascript("window.RailMapEngine && window.RailMapEngine.setStations($quoted);", null)
+  }
+
+  LaunchedEffect(mapReady, stationDelays) {
+    if (!mapReady || stationDelays.isEmpty()) return@LaunchedEffect
+    val delaysJson = withContext(Dispatchers.Default) {
+      JSONObject().apply {
+        stationDelays.forEach { (code, delay) -> put(code, delay) }
+      }.toString()
+    }
+    controller.setStationDelays(delaysJson)
   }
 
   // Stream personal Rail Passport journeys overlay
@@ -335,8 +356,10 @@ fun UnifiedMapEngineView(
     if (!mapReady) return@LaunchedEffect
     val previousSigs = lastSentTrainSignatures.value
     val countChanged = trains.size != previousSigs.size
+    // V-3: Detect size-neutral roster swaps so removed trains never stay pinned as ghost markers
+    val rosterChanged = countChanged || trains.any { it.trainNumber !in previousSigs }
     val selectionChanged = selectedTrainNumber != lastSentSelectedTrain.value
-    if (!sentFullTrainSnapshot.value || countChanged) {
+    if (!sentFullTrainSnapshot.value || rosterChanged) {
       val (jsonStr, nextSigs) = withContext(Dispatchers.Default) {
         val sigs = HashMap<String, String>(trains.size)
         trains.forEach { tr ->
@@ -389,6 +412,7 @@ fun UnifiedMapEngineView(
     if (!mapReady) return@LaunchedEffect
     val selected = selectedTrainNumber?.let { no -> trains.firstOrNull { it.trainNumber == no } }
     if (selected == null) {
+      lastSentFollowedPolyTrain.value = null
       webView.evaluateJavascript(
         "window.RailMapEngine && window.RailMapEngine.setSelectedRoute('{\"type\":\"FeatureCollection\",\"features\":[]}');",
         null,
@@ -396,9 +420,11 @@ fun UnifiedMapEngineView(
       return@LaunchedEffect
     }
     val poly = trainRoutes[selected.trainNumber].orEmpty()
+    // N-5: Only re-serialize & re-send the full route polyline when the followed train changes
+    val includePoly = selected.trainNumber != lastSentFollowedPolyTrain.value && poly.isNotEmpty()
     val corridorElec = corridors.firstOrNull { it.corridorId == selected.corridorId }?.electrification ?: "AC_25KV"
     val (routeJson, followJson) = withContext(Dispatchers.Default) {
-      val rJson = buildSingleRouteGeoJson(poly, selected.isVerifiedTrack)
+      val rJson = if (includePoly) buildSingleRouteGeoJson(poly, selected.isVerifiedTrack) else null
       val fObj = JSONObject().apply {
         put("trainNumber", selected.trainNumber)
         put("rakeType", selected.rakeType.name)
@@ -409,18 +435,25 @@ fun UnifiedMapEngineView(
         put("progress", selected.routeProgressRatio.toDouble())
         put("isNotRunning", selected.isNotRunning)
         put("electrification", corridorElec)
-        val pArr = JSONArray()
-        poly.forEach { pt ->
-          pArr.put(JSONArray().put(pt.latitude).put(pt.longitude))
+        if (includePoly) {
+          val pArr = JSONArray()
+          poly.forEach { pt ->
+            pArr.put(JSONArray().put(pt.latitude).put(pt.longitude))
+          }
+          put("polyline", pArr)
         }
-        put("polyline", pArr)
       }
       rJson to fObj.toString()
     }
-    webView.evaluateJavascript(
-      "window.RailMapEngine && window.RailMapEngine.setSelectedRoute(${JSONObject.quote(routeJson)});",
-      null,
-    )
+    if (includePoly) {
+      lastSentFollowedPolyTrain.value = selected.trainNumber
+    }
+    if (routeJson != null) {
+      webView.evaluateJavascript(
+        "window.RailMapEngine && window.RailMapEngine.setSelectedRoute(${JSONObject.quote(routeJson)});",
+        null,
+      )
+    }
     webView.evaluateJavascript(
       "window.RailMapEngine && window.RailMapEngine.updateFollowedTrain(${JSONObject.quote(followJson)});",
       null,

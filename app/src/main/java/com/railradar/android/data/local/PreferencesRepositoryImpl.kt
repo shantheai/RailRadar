@@ -105,6 +105,7 @@ class PreferencesRepositoryImpl(private val context: Context) : PreferencesRepos
     val SHOW_REGIONAL_NAMES = booleanPreferencesKey("show_regional_names")
     val ACTIVE_JOURNEY_TRAIN = stringPreferencesKey("active_journey_train")
     val ACTIVE_JOURNEY_DEST = stringPreferencesKey("active_journey_dest")
+    val SATELLITE_PROVIDER = stringPreferencesKey("satellite_provider")
   }
 
   @Volatile
@@ -142,6 +143,7 @@ class PreferencesRepositoryImpl(private val context: Context) : PreferencesRepos
         showRegionalNames = prefs[Keys.SHOW_REGIONAL_NAMES] ?: true,
         activeJourneyTrainNumber = activeTrain,
         activeJourneyDestinationCode = activeDest,
+        satelliteProvider = prefs[Keys.SATELLITE_PROVIDER]?.takeIf { it == "ESRI" || it == "EOX" } ?: "EOX",
       )
     }
 
@@ -200,6 +202,13 @@ class PreferencesRepositoryImpl(private val context: Context) : PreferencesRepos
     context.railRadarDataStore.edit {
       it[Keys.ACTIVE_JOURNEY_TRAIN] = trainNumber
       it[Keys.ACTIVE_JOURNEY_DEST] = destinationCode
+    }
+  }
+
+  override suspend fun setSatelliteProvider(provider: String) {
+    val safe = if (provider.equals("ESRI", ignoreCase = true)) "ESRI" else "EOX"
+    context.railRadarDataStore.edit {
+      it[Keys.SATELLITE_PROVIDER] = safe
     }
   }
 

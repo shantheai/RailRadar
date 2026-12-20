@@ -1,7 +1,9 @@
 package com.railradar.android.feature.traindetail
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -34,12 +36,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.AlarmAdd
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.GpsFixed
 import androidx.compose.material.icons.outlined.Landscape
 import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.OpenInBrowser
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.ViewInAr
 import androidx.compose.material3.AlertDialog
@@ -48,6 +53,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -77,6 +83,8 @@ import com.railradar.android.core.designsystem.StationCodeChip
 import com.railradar.android.core.designsystem.TactileFilterPill
 import com.railradar.android.core.designsystem.TelemetryHeroStyle
 import com.railradar.android.core.designsystem.TelemetryNumericStyle
+import com.railradar.android.core.geo.BearingCalc
+import com.railradar.android.core.geo.Haversine
 import com.railradar.android.data.local.RailwayStoriesAndArchive
 import com.railradar.android.domain.model.CameraMode
 import com.railradar.android.domain.model.CoachLayout
@@ -90,6 +98,8 @@ import com.railradar.android.domain.usecase.ComputeEtaUseCase
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 fun TrainDetailSheet(
@@ -111,6 +121,9 @@ fun TrainDetailSheet(
   onScheduleAlarm: (StationHalt, Int) -> Unit,
   onLogJourney: () -> Unit,
   onLogCustomJourney: (trainNumber: String, fromCode: String, toCode: String, dateLabel: String) -> Unit = { _, _, _, _ -> onLogJourney() },
+  isBookmarked: Boolean = false,
+  onToggleBookmark: () -> Unit = {},
+  allTrains: List<LiveTrainTelemetry> = emptyList(),
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -118,6 +131,7 @@ fun TrainDetailSheet(
   val etaFormatter = remember { ComputeEtaUseCase() }
   var showAlarmPicker by remember { mutableStateOf(false) }
   var showCustomLogDialog by remember { mutableStateOf(false) }
+  var showStatsTab by remember { mutableStateOf(false) }
   var leadMinutes by remember { mutableIntStateOf(15) }
   var expanded by remember { mutableStateOf(false) }
   var dragAccumulator by remember { mutableFloatStateOf(0f) }
@@ -253,15 +267,28 @@ fun TrainDetailSheet(
             )
           }
 
-          IconButton(
-            onClick = onDismiss,
-            modifier = Modifier.testTag("close_inspector_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Outlined.Close,
-              contentDescription = "Close train inspector",
-              modifier = Modifier.size(22.dp),
-            )
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+              onClick = onToggleBookmark,
+              modifier = Modifier.testTag("train_bookmark_button"),
+            ) {
+              Icon(
+                imageVector = if (isBookmarked) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                contentDescription = if (isBookmarked) "Remove train bookmark" else "Bookmark train",
+                tint = if (isBookmarked) MaterialTheme.colorScheme.primary else ext.onSurfaceMuted,
+                modifier = Modifier.size(22.dp),
+              )
+            }
+            IconButton(
+              onClick = onDismiss,
+              modifier = Modifier.testTag("close_inspector_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.Close,
+                contentDescription = "Close train inspector",
+                modifier = Modifier.size(22.dp),
+              )
+            }
           }
         }
 
@@ -606,7 +633,135 @@ fun TrainDetailSheet(
           }
         }
 
-        if (detail != null) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          TactileFilterPill(
+            label = "Route & Coaches",
+            selected = !showStatsTab,
+            onClick = { showStatsTab = false },
+            modifier = Modifier.testTag("train_tab_route"),
+          )
+          TactileFilterPill(
+            label = "Stats & Crossings",
+            selected = showStatsTab,
+            onClick = { showStatsTab = true },
+            modifier = Modifier.testTag("train_tab_stats"),
+          )
+        }
+
+        if (showStatsTab) {
+          val totalDist = detail?.distanceKm?.coerceAtLeast(1) ?: 100
+          val coveredDist = (totalDist * train.routeProgressRatio.coerceIn(0f, 1f)).roundToInt()
+          val remainingDist = (totalDist - coveredDist).coerceAtLeast(0)
+          val avgSpeed = detail?.averageSpeedKmh ?: train.speedKmh.coerceAtLeast(1)
+          val maxSpeed = detail?.maxSpeedKmh ?: maxOf(train.speedKmh, 110)
+          val speedRatio = (train.speedKmh.toFloat() / maxSpeed.coerceAtLeast(1)).coerceIn(0f, 1f)
+          val halts = detail?.halts.orEmpty()
+          val passedHalts = halts.filter { it.isPassed }
+          val onTimeHalts = passedHalts.count { it.expectedDelayMinutes <= 4 }
+          val upcomingCrossings = remember(train.trainNumber, train.latitude, train.longitude, train.bearingDegrees, allTrains.size, remainingDist) {
+            computeUpcomingCrossings(train, allTrains, remainingDist.toDouble())
+          }
+
+          Surface(
+            modifier = Modifier.fillMaxWidth().testTag("train_stats_card"),
+            shape = MaterialTheme.shapes.medium,
+            color = ext.surfaceElevated,
+            border = BorderStroke(1.dp, ext.glassStroke),
+          ) {
+            Column(
+              modifier = Modifier.padding(14.dp),
+              verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              Text("Speed & progress profile", style = MaterialTheme.typography.titleSmall)
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Text("Now: ${train.speedKmh} km/h", style = TelemetryNumericStyle, color = MaterialTheme.colorScheme.primary)
+                Text("Avg: $avgSpeed km/h", style = TelemetryNumericStyle, color = ext.onSurfaceMuted)
+                Text("Max: $maxSpeed km/h", style = TelemetryNumericStyle, color = MaterialTheme.colorScheme.onSurface)
+              }
+              LinearProgressIndicator(
+                progress = { speedRatio },
+                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+              )
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Text(
+                  text = "Journey: ${(train.routeProgressRatio.coerceIn(0f, 1f) * 100).roundToInt()}% ($coveredDist / $totalDist km)",
+                  style = TelemetryNumericStyle,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+                val punctLabel = if (passedHalts.isNotEmpty()) {
+                  "$onTimeHalts/${passedHalts.size} on time"
+                } else {
+                  if (train.delayMinutes <= 4) "On time" else "+${train.delayMinutes}m delay"
+                }
+                Text(
+                  text = punctLabel,
+                  style = MaterialTheme.typography.labelMedium,
+                  color = if (train.delayMinutes <= 4) ext.statusOnTime else ext.statusMinorDelay,
+                )
+              }
+            }
+          }
+
+          Surface(
+            modifier = Modifier.fillMaxWidth().testTag("whole_journey_crossings_card"),
+            shape = MaterialTheme.shapes.medium,
+            color = ext.surfaceElevated,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+          ) {
+            Column(
+              modifier = Modifier.padding(14.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Text("Whole-journey crossing prediction", style = MaterialTheme.typography.titleSmall)
+              Text(
+                text = if (upcomingCrossings.isEmpty()) {
+                  "No oncoming trains predicted along your remaining $remainingDist km route right now."
+                } else {
+                  "May cross ${upcomingCrossings.size} oncoming train${if (upcomingCrossings.size == 1) "" else "s"} on remaining route (~$remainingDist km)"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+              )
+              upcomingCrossings.take(3).forEach { (other, distKm) ->
+                Text(
+                  text = String.format(Locale.US, "• %s %s · ~%.0f km ahead · %d km/h", other.trainNumber, other.trainName, distKm, other.speedKmh),
+                  style = TelemetryNumericStyle,
+                  color = ext.onSurfaceMuted,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
+          }
+
+          OutlinedButton(
+            onClick = {
+              runCatching {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.irctc.co.in/online-charts/"))
+                context.startActivity(intent)
+              }
+            },
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(min = 48.dp)
+              .testTag("irctc_chart_button"),
+          ) {
+            Icon(Icons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Open IRCTC Reservation Chart")
+          }
+        }
+
+        if (!showStatsTab && detail != null) {
           val platformNumInt = train.platformNumber?.filter { it.isDigit() }?.toIntOrNull() ?: 1
           val platformSide = if (platformNumInt % 2 == 0) "Platform Right" else "Platform Left"
           CoachMapView(
@@ -787,4 +942,35 @@ fun TrainDetailSheet(
       )
     }
   }
+}
+
+private fun angularDiffDegrees(a: Float, b: Float): Float {
+  val d = abs(a - b) % 360f
+  return if (d > 180f) 360f - d else d
+}
+
+private fun computeUpcomingCrossings(
+  train: LiveTrainTelemetry,
+  allTrains: List<LiveTrainTelemetry>,
+  remainingDistanceKm: Double,
+): List<Pair<LiveTrainTelemetry, Double>> {
+  if (train.isNotRunning || allTrains.isEmpty() || remainingDistanceKm <= 1.0) return emptyList()
+  val searchCapKm = remainingDistanceKm.coerceAtMost(1200.0)
+  return allTrains
+    .asSequence()
+    .filter { other ->
+      other.trainNumber != train.trainNumber &&
+        !other.isNotRunning &&
+        angularDiffDegrees(train.bearingDegrees, other.bearingDegrees) >= 120f
+    }
+    .mapNotNull { other ->
+      val distKm = Haversine.distanceMeters(train.latitude, train.longitude, other.latitude, other.longitude) / 1000.0
+      if (distKm < 0.5 || distKm > searchCapKm) return@mapNotNull null
+      val bearingToOther = BearingCalc.initialBearingDegrees(train.latitude, train.longitude, other.latitude, other.longitude)
+      if (angularDiffDegrees(train.bearingDegrees, bearingToOther) > 50f) return@mapNotNull null
+      other to distKm
+    }
+    .sortedBy { it.second }
+    .take(12)
+    .toList()
 }

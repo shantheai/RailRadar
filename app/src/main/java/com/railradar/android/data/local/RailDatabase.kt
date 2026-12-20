@@ -16,8 +16,9 @@ import androidx.room.RoomDatabase
     DestinationAlarmEntity::class,
     PnrRecordEntity::class,
     MysteryProgressEntity::class,
+    SavedBookmarkEntity::class,
   ],
-  version = 4,
+  version = 5,
   exportSchema = false,
 )
 abstract class RailDatabase : RoomDatabase() {
@@ -44,15 +45,33 @@ abstract class RailDatabase : RoomDatabase() {
       }
     }
 
+    val MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
+      override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS saved_bookmarks (
+            bookmarkKey TEXT NOT NULL PRIMARY KEY,
+            itemType TEXT NOT NULL,
+            codeOrNumber TEXT NOT NULL,
+            label TEXT NOT NULL,
+            savedAtMillis INTEGER NOT NULL
+          )
+          """.trimIndent()
+        )
+      }
+    }
+
     fun create(context: Context): RailDatabase {
-      return Room.databaseBuilder(
+      val builder = Room.databaseBuilder(
         context.applicationContext,
         RailDatabase::class.java,
         "railradar_offline.db",
       )
-        .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
-        .fallbackToDestructiveMigration(dropAllTables = true)
-        .build()
+        .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+      if (com.railradar.android.BuildConfig.DEBUG) {
+        builder.fallbackToDestructiveMigration(dropAllTables = true)
+      }
+      return builder.build()
     }
   }
 }

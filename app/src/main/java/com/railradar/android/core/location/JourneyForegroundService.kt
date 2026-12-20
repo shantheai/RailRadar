@@ -149,7 +149,8 @@ class JourneyForegroundService : Service() {
               speedKmh = match.speedKmh,
               delayMin = match.delayMinutes,
               nextStation = nextStation,
-              platform = match.platformNumber ?: "-",
+              platform = match.platformNumber ?: "—",
+              isLivePlatform = match.isLiveApiFeed,
             )
             val nm = ContextCompat.getSystemService(
               this@JourneyForegroundService,
@@ -217,8 +218,14 @@ class JourneyForegroundService : Service() {
     delayMin: Int,
     nextStation: String,
     platform: String,
+    isLivePlatform: Boolean = false,
   ): android.app.Notification {
     val delayText = if (delayMin <= 4) "On time" else "+$delayMin min"
+    val pfLabel = when {
+      platform.isBlank() || platform == "—" || platform == "-" -> "PF —"
+      isLivePlatform -> "PF $platform"
+      else -> "PF ~$platform (est)"
+    }
     val openIntent = PendingIntent.getActivity(
       this,
       NOTIFICATION_ID,
@@ -236,7 +243,7 @@ class JourneyForegroundService : Service() {
     return NotificationCompat.Builder(this, DestinationAlarmScheduler.JOURNEY_CHANNEL_ID)
       .setSmallIcon(R.drawable.ic_launcher_foreground)
       .setContentTitle("Train $trainNo · $speedKmh km/h · $delayText")
-      .setContentText("Next: $nextStation · PF $platform")
+      .setContentText("Next: $nextStation · $pfLabel")
       .setOngoing(true)
       .setOnlyAlertOnce(true)
       .setContentIntent(openIntent)

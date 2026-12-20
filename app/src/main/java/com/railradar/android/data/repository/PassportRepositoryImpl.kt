@@ -3,12 +3,14 @@ package com.railradar.android.data.repository
 import com.railradar.android.data.local.DestinationAlarmEntity
 import com.railradar.android.data.local.JourneyLogEntity as LocalJourneyEntity
 import com.railradar.android.data.local.PassportDao
+import com.railradar.android.data.local.SavedBookmarkEntity
 import com.railradar.android.data.local.SpottedStationEntity as LocalSpottedEntity
 import com.railradar.android.domain.model.DestinationAlarm
 import com.railradar.android.domain.model.JourneyLogEntry
 import com.railradar.android.domain.model.RakeType
 import com.railradar.android.domain.model.SpottedStationEntry
 import com.railradar.android.domain.repository.PassportRepository
+import com.railradar.android.domain.repository.SavedBookmark
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -112,6 +114,41 @@ class PassportRepositoryImpl(
 
   override suspend fun getActiveAlarms(): List<DestinationAlarm> = withContext(Dispatchers.IO) {
     passportDao.getActiveAlarms().map { it.toDomain() }
+  }
+
+  override fun observeBookmarks(): Flow<List<SavedBookmark>> =
+    passportDao.observeBookmarks().map { rows ->
+      rows.map {
+        SavedBookmark(
+          bookmarkKey = it.bookmarkKey,
+          itemType = it.itemType,
+          codeOrNumber = it.codeOrNumber,
+          label = it.label,
+          savedAtMillis = it.savedAtMillis,
+        )
+      }
+    }
+
+  override suspend fun toggleBookmark(
+    itemType: String,
+    codeOrNumber: String,
+    label: String,
+    currentlySaved: Boolean,
+  ) = withContext(Dispatchers.IO) {
+    val key = "${itemType.uppercase()}:${codeOrNumber.uppercase()}"
+    if (currentlySaved) {
+      passportDao.deleteBookmark(key)
+    } else {
+      passportDao.upsertBookmark(
+        SavedBookmarkEntity(
+          bookmarkKey = key,
+          itemType = itemType.uppercase(),
+          codeOrNumber = codeOrNumber.uppercase(),
+          label = label,
+          savedAtMillis = System.currentTimeMillis(),
+        ),
+      )
+    }
   }
 
   private fun DestinationAlarmEntity.toDomain() = DestinationAlarm(
