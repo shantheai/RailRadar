@@ -17,7 +17,7 @@ import androidx.room.RoomDatabase
     PnrRecordEntity::class,
     MysteryProgressEntity::class,
   ],
-  version = 3,
+  version = 4,
   exportSchema = false,
 )
 abstract class RailDatabase : RoomDatabase() {
@@ -33,13 +33,24 @@ abstract class RailDatabase : RoomDatabase() {
       }
     }
 
+    val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+      override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE journey_logs ADD COLUMN journeyDateLabel TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE journey_logs ADD COLUMN zoneCode TEXT NOT NULL DEFAULT ''")
+        // Re-seed curated Mumbai/Chennai/Kolkata suburban + Northeast/Assam/Bihar routes cleanly
+        db.execSQL("DELETE FROM trains")
+        db.execSQL("DELETE FROM stations")
+        db.execSQL("DELETE FROM rail_search_fts")
+      }
+    }
+
     fun create(context: Context): RailDatabase {
       return Room.databaseBuilder(
         context.applicationContext,
         RailDatabase::class.java,
         "railradar_offline.db",
       )
-        .addMigrations(MIGRATION_2_3)
+        .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
         .fallbackToDestructiveMigration(dropAllTables = true)
         .build()
     }

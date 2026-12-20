@@ -33,6 +33,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Casino
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ConfirmationNumber
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
@@ -85,9 +86,11 @@ import com.railradar.android.core.designsystem.LocalReducedMotion
 import com.railradar.android.core.designsystem.StationCodeChip
 import com.railradar.android.core.designsystem.TactileFilterPill
 import com.railradar.android.core.designsystem.TelemetryNumericStyle
+import com.railradar.android.data.local.RailwayStoriesAndArchive
 import com.railradar.android.domain.model.CameraMode
 import com.railradar.android.domain.model.GeoPoint
 import com.railradar.android.domain.model.RadarFilter
+import com.railradar.android.domain.model.RakeType
 import com.railradar.android.domain.model.TrainExceptionType
 import com.railradar.android.feature.explore.ExploreSection
 import com.railradar.android.feature.traindetail.TrainDetailSheet
@@ -107,14 +110,9 @@ private data class QuickJumpTarget(
   val zoom: Double,
 )
 
-private val QuickJumps = listOf(
-  QuickJumpTarget("NDLS", "New Delhi", GeoPoint(28.6429, 77.2191), 12.2),
-  QuickJumpTarget("CSMT", "Mumbai", GeoPoint(18.9398, 72.8355), 12.2),
-  QuickJumpTarget("HWH", "Howrah", GeoPoint(22.5839, 88.3426), 12.2),
-  QuickJumpTarget("KONKAN", "Konkan", GeoPoint(16.9939, 73.3460), 9.6),
-  QuickJumpTarget("DUDH", "Dudhsagar", GeoPoint(15.3144, 74.3143), 13.0),
-  QuickJumpTarget("CHENAB", "Chenab", GeoPoint(33.1506, 74.8831), 13.0),
-)
+private val QuickJumps = RailwayStoriesAndArchive.jumpCityHubs.map { (code, label, latLon) ->
+  QuickJumpTarget(code, label, GeoPoint(latLon.first, latLon.second), 12.2)
+}
 
 @Composable
 fun RadarScreen(
@@ -182,8 +180,48 @@ fun RadarScreen(
     val cam = state.cameraMode
     if (cam is CameraMode.ScenicCabRide && state.selectedTrainNumber != null) {
       mapController.enterFollowMode(state.followCameraAngle, switchToSatellite = true)
+      mapController.setSoundMuted(state.isSoundMuted)
     } else if (cam is CameraMode.CityOverview) {
       mapController.flyToPoint(cam.center, zoom = cam.zoom, pitch = 56.0, bearing = cam.bearing, reducedMotion = reducedMotion)
+    }
+  }
+
+  LaunchedEffect(state.is3DSceneActive, state.liveWeather) {
+    if (state.is3DSceneActive) {
+      mapController.setWeatherEffect(state.liveWeather.fogDensity, state.liveWeather.rainIntensity)
+    }
+  }
+
+  LaunchedEffect(state.is3DSceneActive, state.isSoundMuted) {
+    if (state.is3DSceneActive) {
+      mapController.setSoundMuted(state.isSoundMuted)
+    }
+  }
+
+  LaunchedEffect(state.is3DSceneActive, state.windowSeatSide) {
+    if (state.is3DSceneActive) {
+      mapController.setWindowSide(state.windowSeatSide.jsKey)
+    }
+  }
+
+  LaunchedEffect(state.is3DSceneActive, state.routeScrubberRatio) {
+    if (state.is3DSceneActive) {
+      mapController.setRouteScrubber(state.routeScrubberRatio)
+    }
+  }
+
+  LaunchedEffect(state.is3DSceneActive, state.crossingAlert?.otherTrainNumber, state.crossingAlert?.distanceKm) {
+    val alert = state.crossingAlert
+    if (state.is3DSceneActive && alert != null && alert.distanceKm <= 5.0) {
+      val other = state.allTrains.firstOrNull { it.trainNumber == alert.otherTrainNumber }
+      mapController.setOncomingTrain(
+        trainNumber = alert.otherTrainNumber,
+        rakeType = other?.rakeType?.name ?: RakeType.EXPRESS_LHB.name,
+        speedKmh = other?.speedKmh?.coerceAtLeast(65) ?: 85,
+        distanceM = (alert.distanceKm * 1000).toInt().coerceIn(80, 600),
+      )
+    } else {
+      mapController.setOncomingTrain(null)
     }
   }
 
@@ -779,6 +817,61 @@ fun RadarScreen(
               when (HubTab.entries[selectedHubTab]) {
                 HubTab.CORRIDORS -> {
                   Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    // On the Move highlights + 1-tap Surprise Me
+                    Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      horizontalArrangement = Arrangement.spacedBy(8.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      TactileFilterPill(
+                        label = "Surprise Me",
+                        selected = true,
+                        onClick = viewModel::surpriseMeTrain,
+                        leadingContent = {
+                          Icon(
+                            imageVector = Icons.Outlined.Casino,
+                            contentDescription = "Jump to a scenic moving train",
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                          )
+                        },
+                        modifier = Modifier.testTag("surprise_me_button"),
+                      )
+                      LazyRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                      ) {
+                        items(state.onTheMoveHighlights, key = { "otm_${it.train.trainNumber}" }) { hl ->
+                          Surface(
+                            onClick = { viewModel.selectTrain(hl.train.trainNumber, lockFollow = true, enter3D = true) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = ext.surfaceElevated,
+                            border = BorderStroke(1.dp, ext.glassStroke),
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("otm_card_${hl.train.trainNumber}"),
+                          ) {
+                            Column(
+                              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                              verticalArrangement = Arrangement.Center,
+                            ) {
+                              Text(
+                                text = "${hl.train.trainNumber} · ${hl.train.speedKmh} km/h",
+                                style = TelemetryNumericStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                              )
+                              Text(
+                                text = hl.regionContext,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = ext.onSurfaceMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                              )
+                            }
+                          }
+                        }
+                      }
+                    }
+
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                       items(
                         RadarFilter.entries,
@@ -1062,6 +1155,15 @@ fun RadarScreen(
         passingPlace = state.passingPlace,
         mapStyle = state.mapStyle,
         activeAngle = state.followCameraAngle,
+        windowSeatSide = state.windowSeatSide,
+        isSoundMuted = state.isSoundMuted,
+        weather = state.liveWeather,
+        photoItem = state.followedTrainPhoto,
+        showPhotoModal = state.showPhotoModal,
+        routeScrubberRatio = state.routeScrubberRatio,
+        crossingAlert = state.crossingAlert,
+        isLiveJourneyActive = state.selectedTrainNumber != null &&
+          state.activeJourneyTrainNumber == state.selectedTrainNumber,
         isNight = ext.isDark,
         onBack = {
           if (state.activeScenicReplay != null) {
@@ -1086,6 +1188,26 @@ fun RadarScreen(
           viewModel.setFollowCameraAngle(angle)
           mapController.setFollowCameraMode(angle)
         },
+        onSelectWindowSide = { side ->
+          viewModel.setWindowSeatSide(side)
+          mapController.setWindowSide(side.jsKey)
+        },
+        onToggleSoundMuted = {
+          viewModel.toggleSoundMuted()
+        },
+        onTriggerHorn = {
+          val isDiesel = state.selectedTrainDetail?.electrification?.name == "DIESEL_BG"
+          mapController.triggerHorn(isDiesel)
+        },
+        onScrubRoute = { ratio ->
+          viewModel.setRouteScrubber(ratio)
+          mapController.setRouteScrubber(ratio)
+        },
+        onResetRouteScrubber = {
+          viewModel.resetScrubberLiveNow()
+          mapController.setRouteScrubber(null)
+        },
+        onTogglePhotoModal = viewModel::setShowPhotoModal,
         onSelectMapStyle = { style ->
           viewModel.setMapStyle(style)
           mapController.setMapStyle(style, ext.isDark)
@@ -1136,6 +1258,7 @@ fun RadarScreen(
         onCoachClick = viewModel::selectCoach,
         onScheduleAlarm = viewModel::scheduleArrivalAlarm,
         onLogJourney = viewModel::logSelectedTrainToPassport,
+        onLogCustomJourney = viewModel::logCustomJourney,
         modifier = Modifier.align(Alignment.BottomCenter),
       )
     }

@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,7 +24,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -42,19 +45,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
 import com.railradar.android.core.designsystem.DelaySignalBadge
 import com.railradar.android.core.designsystem.LocalRailRadarColors
 import com.railradar.android.core.designsystem.StationCodeChip
 import com.railradar.android.core.designsystem.TactileFilterPill
 import com.railradar.android.core.designsystem.TelemetryNumericStyle
+import com.railradar.android.core.share.ShareCardExporter
+import com.railradar.android.domain.model.PhotoCategory
 import com.railradar.android.domain.model.RailwayLandmark
 import com.railradar.android.domain.model.StationInfo
+import com.railradar.android.feature.radar.PhotoSpecsDialog
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -66,6 +77,7 @@ fun ExploreScreen(
 ) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
   val ext = LocalRailRadarColors.current
+  val context = LocalContext.current
   var stationPickerTarget by remember { mutableStateOf<String?>(null) }
 
   Column(
@@ -85,7 +97,7 @@ fun ExploreScreen(
         color = MaterialTheme.colorScheme.onSurface,
       )
       Text(
-        text = "PNR status, multi-leg transfers, scenic landmarks, Fastest Now & Daily Mystery",
+        text = "PNR, transfers, Photo Archive, 7-day delay compare & Daily Mystery",
         style = MaterialTheme.typography.bodySmall,
         color = ext.onSurfaceMuted,
       )
@@ -359,6 +371,87 @@ fun ExploreScreen(
         }
 
         ExploreSection.LANDMARKS_FASTEST -> {
+          item(key = "delay_compare_card") {
+            val selectedDay = state.delayCompareByDay.getOrNull(state.selectedDelayDayIndex)
+            Surface(
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("seven_day_delay_compare_card"),
+              shape = MaterialTheme.shapes.medium,
+              color = ext.surfaceElevated,
+              border = BorderStroke(1.dp, ext.glassStroke),
+            ) {
+              Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Column {
+                    Text("7-Day Delay Compare", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                      text = selectedDay?.let { "${it.first}: avg +${it.second} min across corridors" } ?: "",
+                      style = TelemetryNumericStyle,
+                      color = MaterialTheme.colorScheme.primary,
+                    )
+                  }
+                  Text(
+                    text = if (state.isDelayCompareLive) "LIVE" else "DEMO",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = if (state.isDelayCompareLive) ext.statusOnTime else ext.statusMinorDelay,
+                    modifier = Modifier
+                      .clip(RoundedCornerShape(6.dp))
+                      .background(
+                        (if (state.isDelayCompareLive) ext.statusOnTime else ext.statusMinorDelay).copy(alpha = 0.14f),
+                      )
+                      .padding(horizontal = 8.dp, vertical = 4.dp),
+                  )
+                }
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  state.delayCompareByDay.forEachIndexed { idx, (dayLabel, avgDelay) ->
+                    val selected = idx == state.selectedDelayDayIndex
+                    Surface(
+                      onClick = { viewModel.selectDelayDay(idx) },
+                      shape = RoundedCornerShape(10.dp),
+                      color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else ext.surfaceSubtle,
+                      border = BorderStroke(
+                        1.dp,
+                        if (selected) MaterialTheme.colorScheme.primary else ext.glassStroke,
+                      ),
+                      modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("delay_day_${dayLabel.lowercase()}"),
+                    ) {
+                      Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(vertical = 4.dp),
+                      ) {
+                        Text(
+                          text = dayLabel,
+                          style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                          color = if (selected) MaterialTheme.colorScheme.primary else ext.onSurfaceMuted,
+                        )
+                        Text(
+                          text = "${avgDelay}m",
+                          style = TelemetryNumericStyle,
+                          color = MaterialTheme.colorScheme.onSurface,
+                        )
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+
           item(key = "fastest_header") {
             Text("Fastest Now (Live Indian Railways)", style = MaterialTheme.typography.titleMedium)
           }
@@ -456,6 +549,119 @@ fun ExploreScreen(
           }
         }
 
+        ExploreSection.PHOTO_ARCHIVE -> {
+          item(key = "archive_filters") {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              items(PhotoCategory.entries, key = { it.name }) { category ->
+                TactileFilterPill(
+                  label = category.label,
+                  selected = state.selectedPhotoCategory == category,
+                  onClick = { viewModel.selectPhotoCategory(category) },
+                  modifier = Modifier.testTag("photo_cat_${category.name.lowercase()}"),
+                )
+              }
+            }
+          }
+
+          val visiblePhotos = state.photoArchive.filter {
+            state.selectedPhotoCategory == PhotoCategory.ALL || it.category == state.selectedPhotoCategory
+          }
+          items(visiblePhotos, key = { it.id }) { item ->
+            Surface(
+              onClick = { viewModel.openPhotoModal(item) },
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("archive_photo_${item.id}"),
+              shape = MaterialTheme.shapes.medium,
+              color = ext.surfaceElevated,
+              border = BorderStroke(1.dp, ext.glassStroke),
+            ) {
+              Column {
+                Box(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .height(176.dp)
+                    .background(ext.surfaceSubtle),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  if (item.thumbnailUrl.isNotBlank()) {
+                    AsyncImage(
+                      model = item.thumbnailUrl,
+                      contentDescription = item.title,
+                      contentScale = ContentScale.Crop,
+                      modifier = Modifier.fillMaxSize(),
+                    )
+                    Box(
+                      modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                          Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f)),
+                          ),
+                        ),
+                    )
+                    Text(
+                      text = item.category.label.uppercase(),
+                      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                      color = Color(0xFFF59E0B),
+                      modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black.copy(alpha = 0.68f))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                    Text(
+                      text = item.attribution,
+                      style = MaterialTheme.typography.labelSmall,
+                      color = Color.White.copy(alpha = 0.85f),
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                      modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(10.dp),
+                    )
+                  } else {
+                    Column(
+                      horizontalAlignment = Alignment.CenterHorizontally,
+                      verticalArrangement = Arrangement.spacedBy(6.dp),
+                      modifier = Modifier.padding(16.dp),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Outlined.PhotoCamera,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(28.dp),
+                      )
+                      Text(
+                        text = "Wikimedia Commons photo loads online",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.onSurfaceMuted,
+                      )
+                    }
+                  }
+                }
+                Column(
+                  modifier = Modifier.padding(14.dp),
+                  verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  Text(item.title, style = MaterialTheme.typography.titleSmall)
+                  Text(item.subtitle, style = MaterialTheme.typography.bodySmall, color = ext.onSurfaceMuted)
+                  if (item.specs.isNotBlank()) {
+                    Text(
+                      text = item.specs,
+                      style = TelemetryNumericStyle,
+                      color = MaterialTheme.colorScheme.primary,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                }
+              }
+            }
+          }
+        }
+
         ExploreSection.MYSTERY -> {
           val challenge = state.mysteryChallenge
           if (challenge != null) {
@@ -484,6 +690,66 @@ fun ExploreScreen(
                       color = MaterialTheme.colorScheme.primary,
                     )
                   }
+
+                  // Real Wikimedia Commons station photo banner
+                  Box(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .height(186.dp)
+                      .clip(RoundedCornerShape(12.dp))
+                      .background(ext.surfaceSubtle),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    val photo = state.mysteryPhoto
+                    if (photo != null && photo.thumbnailUrl.isNotBlank()) {
+                      AsyncImage(
+                        model = photo.thumbnailUrl,
+                        contentDescription = "Mystery station photograph",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                          .fillMaxSize()
+                          .clickable { viewModel.openPhotoModal(photo) },
+                      )
+                      Box(
+                        modifier = Modifier
+                          .fillMaxSize()
+                          .background(
+                            Brush.verticalGradient(
+                              colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f)),
+                            ),
+                          ),
+                      )
+                      Text(
+                        text = photo.attribution,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.86f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                          .align(Alignment.BottomStart)
+                          .padding(horizontal = 10.dp, vertical = 6.dp),
+                      )
+                    } else {
+                      Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(16.dp),
+                      ) {
+                        Icon(
+                          imageVector = Icons.Outlined.PhotoCamera,
+                          contentDescription = null,
+                          tint = MaterialTheme.colorScheme.primary,
+                          modifier = Modifier.size(28.dp),
+                        )
+                        Text(
+                          text = "Station photo loads when online · Use clues below",
+                          style = MaterialTheme.typography.labelSmall,
+                          color = ext.onSurfaceMuted,
+                        )
+                      }
+                    }
+                  }
+
                   Text(
                     text = challenge.cluePrimary,
                     style = MaterialTheme.typography.titleSmall,
@@ -523,6 +789,26 @@ fun ExploreScreen(
                       color = if (challenge.isSolved) ext.statusOnTime else ext.statusMinorDelay,
                     )
                   }
+
+                  OutlinedButton(
+                    onClick = {
+                      ShareCardExporter.shareMysteryTicket(
+                        context = context,
+                        dateKey = challenge.dateKey,
+                        attemptsUsed = challenge.attemptsUsed,
+                        streak = state.mysteryStreak,
+                        solved = challenge.isSolved,
+                      )
+                    },
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .heightIn(min = 48.dp)
+                      .testTag("share_mystery_ticket_button"),
+                  ) {
+                    Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.size(8.dp))
+                    Text("Share spoiler-free ticket")
+                  }
                 }
               }
             }
@@ -530,6 +816,13 @@ fun ExploreScreen(
         }
       }
     }
+  }
+
+  state.activePhotoModal?.let { photo ->
+    PhotoSpecsDialog(
+      photo = photo,
+      onDismiss = { viewModel.openPhotoModal(null) },
+    )
   }
 
   stationPickerTarget?.let { target ->

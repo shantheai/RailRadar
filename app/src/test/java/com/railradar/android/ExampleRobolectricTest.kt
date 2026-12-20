@@ -44,10 +44,10 @@ class ExampleRobolectricTest {
     assertTrue("Expected non-blank app_name", appName.isNotBlank())
 
     val payload = IndiaRailCatalog.loadCatalog(context)
-    assertTrue("Expected >= 150 bundled stations, got ${payload.stations.size}", payload.stations.size >= 150)
+    assertTrue("Expected >= 180 bundled & curated stations, got ${payload.stations.size}", payload.stations.size >= 180)
     assertTrue(
-      "Expected authentic bundled trains + return pairs only (228..456), got ${payload.trains.size}",
-      payload.trains.size in 228..456,
+      "Expected authentic bundled + curated suburban/regional trains & returns (>= 380), got ${payload.trains.size}",
+      payload.trains.size >= 380,
     )
     assertTrue(
       "Expected at least one stopped/cancelled train in bundled catalog",
@@ -77,6 +77,8 @@ class ExampleRobolectricTest {
     assertTrue("Expected mapengine/maplibre-gl.js bundled", "maplibre-gl.js" in hasUnifiedEngine)
     assertTrue("Expected mapengine/maplibre-gl.css bundled", "maplibre-gl.css" in hasUnifiedEngine)
     assertTrue("Expected mapengine/three.min.js bundled", "three.min.js" in hasUnifiedEngine)
+    assertTrue("Expected mapengine/rail3d_textures.js bundled", "rail3d_textures.js" in hasUnifiedEngine)
+    assertTrue("Expected mapengine/rail3d_world.js bundled", "rail3d_world.js" in hasUnifiedEngine)
     val styleAssets = context.assets.list("mapengine/styles")?.toList().orEmpty()
     assertTrue("Expected pinned liberty_fallback.json bundled", "liberty_fallback.json" in styleAssets)
   }
@@ -306,5 +308,68 @@ class ExampleRobolectricTest {
     assertTrue("Expected R-4 coach hiding threshold", engineHtml.contains("coachDistM < spacing * 0.05"))
     assertTrue("Expected dynamic attribution offset control", engineHtml.contains("setAttributionOffset"))
     assertTrue("Expected CSS attribution bottom variable", engineHtml.contains("--rr-attrib-bottom"))
+  }
+
+  @Test
+  fun `v2 master upgrade - weather mapping, NL search, stories, zone badges, 7 camera modes, and photo archive`() {
+    val fog = com.railradar.android.data.remote.OpenMeteoWeatherClient.mapWmoToWeather(45, 11, 0.0, 600.0)
+    assertTrue("Expected heavy fog for WMO 45", fog.fogDensity >= 0.8f)
+    assertEquals("Fog / Mist", fog.conditionLabel)
+    assertEquals(11, fog.temperatureC)
+
+    val rain = com.railradar.android.data.remote.OpenMeteoWeatherClient.mapWmoToWeather(65, 27, 6.2, 2500.0)
+    assertTrue("Expected monsoon rain intensity for WMO 65", rain.rainIntensity >= 0.9f)
+    assertEquals("Monsoon Rain", rain.conditionLabel)
+
+    val clear = com.railradar.android.data.remote.OpenMeteoWeatherClient.mapWmoToWeather(0, 32, 0.0, 12000.0)
+    assertEquals(0f, clear.fogDensity, 0.01f)
+    assertEquals(0f, clear.rainIntensity, 0.01f)
+
+    val rajdhani = com.railradar.android.domain.model.LiveTrainTelemetry(
+      trainNumber = "12301",
+      trainName = "Howrah Rajdhani Express",
+      rakeType = com.railradar.android.domain.model.RakeType.RAJDHANI_LHB,
+      latitude = 25.6,
+      longitude = 85.1,
+      bearingDegrees = 270f,
+      speedKmh = 128,
+      delayMinutes = 2,
+      nextStationCode = "PNBE",
+      nextStationEtaMillis = 0L,
+      platformNumber = "1",
+      routeProgressRatio = 0.3f,
+      lastUpdatedMillis = System.currentTimeMillis(),
+      corridorId = "hwh_pnbe_ndls",
+    )
+    val whereIs = NaturalLanguageRailQuery.parse("Where is 12301?", emptyList(), listOf(rajdhani))
+    assertNotNull("Expected 'Where is 12301?' NL query to match", whereIs)
+    assertEquals("12301", whereIs!!.matchedTrains.firstOrNull()?.trainNumber)
+
+    val ganga = NaturalLanguageRailQuery.parse("Trains crossing Ganga", emptyList(), listOf(rajdhani))
+    assertNotNull("Expected 'Trains crossing Ganga' NL query to match", ganga)
+
+    val story = com.railradar.android.data.local.RailwayStoriesAndArchive.storyForTrain(
+      "12301",
+      "Howrah Rajdhani Express",
+      com.railradar.android.domain.model.RakeType.RAJDHANI_LHB,
+    )
+    assertTrue("Expected non-blank railway story", story.summary.isNotBlank())
+
+    val badges = com.railradar.android.data.local.RailwayStoriesAndArchive.computeZoneBadges(listOf("NR", "CR", "NR"))
+    assertEquals(14, badges.size)
+    assertEquals(2, badges.first { it.zoneCode == "NR" }.ridesCount)
+    assertTrue(badges.first { it.zoneCode == "CR" }.unlocked)
+    assertTrue(!badges.first { it.zoneCode == "NFR" }.unlocked)
+
+    assertEquals(12, com.railradar.android.data.local.RailwayStoriesAndArchive.jumpCityHubs.size)
+    assertTrue(com.railradar.android.data.local.RailwayStoriesAndArchive.photoArchiveCatalog.size >= 18)
+
+    assertEquals(7, com.railradar.android.domain.model.FollowCameraAngle.entries.size)
+    assertTrue(com.railradar.android.domain.model.FollowCameraAngle.WINDOW in com.railradar.android.domain.model.FollowCameraAngle.entries)
+    assertTrue(com.railradar.android.domain.model.FollowCameraAngle.MAP in com.railradar.android.domain.model.FollowCameraAngle.entries)
+
+    assertTrue(RadarFilter.LONGEST_ROUTES in RadarFilter.entries)
+    assertTrue(RadarFilter.BUSY_STATIONS in RadarFilter.entries)
+    assertTrue(RadarFilter.SPECIAL_TRAINS in RadarFilter.entries)
   }
 }

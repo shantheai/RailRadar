@@ -14,6 +14,7 @@ import com.railradar.android.core.geo.TrackInterpolator
 import com.railradar.android.core.location.JourneyForegroundService
 import com.railradar.android.core.location.LocationFixResult
 import com.railradar.android.data.local.IndiaRailCatalog
+import com.railradar.android.data.local.RailwayStoriesAndArchive
 import com.railradar.android.domain.model.CameraMode
 import com.railradar.android.domain.model.CoachPosition
 import com.railradar.android.domain.model.CrossingAlert
@@ -25,13 +26,17 @@ import com.railradar.android.domain.model.LiveTrainTelemetry
 import com.railradar.android.domain.model.NearMeSummary
 import com.railradar.android.domain.model.NearbyStationDistance
 import com.railradar.android.domain.model.PassingPlaceInfo
+import com.railradar.android.domain.model.PhotoCategory
 import com.railradar.android.domain.model.RadarFilter
+import com.railradar.android.domain.model.RailPhotoItem
 import com.railradar.android.domain.model.RailwayLandmark
 import com.railradar.android.domain.model.RakeType
 import com.railradar.android.domain.model.RealMapStyle
 import com.railradar.android.domain.model.StationHalt
 import com.railradar.android.domain.model.StationInfo
 import com.railradar.android.domain.model.TracksideSpotterSummary
+import com.railradar.android.domain.model.WeatherSnapshot
+import com.railradar.android.domain.model.WindowSeatSide
 import com.railradar.android.domain.model.filteredBy
 import com.railradar.android.domain.repository.SyncOutcome
 import com.railradar.android.map3d.CorridorTrackLine
@@ -40,6 +45,7 @@ import java.time.ZonedDateTime
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -232,10 +238,12 @@ class RadarViewModel(
           val crossing = current.selectedTrainNumber?.let { selectedNo ->
             computeCrossingAlert(selectedNo, enrichedAll)
           }
+          val highlights = RailwayStoriesAndArchive.buildOnTheMoveHighlights(enrichedAll, bundle.stations)
 
           current.copy(
             trains = filtered,
             allTrains = enrichedAll,
+            onTheMoveHighlights = highlights,
             stations = bundle.stations,
             stationDelays = delayMap,
             selectedFilter = filter,
@@ -494,6 +502,8 @@ class RadarViewModel(
         tracksideSpotter = null,
         activeScenicReplay = null,
         passingPlace = PassingPlaceInfo(),
+        routeScrubberRatio = null,
+        showPhotoModal = false,
         followCameraAngle = FollowCameraAngle.TAIL,
         mapStyle = if (openIn3D) RealMapStyle.SATELLITE_3D else it.mapStyle,
         cameraMode = when {
@@ -517,6 +527,9 @@ class RadarViewModel(
           state
         }
       }
+      if (live != null) {
+        fetchWeatherAndPhotoForFollowedTrain(live)
+      }
       if (pnrCoachCode != null && detail != null) {
         val coachPos = detail.coaches.firstOrNull { it.coachCode.equals(pnrCoachCode, ignoreCase = true) }
         if (coachPos != null) {
@@ -524,6 +537,70 @@ class RadarViewModel(
         }
       }
     }
+  }
+
+  private fun fetchWeatherAndPhotoForFollowedTrain(train: LiveTrainTelemetry) {
+    val targetNo = train.trainNumber
+    val placeholderPhoto = RailPhotoItem(
+      id = "train_$targetNo",
+      title = train.rakeType.displayLabel,
+      subtitle = train.rakeType.locoClass,
+      category = PhotoCategory.LOCOMOTIVES,
+      wikiTitle = RailwayStoriesAndArchive.photoQueryForTrain(train.rakeType, train.trainName),
+      specs = "${train.trainNumber} · ${train.originCode} → ${train.destinationCode} · ${train.rakeType.locoClass}",
+    )
+    _uiState.update {
+      if (it.selectedTrainNumber == targetNo) it.copy(followedTrainPhoto = placeholderPhoto) else it
+    }
+    viewModelScope.launch {
+      val weather = container.weatherClient.fetchWeather(train.latitude, train.longitude)
+      _uiState.update {
+        if (it.selectedTrainNumber == targetNo) it.copy(liveWeather = weather) else it
+      }
+    }
+    viewModelScope.launch {
+      val hydrated = container.photoClient.hydrateArchiveItem(placeholderPhoto)
+      _uiState.update {
+        if (it.selectedTrainNumber == targetNo) it.copy(followedTrainPhoto = hydrated) else it
+      }
+    }
+  }
+
+  fun surpriseMeTrain() {
+    val pool = _uiState.value.allTrains.filter { !it.isNotRunning && it.speedKmh >= 45 }
+    val preferred = pool.filter {
+      it.rakeType == RakeType.VANDE_BHARAT ||
+        it.rakeType == RakeType.RAJDHANI_LHB ||
+        it.corridorId.contains("konkan", true) ||
+        it.corridorId.contains("ghy", true) ||
+        it.corridorId.contains("dbrg", true)
+    }.ifEmpty { pool }
+    val chosen = preferred.takeIf { it.isNotEmpty() }?.let { it[Random.nextInt(it.size)] } ?: return
+    selectTrain(chosen.trainNumber, lockFollow = true, enter3D = true)
+    _uiState.update {
+      it.copy(statusBannerMessage = "Surprise 3D Ride: ${chosen.trainNumber} · ${chosen.trainName}")
+    }
+  }
+
+  fun setWindowSeatSide(side: WindowSeatSide) {
+    _uiState.update { it.copy(windowSeatSide = side) }
+  }
+
+  fun toggleSoundMuted() {
+    _uiState.update { it.copy(isSoundMuted = !it.isSoundMuted) }
+  }
+
+  fun setRouteScrubber(ratio: Float) {
+    val clamped = ratio.coerceIn(0f, 1f)
+    _uiState.update { it.copy(routeScrubberRatio = clamped) }
+  }
+
+  fun resetScrubberLiveNow() {
+    _uiState.update { it.copy(routeScrubberRatio = null) }
+  }
+
+  fun setShowPhotoModal(show: Boolean) {
+    _uiState.update { it.copy(showPhotoModal = show) }
   }
 
   fun dismissTrainInspector() {
@@ -538,6 +615,10 @@ class RadarViewModel(
         crossingAlert = null,
         showAlongTheWaySheet = false,
         activeScenicReplay = null,
+        routeScrubberRatio = null,
+        liveWeather = WeatherSnapshot(),
+        followedTrainPhoto = null,
+        showPhotoModal = false,
         passingPlace = PassingPlaceInfo(),
         mapStyle = preFollowMapStyle,
         cameraMode = CameraMode.FreeExplore,
@@ -552,6 +633,8 @@ class RadarViewModel(
         it.copy(
           showAlongTheWaySheet = false,
           activeScenicReplay = null,
+          routeScrubberRatio = null,
+          showPhotoModal = false,
           passingPlace = PassingPlaceInfo(),
           mapStyle = preFollowMapStyle,
           cameraMode = CameraMode.LockedFollow(trainNo),
@@ -842,21 +925,52 @@ class RadarViewModel(
   fun logSelectedTrainToPassport() {
     val train = _uiState.value.selectedTrain ?: return
     val detail = _uiState.value.selectedTrainDetail
+    val from = train.originCode.ifBlank { detail?.halts?.firstOrNull()?.stationCode ?: "IND" }
+    val to = train.destinationCode.ifBlank { detail?.halts?.lastOrNull()?.stationCode ?: "IND" }
+    logCustomJourney(train.trainNumber, from, to, java.time.LocalDate.now(istZone).toString())
+  }
+
+  fun logCustomJourney(
+    trainNumber: String,
+    fromCode: String,
+    toCode: String,
+    dateLabel: String,
+  ) {
+    val snap = _uiState.value
+    val train = snap.allTrains.firstOrNull { it.trainNumber == trainNumber }
+    val detail = snap.selectedTrainDetail?.takeIf { it.trainNumber == trainNumber }
+    val fromHalt = detail?.halts?.firstOrNull { it.stationCode.equals(fromCode, ignoreCase = true) }
+    val toHalt = detail?.halts?.firstOrNull { it.stationCode.equals(toCode, ignoreCase = true) }
+    val computedKm = when {
+      fromHalt != null && toHalt != null && toHalt.distanceKm != fromHalt.distanceKm ->
+        abs(toHalt.distanceKm - fromHalt.distanceKm)
+      detail != null -> detail.distanceKm
+      else -> {
+        val stA = snap.stations.firstOrNull { it.code.equals(fromCode, ignoreCase = true) }
+        val stB = snap.stations.firstOrNull { it.code.equals(toCode, ignoreCase = true) }
+        if (stA != null && stB != null) {
+          (Haversine.distanceMeters(stA.latitude, stA.longitude, stB.latitude, stB.longitude) / 1000.0).toInt().coerceAtLeast(10)
+        } else 350
+      }
+    }
+    val zoneCode = RailwayStoriesAndArchive.inferZoneCode(fromCode, snap.stations)
     viewModelScope.launch {
       container.passportRepository.logJourney(
         JourneyLogEntry(
-          trainNumber = train.trainNumber,
-          trainName = train.trainName,
-          fromCode = train.originCode.ifBlank { detail?.halts?.firstOrNull()?.stationCode ?: "IND" },
-          toCode = train.destinationCode.ifBlank { detail?.halts?.lastOrNull()?.stationCode ?: "IND" },
-          distanceKm = detail?.distanceKm ?: 450,
+          trainNumber = trainNumber,
+          trainName = train?.trainName ?: detail?.trainName ?: "Train $trainNumber",
+          fromCode = fromCode.uppercase(),
+          toCode = toCode.uppercase(),
+          distanceKm = computedKm.coerceAtLeast(1),
           loggedAtMillis = System.currentTimeMillis(),
           isGpsVerified = false,
-          rakeType = train.rakeType,
+          rakeType = train?.rakeType ?: detail?.rakeType ?: RakeType.EXPRESS_LHB,
+          journeyDateLabel = dateLabel.ifBlank { java.time.LocalDate.now(istZone).toString() },
+          zoneCode = zoneCode,
         ),
       )
       _uiState.update {
-        it.copy(statusBannerMessage = "Logged ${train.trainNumber} to Rail Passport")
+        it.copy(statusBannerMessage = "Logged $trainNumber ($fromCode → $toCode · $computedKm km) to Passport")
       }
     }
   }

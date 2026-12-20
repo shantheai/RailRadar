@@ -42,6 +42,7 @@ import androidx.compose.material.icons.outlined.Landscape
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.ViewInAr
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -49,8 +50,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -71,8 +74,10 @@ import com.railradar.android.core.designsystem.DelaySignalBadge
 import com.railradar.android.core.designsystem.ExceptionSignalBadge
 import com.railradar.android.core.designsystem.LocalRailRadarColors
 import com.railradar.android.core.designsystem.StationCodeChip
+import com.railradar.android.core.designsystem.TactileFilterPill
 import com.railradar.android.core.designsystem.TelemetryHeroStyle
 import com.railradar.android.core.designsystem.TelemetryNumericStyle
+import com.railradar.android.data.local.RailwayStoriesAndArchive
 import com.railradar.android.domain.model.CameraMode
 import com.railradar.android.domain.model.CoachLayout
 import com.railradar.android.domain.model.CoachPosition
@@ -82,6 +87,8 @@ import com.railradar.android.domain.model.StationHalt
 import com.railradar.android.domain.model.TrainDetail
 import com.railradar.android.domain.model.TrainExceptionType
 import com.railradar.android.domain.usecase.ComputeEtaUseCase
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.Locale
 
 @Composable
@@ -103,12 +110,14 @@ fun TrainDetailSheet(
   onCoachClick: (CoachPosition) -> Unit,
   onScheduleAlarm: (StationHalt, Int) -> Unit,
   onLogJourney: () -> Unit,
+  onLogCustomJourney: (trainNumber: String, fromCode: String, toCode: String, dateLabel: String) -> Unit = { _, _, _, _ -> onLogJourney() },
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
   val ext = LocalRailRadarColors.current
   val etaFormatter = remember { ComputeEtaUseCase() }
   var showAlarmPicker by remember { mutableStateOf(false) }
+  var showCustomLogDialog by remember { mutableStateOf(false) }
   var leadMinutes by remember { mutableIntStateOf(15) }
   var expanded by remember { mutableStateOf(false) }
   var dragAccumulator by remember { mutableFloatStateOf(0f) }
@@ -410,6 +419,35 @@ fun TrainDetailSheet(
           }
         }
 
+        // Curated 2-line Railway Story card
+        val story = remember(train.trainNumber, train.trainName, train.rakeType) {
+          RailwayStoriesAndArchive.storyForTrain(train.trainNumber, train.trainName, train.rakeType)
+        }
+        Surface(
+          modifier = Modifier.fillMaxWidth().testTag("railway_story_card"),
+          shape = MaterialTheme.shapes.small,
+          color = ext.surfaceElevated,
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+        ) {
+          Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+          ) {
+            Text(
+              text = "${story.tag} · ${story.title}",
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+              color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+              text = story.summary,
+              style = MaterialTheme.typography.bodySmall,
+              color = ext.onSurfaceMuted,
+              maxLines = 3,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -455,7 +493,7 @@ fun TrainDetailSheet(
           }
 
           OutlinedButton(
-            onClick = onLogJourney,
+            onClick = { showCustomLogDialog = true },
             modifier = Modifier
               .heightIn(min = 48.dp)
               .testTag("log_journey_button"),
@@ -569,6 +607,8 @@ fun TrainDetailSheet(
         }
 
         if (detail != null) {
+          val platformNumInt = train.platformNumber?.filter { it.isDigit() }?.toIntOrNull() ?: 1
+          val platformSide = if (platformNumInt % 2 == 0) "Platform Right" else "Platform Left"
           CoachMapView(
             rakeType = detail.rakeType,
             coaches = detail.coaches,
@@ -576,19 +616,33 @@ fun TrainDetailSheet(
             selectedCoachLayout = selectedCoachLayout,
             highlightedPnrCoach = highlightedPnrCoach,
             highlightedPnrBerth = highlightedPnrBerth,
+            platformSideLabel = platformSide,
             onCoachClick = onCoachClick,
           )
 
           HorizontalDivider(color = ext.glassStroke)
 
-          Text(
-            text = "Corridor schedule · ${detail.corridorName}",
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "Corridor schedule · ${detail.corridorName}",
+              style = MaterialTheme.typography.titleSmall,
+              color = MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.weight(1f),
+            )
+            Text(
+              text = if (train.isLiveApiFeed) "✓ Reported" else "≈ Estimated",
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+              color = if (train.isLiveApiFeed) ext.statusOnTime else MaterialTheme.colorScheme.primary,
+            )
+          }
 
           Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             detail.halts.forEach { halt ->
+              val isReported = halt.isReported || train.isLiveApiFeed
               Row(
                 modifier = Modifier
                   .fillMaxWidth()
@@ -618,17 +672,19 @@ fun TrainDetailSheet(
                     Text(
                       text = halt.stationName,
                       style = MaterialTheme.typography.bodyMedium,
-                      color = if (halt.isPassed) ext.onSurfaceMuted else MaterialTheme.colorScheme.onSurface,
+                      color = if (halt.isPassed || halt.isSkipped) ext.onSurfaceMuted else MaterialTheme.colorScheme.onSurface,
                       maxLines = 1,
                       overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                       text = buildString {
                         append("${halt.distanceKm} km · PF ${halt.platformNumber}")
-                        if (halt.isPassed) append(" · Departed")
+                        if (halt.isSkipped) append(" · SKIPPED")
+                        else if (halt.isPassed) append(" · Departed")
+                        append(if (isReported) " · ✓ Reported" else " · ≈ Est")
                       },
                       style = MaterialTheme.typography.labelSmall,
-                      color = ext.onSurfaceMuted,
+                      color = if (halt.isSkipped) ext.statusDelayed else ext.onSurfaceMuted,
                     )
                   }
                 }
@@ -639,9 +695,9 @@ fun TrainDetailSheet(
                     color = MaterialTheme.colorScheme.onSurface,
                   )
                   Text(
-                    text = if (halt.expectedDelayMinutes <= 4) "On time" else "+${halt.expectedDelayMinutes}m",
+                    text = if (halt.isSkipped) "Skipped" else if (halt.expectedDelayMinutes <= 4) "On time" else "+${halt.expectedDelayMinutes}m",
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (halt.expectedDelayMinutes <= 4) ext.statusOnTime else ext.statusDelayed,
+                    color = if (halt.isSkipped || halt.expectedDelayMinutes > 4) ext.statusDelayed else ext.statusOnTime,
                   )
                 }
               }
@@ -649,6 +705,86 @@ fun TrainDetailSheet(
           }
         }
       }
+    }
+
+    if (showCustomLogDialog) {
+      val halts = detail?.halts.orEmpty()
+      val defaultFrom = train.originCode.ifBlank { halts.firstOrNull()?.stationCode ?: "NDLS" }
+      val defaultTo = train.destinationCode.ifBlank { halts.lastOrNull()?.stationCode ?: "CSMT" }
+      var selectedFrom by remember(train.trainNumber) { mutableStateOf(defaultFrom) }
+      var selectedTo by remember(train.trainNumber) { mutableStateOf(defaultTo) }
+      var dateInput by remember(train.trainNumber) {
+        mutableStateOf(LocalDate.now(ZoneId.of("Asia/Kolkata")).toString())
+      }
+
+      AlertDialog(
+        onDismissRequest = { showCustomLogDialog = false },
+        title = { Text("Log ${train.trainNumber} to Passport") },
+        text = {
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (halts.isNotEmpty()) {
+              Text("Boarding Station", style = MaterialTheme.typography.labelMedium)
+              androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(halts.size) { idx ->
+                  val code = halts[idx].stationCode
+                  TactileFilterPill(
+                    label = code,
+                    selected = selectedFrom == code,
+                    onClick = { selectedFrom = code },
+                  )
+                }
+              }
+              Text("Alighting Station", style = MaterialTheme.typography.labelMedium)
+              androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(halts.size) { idx ->
+                  val code = halts[idx].stationCode
+                  TactileFilterPill(
+                    label = code,
+                    selected = selectedTo == code,
+                    onClick = { selectedTo = code },
+                  )
+                }
+              }
+            } else {
+              OutlinedTextField(
+                value = selectedFrom,
+                onValueChange = { selectedFrom = it.uppercase().take(5) },
+                label = { Text("Boarding station code") },
+                singleLine = true,
+              )
+              OutlinedTextField(
+                value = selectedTo,
+                onValueChange = { selectedTo = it.uppercase().take(5) },
+                label = { Text("Alighting station code") },
+                singleLine = true,
+              )
+            }
+            OutlinedTextField(
+              value = dateInput,
+              onValueChange = { dateInput = it.take(12) },
+              label = { Text("Journey date (YYYY-MM-DD)") },
+              singleLine = true,
+              modifier = Modifier.testTag("custom_log_date_input"),
+            )
+          }
+        },
+        confirmButton = {
+          Button(
+            onClick = {
+              onLogCustomJourney(train.trainNumber, selectedFrom, selectedTo, dateInput)
+              showCustomLogDialog = false
+            },
+            modifier = Modifier.testTag("confirm_custom_log_button"),
+          ) {
+            Text("Save Ride")
+          }
+        },
+        dismissButton = {
+          TextButton(onClick = { showCustomLogDialog = false }) {
+            Text("Cancel")
+          }
+        },
+      )
     }
   }
 }

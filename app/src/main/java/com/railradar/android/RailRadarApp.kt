@@ -45,9 +45,17 @@ class RailRadarContainer(application: Application) {
 
   val gpsTracker: OnBoardGpsTracker by lazy { OnBoardGpsTracker(application) }
   val alarmScheduler: DestinationAlarmScheduler by lazy { DestinationAlarmScheduler(application) }
+  val weatherClient: com.railradar.android.data.remote.OpenMeteoWeatherClient by lazy {
+    com.railradar.android.data.remote.OpenMeteoWeatherClient()
+  }
+  val photoClient: com.railradar.android.data.remote.WikimediaPhotoClient by lazy {
+    com.railradar.android.data.remote.WikimediaPhotoClient()
+  }
 
   fun close() {
     telemetryDataSource.close()
+    weatherClient.close()
+    photoClient.close()
   }
 }
 

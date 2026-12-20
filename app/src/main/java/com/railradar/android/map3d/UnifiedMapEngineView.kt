@@ -49,6 +49,8 @@ internal val ALLOWED_ENGINE_ASSETS = mapOf(
   "mapengine/maplibre-gl.js" to "application/javascript",
   "mapengine/maplibre-gl.css" to "text/css",
   "mapengine/three.min.js" to "application/javascript",
+  "mapengine/rail3d_textures.js" to "application/javascript",
+  "mapengine/rail3d_world.js" to "application/javascript",
   "mapengine/styles/liberty_fallback.json" to "application/json",
 )
 
@@ -394,6 +396,7 @@ fun UnifiedMapEngineView(
       return@LaunchedEffect
     }
     val poly = trainRoutes[selected.trainNumber].orEmpty()
+    val corridorElec = corridors.firstOrNull { it.corridorId == selected.corridorId }?.electrification ?: "AC_25KV"
     val (routeJson, followJson) = withContext(Dispatchers.Default) {
       val rJson = buildSingleRouteGeoJson(poly, selected.isVerifiedTrack)
       val fObj = JSONObject().apply {
@@ -405,6 +408,7 @@ fun UnifiedMapEngineView(
         put("speedKmh", selected.speedKmh)
         put("progress", selected.routeProgressRatio.toDouble())
         put("isNotRunning", selected.isNotRunning)
+        put("electrification", corridorElec)
         val pArr = JSONArray()
         poly.forEach { pt ->
           pArr.put(JSONArray().put(pt.latitude).put(pt.longitude))

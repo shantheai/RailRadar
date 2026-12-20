@@ -37,6 +37,15 @@ object NaturalLanguageRailQuery {
     "delhi" to listOf("NDLS", "NZM", "DLI", "ANVT", "DEE"),
   )
 
+  private val riverAliases = mapOf(
+    "ganga" to listOf("PNBE", "PRYJ", "BSB", "DDU", "BGP", "BJU", "HWH", "CNB"),
+    "ganges" to listOf("PNBE", "PRYJ", "BSB", "DDU", "BGP", "BJU", "HWH", "CNB"),
+    "brahmaputra" to listOf("GHY", "KYQ", "DBRG", "NBQ", "RNY", "BPRD"),
+    "yamuna" to listOf("NDLS", "AGC", "PRYJ"),
+    "godavari" to listOf("BZA", "SC"),
+    "hooghly" to listOf("HWH", "SDAH", "NH", "BDC"),
+  )
+
   fun parse(
     rawQuery: String,
     stations: List<StationInfo>,
@@ -45,28 +54,48 @@ object NaturalLanguageRailQuery {
     val q = rawQuery.trim().lowercase(Locale.US)
     if (q.length < 4 || q.all { it.isDigit() }) return null
 
+    // Handle "Where is 12301?" / "Find 22436"
+    val embeddedDigits = Regex("\\b\\d{4,5}\\b").find(q)?.value
+    if (embeddedDigits != null && (q.contains("where") || q.contains("find") || q.contains("track") || q.contains("status") || q.contains("train"))) {
+      val hit = trains.firstOrNull { it.trainNumber == embeddedDigits }
+      if (hit != null) {
+        return ParsedRailQuery(
+          focusPoint = GeoPoint(hit.latitude, hit.longitude),
+          focusLabel = "${hit.trainNumber} · ${hit.trainName}",
+          matchedTrains = listOf(hit),
+          summary = "Located ${hit.trainNumber} (${hit.speedKmh} km/h)",
+        )
+      }
+    }
+
     val hasIntent = q.contains("fastest") || q.contains("near ") || q.contains(" in ") ||
       q.contains("delayed") || q.contains("late") || q.contains("not running") || q.contains("stopped") ||
       q.contains("rajdhani") || q.contains("vande") || q.contains("shatabdi") ||
       q.contains("cancelled") || q.contains("diverted") || q.contains("exception") ||
-      q.contains("freight") || q.contains("express")
+      q.contains("freight") || q.contains("express") || q.contains("crossing") ||
+      q.contains("longest") || q.contains("busy") || q.contains("local") || q.contains("suburban") ||
+      q.contains("special")
     if (!hasIntent) return null
 
     val filter = when {
       q.contains("not running") || q.contains("stopped") -> RadarFilter.NOT_RUNNING
+      q.contains("longest") -> RadarFilter.LONGEST_ROUTES
+      q.contains("busy") -> RadarFilter.BUSY_STATIONS
+      q.contains("special") -> RadarFilter.SPECIAL_TRAINS
       q.contains("vande") -> RadarFilter.VANDE_BHARAT
       q.contains("rajdhani") || q.contains("shatabdi") -> RadarFilter.RAJDHANI_SHATABDI
       q.contains("cancelled") || q.contains("diverted") || q.contains("exception") -> RadarFilter.EXCEPTIONS
       q.contains("delayed") || q.contains("late") -> RadarFilter.DELAYED
       q.contains("fastest") -> RadarFilter.FASTEST_NOW
-      q.contains("express") -> RadarFilter.EXPRESS
+      q.contains("express") || q.contains("local") || q.contains("suburban") -> RadarFilter.EXPRESS
       else -> null
     }
 
     val sortFastest = q.contains("fastest")
 
-    // Detect region or station target after "near" or "in"
+    // Detect region, river crossing, or station target
     val anchorText = when {
+      q.contains("crossing ") -> q.substringAfter("crossing ").trim()
       q.contains("near ") -> q.substringAfter("near ").trim()
       q.contains(" in ") -> q.substringAfter(" in ").trim()
       q.contains(" at ") -> q.substringAfter(" at ").trim()
@@ -78,8 +107,16 @@ object NaturalLanguageRailQuery {
     var regionCodes: Set<String> = emptySet()
 
     if (anchorText.isNotBlank()) {
-      val stateMatch = stateAliases.entries.firstOrNull { anchorText.contains(it.key) }
-      if (stateMatch != null) {
+      val riverMatch = riverAliases.entries.firstOrNull { anchorText.contains(it.key) }
+      val stateMatch = if (riverMatch == null) stateAliases.entries.firstOrNull { anchorText.contains(it.key) } else null
+      if (riverMatch != null) {
+        regionCodes = riverMatch.value.toSet()
+        focusLabel = "${riverMatch.key.replaceFirstChar { it.uppercaseChar() }} River"
+        val stPts = stations.filter { it.code in regionCodes }
+        if (stPts.isNotEmpty()) {
+          focusPoint = GeoPoint(stPts.map { it.latitude }.average(), stPts.map { it.longitude }.average())
+        }
+      } else if (stateMatch != null) {
         regionCodes = stateMatch.value.toSet()
         focusLabel = stateMatch.key.replaceFirstChar { it.uppercaseChar() }
         val stPts = stations.filter { it.code in regionCodes || it.state.lowercase(Locale.US).contains(stateMatch.key) }

@@ -7,11 +7,14 @@ import androidx.lifecycle.viewModelScope
 import com.railradar.android.RailRadarContainer
 import com.railradar.android.core.geo.Haversine
 import com.railradar.android.core.location.OnBoardTelemetrySample
+import com.railradar.android.data.local.RailwayStoriesAndArchive
 import com.railradar.android.domain.model.DestinationAlarm
 import com.railradar.android.domain.model.JourneyLogEntry
 import com.railradar.android.domain.model.LiveTrainTelemetry
+import com.railradar.android.domain.model.RakeType
 import com.railradar.android.domain.model.SpottedStationEntry
 import com.railradar.android.domain.model.StationInfo
+import com.railradar.android.domain.model.ZoneBadgeStatus
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,6 +38,8 @@ data class PassportUiState(
   val stations: List<StationInfo> = emptyList(),
   val totalDistanceKm: Int = 0,
   val gpsVerifiedCount: Int = 0,
+  val zoneBadges: List<ZoneBadgeStatus> = RailwayStoriesAndArchive.computeZoneBadges(emptyList()),
+  val rakeBadges: List<Pair<String, Boolean>> = RakeType.entries.map { it.displayLabel to false },
   val feedbackMessage: String? = null,
 )
 
@@ -58,6 +63,13 @@ class JourneyLogViewModel(
         container.stationRepository.observeStations(),
         container.trainRepository.observeLiveTrains().sample(500L),
       ) { journeys, spotted, alarms, stations, liveTrains ->
+        val loggedZones = journeys.map { j ->
+          j.zoneCode.ifBlank { RailwayStoriesAndArchive.inferZoneCode(j.fromCode, stations) }
+        }
+        val zoneBadges = RailwayStoriesAndArchive.computeZoneBadges(loggedZones)
+        val rakeBadges = RakeType.entries.map { rake ->
+          rake.displayLabel to journeys.any { it.rakeType == rake }
+        }
         _uiState.update { current ->
           current.copy(
             journeys = journeys,
@@ -67,6 +79,8 @@ class JourneyLogViewModel(
             activeTrains = liveTrains,
             totalDistanceKm = journeys.sumOf { it.distanceKm },
             gpsVerifiedCount = journeys.count { it.isGpsVerified },
+            zoneBadges = zoneBadges,
+            rakeBadges = rakeBadges,
           )
         }
       }.collect {}
@@ -104,6 +118,56 @@ class JourneyLogViewModel(
 
   fun startGpsTracking() {
     gpsActiveTrigger.value = container.gpsTracker.hasLocationPermission()
+  }
+
+  fun logManualJourney(
+    trainNumber: String,
+    fromCode: String,
+    toCode: String,
+    dateLabel: String,
+  ) {
+    val cleanTrain = trainNumber.trim()
+    val cleanFrom = fromCode.trim().uppercase(Locale.US)
+    val cleanTo = toCode.trim().uppercase(Locale.US)
+    if (cleanFrom.isBlank() || cleanTo.isBlank()) {
+      _uiState.update { it.copy(feedbackMessage = "Enter both boarding and alighting station codes") }
+      return
+    }
+    val stations = _uiState.value.stations
+    val matchedTrain = _uiState.value.activeTrains.firstOrNull { it.trainNumber == cleanTrain }
+    val fromStation = stations.firstOrNull { it.code.equals(cleanFrom, ignoreCase = true) }
+    val toStation = stations.firstOrNull { it.code.equals(cleanTo, ignoreCase = true) }
+    val distKm = if (fromStation != null && toStation != null && fromStation.code != toStation.code) {
+      (Haversine.distanceMeters(
+        fromStation.latitude,
+        fromStation.longitude,
+        toStation.latitude,
+        toStation.longitude,
+      ) / 1000.0).toInt().coerceAtLeast(1)
+    } else {
+      120
+    }
+    val zoneCode = RailwayStoriesAndArchive.inferZoneCode(cleanFrom, stations)
+
+    viewModelScope.launch {
+      container.passportRepository.logJourney(
+        JourneyLogEntry(
+          trainNumber = cleanTrain.ifBlank { "CUSTOM" },
+          trainName = matchedTrain?.trainName ?: "Custom Rail Journey",
+          fromCode = cleanFrom,
+          toCode = cleanTo,
+          distanceKm = distKm,
+          loggedAtMillis = System.currentTimeMillis(),
+          isGpsVerified = false,
+          rakeType = matchedTrain?.rakeType ?: RakeType.EXPRESS_LHB,
+          journeyDateLabel = dateLabel.trim(),
+          zoneCode = zoneCode,
+        ),
+      )
+      _uiState.update {
+        it.copy(feedbackMessage = "Logged $cleanFrom → $cleanTo ($distKm km · $zoneCode)")
+      }
+    }
   }
 
   fun verifyNearestStationAndLogTrip(trainNumber: String, destStationCode: String) {
@@ -162,6 +226,7 @@ class JourneyLogViewModel(
     } else {
       0
     }
+    val zoneCode = RailwayStoriesAndArchive.inferZoneCode(nearestCode, stations)
 
     viewModelScope.launch {
       if (nearestStation != null) {
@@ -185,6 +250,7 @@ class JourneyLogViewModel(
           isGpsVerified = true,
           rakeType = selectedTrain.rakeType,
           cellTowerSummary = sample.mccMncLacCid,
+          zoneCode = zoneCode,
         ),
       )
       _uiState.update {

@@ -20,26 +20,33 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.VolumeOff
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Autorenew
 import androidx.compose.material.icons.outlined.Badge
+import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Flight
+import androidx.compose.material.icons.outlined.GpsFixed
 import androidx.compose.material.icons.outlined.Landscape
-import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Place
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Route
 import androidx.compose.material.icons.outlined.SatelliteAlt
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Train
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.ViewCarousel
 import androidx.compose.material.icons.outlined.Water
+import androidx.compose.material.icons.outlined.WbCloudy
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material.icons.outlined.Whatshot
+import androidx.compose.material.icons.outlined.Window
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -63,11 +70,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
 import com.railradar.android.core.designsystem.DelaySignalBadge
 import com.railradar.android.core.designsystem.IstAtmosphere
 import com.railradar.android.core.designsystem.LightingMode
@@ -75,13 +86,17 @@ import com.railradar.android.core.designsystem.LiquidGlassSurface
 import com.railradar.android.core.designsystem.LocalRailRadarColors
 import com.railradar.android.core.designsystem.RailRadarColors
 import com.railradar.android.core.designsystem.TelemetryNumericStyle
+import com.railradar.android.domain.model.CrossingAlert
 import com.railradar.android.domain.model.FollowCameraAngle
 import com.railradar.android.domain.model.LiveTrainTelemetry
 import com.railradar.android.domain.model.PassingPlaceInfo
+import com.railradar.android.domain.model.RailPhotoItem
 import com.railradar.android.domain.model.RailwayLandmark
 import com.railradar.android.domain.model.RealMapStyle
 import com.railradar.android.domain.model.TracksideSpotterSummary
 import com.railradar.android.domain.model.TrainDetail
+import com.railradar.android.domain.model.WeatherSnapshot
+import com.railradar.android.domain.model.WindowSeatSide
 import com.railradar.android.domain.usecase.ComputeEtaUseCase
 import java.util.Locale
 
@@ -98,11 +113,25 @@ fun UnifiedFollowHud(
   passingPlace: PassingPlaceInfo,
   mapStyle: RealMapStyle,
   activeAngle: FollowCameraAngle,
+  windowSeatSide: WindowSeatSide = WindowSeatSide.LEFT,
+  isSoundMuted: Boolean = false,
+  weather: WeatherSnapshot = WeatherSnapshot(),
+  photoItem: RailPhotoItem? = null,
+  showPhotoModal: Boolean = false,
+  routeScrubberRatio: Float? = null,
+  crossingAlert: CrossingAlert? = null,
+  isLiveJourneyActive: Boolean = false,
   isNight: Boolean,
   onBack: () -> Unit,
   onSwitchToAtlas: () -> Unit,
   onOpenRouteSheet: () -> Unit,
   onSelectAngle: (FollowCameraAngle) -> Unit,
+  onSelectWindowSide: (WindowSeatSide) -> Unit = {},
+  onToggleSoundMuted: () -> Unit = {},
+  onTriggerHorn: () -> Unit = {},
+  onScrubRoute: (Float) -> Unit = {},
+  onResetRouteScrubber: () -> Unit = {},
+  onTogglePhotoModal: (Boolean) -> Unit = {},
   onSelectMapStyle: (RealMapStyle) -> Unit,
   onToggleLighting: (LightingMode) -> Unit,
   onReplayPlayback: (playing: Boolean, speedMult: Int) -> Unit,
@@ -195,6 +224,33 @@ fun UnifiedFollowHud(
         }
 
         if (!isReplay) {
+          // Photo Thumbnail Card (Wikimedia Commons + CC-BY-SA attribution)
+          Surface(
+            onClick = { onTogglePhotoModal(true) },
+            shape = RoundedCornerShape(12.dp),
+            color = HudObsidian,
+            border = BorderStroke(1.dp, HudBorder),
+            modifier = Modifier.size(48.dp).testTag("follow_hud_photo_thumb"),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              if (photoItem != null && photoItem.thumbnailUrl.isNotBlank()) {
+                AsyncImage(
+                  model = photoItem.thumbnailUrl,
+                  contentDescription = "Open photo of ${photoItem.title}",
+                  contentScale = ContentScale.Crop,
+                  modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)),
+                )
+              } else {
+                Icon(
+                  Icons.Outlined.PhotoCamera,
+                  contentDescription = "View locomotive photo",
+                  tint = SignalAmber,
+                  modifier = Modifier.size(20.dp),
+                )
+              }
+            }
+          }
+
           Surface(
             onClick = onOpenRouteSheet,
             shape = RoundedCornerShape(14.dp),
@@ -302,9 +358,163 @@ fun UnifiedFollowHud(
           }
         }
       }
+
+      // Secondary Telemetry Chips: Live Open-Meteo Weather, Soundscape Mute, Horn, GPS On-Board, & Crossing Alert
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        if (!isReplay) {
+          Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = HudObsidian,
+            border = BorderStroke(1.dp, if (weather.fogDensity > 0.25f || weather.rainIntensity > 0.2f) Color(0xFF38BDF8).copy(alpha = 0.65f) else HudBorder),
+            modifier = Modifier.testTag("follow_hud_weather_chip"),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.WbCloudy,
+                contentDescription = null,
+                tint = if (weather.rainIntensity > 0.2f) Color(0xFF38BDF8) else SignalAmber,
+                modifier = Modifier.size(14.dp),
+              )
+              Text(
+                text = weather.chipText,
+                style = TelemetryNumericStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                color = Color.White,
+                maxLines = 1,
+              )
+            }
+          }
+        }
+
+        if (isLiveJourneyActive) {
+          Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = EmeraldOk.copy(alpha = 0.22f),
+            border = BorderStroke(1.dp, EmeraldOk.copy(alpha = 0.55f)),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Icon(Icons.Outlined.GpsFixed, contentDescription = null, tint = EmeraldOk, modifier = Modifier.size(13.dp))
+              Text(
+                text = "On Board GPS",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                color = EmeraldOk,
+              )
+            }
+          }
+        }
+
+        Box(modifier = Modifier.weight(1f))
+
+        Surface(
+          onClick = onTriggerHorn,
+          shape = CircleShape,
+          color = HudObsidian,
+          border = BorderStroke(1.dp, HudBorder),
+          modifier = Modifier.size(48.dp).testTag("follow_hud_horn_button"),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              imageVector = Icons.Outlined.Campaign,
+              contentDescription = "Sound locomotive horn",
+              tint = SignalAmber,
+              modifier = Modifier.size(18.dp),
+            )
+          }
+        }
+
+        Surface(
+          onClick = onToggleSoundMuted,
+          shape = CircleShape,
+          color = if (isSoundMuted) HudObsidian else SignalAmber.copy(alpha = 0.22f),
+          border = BorderStroke(1.dp, if (isSoundMuted) HudBorder else SignalAmber),
+          modifier = Modifier.size(48.dp).testTag("follow_hud_sound_toggle"),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              imageVector = if (isSoundMuted) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp,
+              contentDescription = if (isSoundMuted) "Unmute 3D soundscape" else "Mute 3D soundscape",
+              tint = if (isSoundMuted) Color(0xFF94A3B8) else SignalAmber,
+              modifier = Modifier.size(18.dp),
+            )
+          }
+        }
+      }
+
+      if (crossingAlert != null && crossingAlert.distanceKm <= 5.0) {
+        Surface(
+          shape = RoundedCornerShape(10.dp),
+          color = Color(0xDD1E293B),
+          border = BorderStroke(1.dp, SignalAmber),
+          modifier = Modifier.testTag("follow_hud_crossing_pill"),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Icon(Icons.Outlined.SwapHoriz, contentDescription = null, tint = SignalAmber, modifier = Modifier.size(15.dp))
+            Text(
+              text = String.format(
+                Locale.US,
+                "3D Crossing: %s roaring past · %.1f km · %d km/h closing",
+                crossingAlert.otherTrainNumber,
+                crossingAlert.distanceKm,
+                crossingAlert.closingSpeedKmh,
+              ),
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+              color = Color.White,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+      }
     }
 
-    // Right-Side Compact Camera Rail
+    // Window Seat Left / Right Toggle Chip (visible in WINDOW mode)
+    if (activeAngle == FollowCameraAngle.WINDOW) {
+      Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = HudObsidian,
+        border = BorderStroke(1.dp, SignalAmber.copy(alpha = 0.65f)),
+        modifier = Modifier
+          .align(Alignment.CenterStart)
+          .padding(start = 12.dp, bottom = 36.dp)
+          .testTag("window_seat_toggle"),
+      ) {
+        Column(modifier = Modifier.padding(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          WindowSeatSide.entries.forEach { side ->
+            val active = side == windowSeatSide
+            Surface(
+              onClick = { onSelectWindowSide(side) },
+              shape = RoundedCornerShape(10.dp),
+              color = if (active) SignalAmber else Color.Transparent,
+              modifier = Modifier.minimumInteractiveComponentSize().testTag("window_side_${side.name.lowercase()}"),
+            ) {
+              Text(
+                text = if (side == WindowSeatSide.LEFT) "L Seat" else "R Seat",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = if (active) Color(0xFF0A0F1A) else Color.White,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+              )
+            }
+          }
+        }
+      }
+    }
+
+    // Right-Side Compact 7-Mode Camera Rail
     Surface(
       shape = RoundedCornerShape(16.dp),
       color = HudObsidian,
@@ -323,16 +533,24 @@ fun UnifiedFollowHud(
           val icon = when (angle) {
             FollowCameraAngle.TAIL -> Icons.Outlined.Videocam
             FollowCameraAngle.LOCO -> Icons.Outlined.Train
+            FollowCameraAngle.WINDOW -> Icons.Outlined.Window
             FollowCameraAngle.TRACKSIDE -> Icons.Outlined.ViewCarousel
             FollowCameraAngle.ORBIT360 -> Icons.Outlined.Autorenew
             FollowCameraAngle.DRONE -> Icons.Outlined.Flight
+            FollowCameraAngle.MAP -> Icons.Outlined.Map
           }
           Box(
             modifier = Modifier
               .size(48.dp)
               .clip(RoundedCornerShape(12.dp))
               .background(if (selected) SignalAmber.copy(alpha = 0.22f) else Color.Transparent)
-              .clickable { onSelectAngle(angle) }
+              .clickable {
+                if (angle == FollowCameraAngle.MAP) {
+                  onSwitchToAtlas()
+                } else {
+                  onSelectAngle(angle)
+                }
+              }
               .testTag("follow_cam_${angle.name.lowercase()}"),
             contentAlignment = Alignment.Center,
           ) {
@@ -342,27 +560,15 @@ fun UnifiedFollowHud(
                 text = angle.label,
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                 color = if (selected) SignalAmber else Color(0xFFCBD5E1),
+                maxLines = 1,
               )
             }
-          }
-        }
-        HorizontalDivider(color = HudBorder, modifier = Modifier.width(32.dp))
-        Box(
-          modifier = Modifier
-            .size(48.dp)
-            .clickable { onSwitchToAtlas() }
-            .testTag("follow_cam_atlas"),
-          contentAlignment = Alignment.Center,
-        ) {
-          Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(Icons.Outlined.Map, contentDescription = "Back to Atlas", tint = Color.White, modifier = Modifier.size(18.dp))
-            Text("Atlas", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = Color(0xFFCBD5E1))
           }
         }
       }
     }
 
-    // Bottom Slim Instrument Dock
+    // Bottom Slim Instrument Dock + Interactive Route Scrubber
     Surface(
       shape = RoundedCornerShape(18.dp),
       color = HudObsidian,
@@ -373,117 +579,257 @@ fun UnifiedFollowHud(
         .navigationBarsPadding()
         .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
-      Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-      ) {
-        Column(modifier = Modifier.weight(1f)) {
-          if (replayLandmark != null) {
+      Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
+        if (!isReplay && train != null) {
+          val sliderValue = (routeScrubberRatio ?: train.routeProgressRatio).coerceIn(0f, 1f)
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
             Text(
-              text = replayLandmark.corridorName,
-              style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-              color = SignalAmber,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
+              text = train.originCode.ifBlank { "ORG" },
+              style = TelemetryNumericStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+              color = Color(0xFF94A3B8),
+            )
+            Slider(
+              value = sliderValue,
+              onValueChange = onScrubRoute,
+              valueRange = 0f..1f,
+              colors = SliderDefaults.colors(
+                thumbColor = SignalAmber,
+                activeTrackColor = SignalAmber,
+                inactiveTrackColor = Color(0x40FFFFFF),
+              ),
+              modifier = Modifier.weight(1f).testTag("follow_route_scrubber"),
             )
             Text(
-              text = replayLandmark.engineeringFact,
-              style = MaterialTheme.typography.bodySmall,
-              color = Color(0xFFCBD5E1),
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
+              text = train.destinationCode.ifBlank { "DST" },
+              style = TelemetryNumericStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+              color = Color(0xFF94A3B8),
             )
-          } else if (train != null) {
-            val isArrived = train.exceptionType == com.railradar.android.domain.model.TrainExceptionType.TERMINATED
-            val speedText = when {
-              train.isNotRunning -> "0 km/h · Not Running"
-              isArrived -> "0 km/h · Arrived"
-              else -> "${train.speedKmh} km/h"
+            if (routeScrubberRatio != null) {
+              Surface(
+                onClick = onResetRouteScrubber,
+                shape = RoundedCornerShape(8.dp),
+                color = EmeraldOk.copy(alpha = 0.22f),
+                border = BorderStroke(1.dp, EmeraldOk),
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("follow_scrubber_live_now"),
+              ) {
+                Text(
+                  text = "Live Now",
+                  style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                  color = EmeraldOk,
+                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+              }
             }
-            val nextInfo = when {
-              train.isNotRunning -> "Stabled · ${train.nextStationCode} (PF ${train.platformNumber ?: "—"})"
-              isArrived -> "Terminated at ${train.destinationCode}"
-              else -> "Next ${train.nextStationCode} · ETA ${etaUseCase.formatEtaIst(train.nextStationEtaMillis)}"
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          }
+        }
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            if (replayLandmark != null) {
               Text(
-                text = speedText,
-                style = TelemetryNumericStyle.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
-                color = if (train.isNotRunning) Color(0xFFF87171) else if (isArrived) EmeraldOk else SignalAmber,
+                text = replayLandmark.corridorName,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = SignalAmber,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
               )
               Text(
-                text = if (train.isVerifiedTrack) "· OSM Rail" else "· Est Track",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = if (train.isVerifiedTrack) EmeraldOk else Color(0xFF94A3B8),
+                text = replayLandmark.engineeringFact,
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFFCBD5E1),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            } else if (train != null) {
+              val isArrived = train.exceptionType == com.railradar.android.domain.model.TrainExceptionType.TERMINATED
+              val speedText = when {
+                routeScrubberRatio != null -> "Preview ${(routeScrubberRatio * 100).toInt()}%"
+                train.isNotRunning -> "0 km/h · Not Running"
+                isArrived -> "0 km/h · Arrived"
+                else -> "${train.speedKmh} km/h"
+              }
+              val nextInfo = when {
+                routeScrubberRatio != null -> "Scrubbing corridor preview · tap Live Now to resume"
+                train.isNotRunning -> "Stabled · ${train.nextStationCode} (PF ${train.platformNumber ?: "—"})"
+                isArrived -> "Terminated at ${train.destinationCode}"
+                else -> "Next ${train.nextStationCode} · ETA ${etaUseCase.formatEtaIst(train.nextStationEtaMillis)}"
+              }
+              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                  text = speedText,
+                  style = TelemetryNumericStyle.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
+                  color = if (train.isNotRunning) Color(0xFFF87171) else if (isArrived || routeScrubberRatio != null) EmeraldOk else SignalAmber,
+                )
+                Text(
+                  text = if (train.isVerifiedTrack) "· OSM Rail" else "· Est Track",
+                  style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                  color = if (train.isVerifiedTrack) EmeraldOk else Color(0xFF94A3B8),
+                )
+              }
+              Text(
+                text = "$nextInfo · ${IstAtmosphere.formattedIstShort()} IST",
+                style = TelemetryNumericStyle.copy(fontSize = 11.sp),
+                color = Color(0xFFCBD5E1),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
               )
             }
+          }
+
+          if (isReplay) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+              Surface(
+                onClick = {
+                  isPlaying = !isPlaying
+                  onReplayPlayback(isPlaying, speedMult)
+                },
+                shape = CircleShape,
+                color = SignalAmber,
+                modifier = Modifier.size(48.dp).testTag("follow_play_pause_button"),
+              ) {
+                Box(contentAlignment = Alignment.Center) {
+                  Icon(
+                    imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                    contentDescription = if (isPlaying) "Pause" else "Play",
+                    tint = Color(0xFF0A0F1A),
+                  )
+                }
+              }
+              Surface(
+                onClick = {
+                  speedMult = when (speedMult) {
+                    1 -> 2
+                    2 -> 5
+                    else -> 1
+                  }
+                  onReplayPlayback(isPlaying, speedMult)
+                },
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFF1B2538),
+                border = BorderStroke(1.dp, HudBorder),
+                modifier = Modifier.heightIn(min = 48.dp).testTag("follow_speed_multiplier_button"),
+              ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                  Text(
+                    text = "${speedMult}x",
+                    style = TelemetryNumericStyle.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White,
+                  )
+                }
+              }
+            }
+          } else {
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = if (isLive) EmeraldOk.copy(alpha = 0.18f) else SignalAmber.copy(alpha = 0.18f),
+              border = BorderStroke(1.dp, (if (isLive) EmeraldOk else SignalAmber).copy(alpha = 0.45f)),
+            ) {
+              Text(
+                text = if (isLive) "✓ LIVE" else "≈ EST",
+                style = TelemetryNumericStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                color = if (isLive) EmeraldOk else SignalAmber,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+              )
+            }
+          }
+        }
+      }
+    }
+
+    if (showPhotoModal && photoItem != null) {
+      PhotoSpecsDialog(
+        photo = photoItem,
+        onDismiss = { onTogglePhotoModal(false) },
+      )
+    }
+  }
+}
+
+@Composable
+fun PhotoSpecsDialog(
+  photo: RailPhotoItem,
+  onDismiss: () -> Unit,
+) {
+  Dialog(
+    onDismissRequest = onDismiss,
+    properties = DialogProperties(usePlatformDefaultWidth = false),
+  ) {
+    Surface(
+      shape = RoundedCornerShape(20.dp),
+      color = Color(0xFF0A0F1A),
+      border = BorderStroke(1.dp, HudBorder),
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(16.dp)
+        .testTag("photo_specs_modal"),
+    ) {
+      Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(photo.title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = Color.White)
+            Text(photo.subtitle, style = MaterialTheme.typography.bodySmall, color = Color(0xFFCBD5E1))
+          }
+          IconButton(onClick = onDismiss) {
+            Icon(Icons.Outlined.Close, contentDescription = "Close photo", tint = Color.White)
+          }
+        }
+
+        Box(
+          modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 210.dp, max = 320.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF111827)),
+          contentAlignment = Alignment.Center,
+        ) {
+          val modelUrl = photo.fullUrl.ifBlank { photo.thumbnailUrl }
+          if (modelUrl.isNotBlank()) {
+            AsyncImage(
+              model = modelUrl,
+              contentDescription = photo.title,
+              contentScale = ContentScale.Crop,
+              modifier = Modifier.fillMaxWidth().heightIn(min = 210.dp, max = 320.dp),
+            )
+          } else {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Icon(Icons.Outlined.PhotoCamera, contentDescription = null, tint = SignalAmber, modifier = Modifier.size(36.dp))
+              Text("Photo loads online from Wikimedia Commons", style = MaterialTheme.typography.bodySmall, color = Color(0xFF94A3B8))
+            }
+          }
+        }
+
+        if (photo.specs.isNotBlank()) {
+          Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = Color(0xFF131D2E),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
             Text(
-              text = "$nextInfo · ${IstAtmosphere.formattedIstShort()} IST",
+              text = photo.specs,
               style = TelemetryNumericStyle.copy(fontSize = 11.sp),
-              color = Color(0xFFCBD5E1),
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
+              color = SignalAmber,
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             )
           }
         }
 
-        if (isReplay) {
-          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Surface(
-              onClick = {
-                isPlaying = !isPlaying
-                onReplayPlayback(isPlaying, speedMult)
-              },
-              shape = CircleShape,
-              color = SignalAmber,
-              modifier = Modifier.size(48.dp).testTag("follow_play_pause_button"),
-            ) {
-              Box(contentAlignment = Alignment.Center) {
-                Icon(
-                  imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                  contentDescription = if (isPlaying) "Pause" else "Play",
-                  tint = Color(0xFF0A0F1A),
-                )
-              }
-            }
-            Surface(
-              onClick = {
-                speedMult = when (speedMult) {
-                  1 -> 2
-                  2 -> 5
-                  else -> 1
-                }
-                onReplayPlayback(isPlaying, speedMult)
-              },
-              shape = RoundedCornerShape(12.dp),
-              color = Color(0xFF1B2538),
-              border = BorderStroke(1.dp, HudBorder),
-              modifier = Modifier.heightIn(min = 48.dp).testTag("follow_speed_multiplier_button"),
-            ) {
-              Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
-                Text(
-                  text = "${speedMult}x",
-                  style = TelemetryNumericStyle.copy(fontWeight = FontWeight.Bold),
-                  color = Color.White,
-                )
-              }
-            }
-          }
-        } else {
-          Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = if (isLive) EmeraldOk.copy(alpha = 0.18f) else SignalAmber.copy(alpha = 0.18f),
-            border = BorderStroke(1.dp, (if (isLive) EmeraldOk else SignalAmber).copy(alpha = 0.45f)),
-          ) {
-            Text(
-              text = if (isLive) "LIVE 1×" else "DEMO 1×",
-              style = TelemetryNumericStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
-              color = if (isLive) EmeraldOk else SignalAmber,
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            )
-          }
-        }
+        Text(
+          text = "Attribution: ${photo.attribution}",
+          style = MaterialTheme.typography.labelSmall,
+          color = Color(0xFF94A3B8),
+        )
       }
     }
   }

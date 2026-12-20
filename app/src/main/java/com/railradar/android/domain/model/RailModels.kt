@@ -87,6 +87,8 @@ data class StationHalt(
   val longitude: Double,
   val isPassed: Boolean,
   val regionalName: String = "",
+  val isReported: Boolean = false,
+  val isSkipped: Boolean = false,
 )
 
 enum class CoachClass(val code: String, val title: String) {
@@ -198,6 +200,8 @@ data class JourneyLogEntry(
   val isGpsVerified: Boolean,
   val rakeType: RakeType,
   val cellTowerSummary: String = "",
+  val journeyDateLabel: String = "",
+  val zoneCode: String = "",
 )
 
 @Immutable
@@ -283,6 +287,7 @@ data class MysteryStationChallenge(
   val options: List<String>,
   val isSolved: Boolean,
   val attemptsUsed: Int,
+  val photoQuery: String = "",
 )
 
 @Immutable
@@ -337,6 +342,9 @@ enum class RadarFilter(val label: String) {
   EXCEPTIONS("Exceptions"),
   NOT_RUNNING("Not Running"),
   FASTEST_NOW("Fastest Now"),
+  LONGEST_ROUTES("Longest Routes"),
+  BUSY_STATIONS("Busy Stations"),
+  SPECIAL_TRAINS("VB & Special"),
 }
 
 fun List<LiveTrainTelemetry>.filteredBy(filter: RadarFilter): List<LiveTrainTelemetry> {
@@ -354,6 +362,14 @@ fun List<LiveTrainTelemetry>.filteredBy(filter: RadarFilter): List<LiveTrainTele
     RadarFilter.EXCEPTIONS -> filter { it.exceptionType != TrainExceptionType.NONE }
     RadarFilter.NOT_RUNNING -> filter { it.isNotRunning }
     RadarFilter.FASTEST_NOW -> filter { !it.isNotRunning }.sortedByDescending { it.speedKmh }
+    RadarFilter.LONGEST_ROUTES -> filter { !it.isNotRunning }
+      .sortedByDescending { it.trainName.contains("Vivek", true) || it.trainName.contains("Himsagar", true) || it.trainName.contains("Rajdhani", true) }
+    RadarFilter.BUSY_STATIONS -> filter { !it.isNotRunning }.sortedBy { it.nextStationCode }
+    RadarFilter.SPECIAL_TRAINS -> filter {
+      it.rakeType == RakeType.VANDE_BHARAT || it.trainName.contains("Special", true) ||
+        it.trainName.contains("Tejas", true) || it.trainName.contains("Duronto", true) ||
+        it.trainName.contains("Amrit", true)
+    }
   }
 }
 
@@ -372,10 +388,61 @@ enum class RealMapStyle(val jsKey: String, val label: String) {
 enum class FollowCameraAngle(val jsKey: String, val label: String) {
   TAIL("TAIL", "Tail"),
   LOCO("LOCO", "Loco"),
+  WINDOW("WINDOW", "Window"),
   TRACKSIDE("TRACKSIDE", "Trackside"),
   ORBIT360("ORBIT360", "360°"),
   DRONE("DRONE", "Drone"),
+  MAP("MAP", "Map"),
 }
+
+enum class WindowSeatSide(val jsKey: String, val label: String) {
+  LEFT("LEFT", "Left Window"),
+  RIGHT("RIGHT", "Right Window"),
+}
+
+enum class PhotoCategory(val label: String) {
+  ALL("All"),
+  LOCOMOTIVES("Locomotives"),
+  BRIDGES("Bridges"),
+  HERITAGE_STATIONS("Heritage Stations"),
+  MOUNTAIN_RAIL("Mountain Rail"),
+}
+
+@Immutable
+data class RailPhotoItem(
+  val id: String,
+  val title: String,
+  val subtitle: String,
+  val category: PhotoCategory,
+  val wikiTitle: String,
+  val thumbnailUrl: String = "",
+  val fullUrl: String = "",
+  val attribution: String = "Wikimedia Commons · CC-BY-SA",
+  val specs: String = "",
+)
+
+@Immutable
+data class WeatherSnapshot(
+  val conditionLabel: String = "Clear",
+  val temperatureC: Int? = null,
+  val fogDensity: Float = 0f,
+  val rainIntensity: Float = 0f,
+  val isOfflineFallback: Boolean = true,
+) {
+  val chipText: String
+    get() = when {
+      temperatureC != null -> "$conditionLabel · ${temperatureC}°C"
+      isOfflineFallback -> "Offline · Clear"
+      else -> conditionLabel
+    }
+}
+
+@Immutable
+data class RailwayStory(
+  val title: String,
+  val summary: String,
+  val tag: String,
+)
 
 @Immutable
 data class PassingPlaceInfo(
@@ -391,4 +458,18 @@ data class TracksideSpotterSummary(
   val passingNow: List<LiveTrainTelemetry>,
   val justPassed: List<LiveTrainTelemetry>,
   val approachingNext: List<LiveTrainTelemetry>,
+)
+
+@Immutable
+data class ZoneBadgeStatus(
+  val zoneCode: String,
+  val zoneName: String,
+  val unlocked: Boolean,
+  val ridesCount: Int,
+)
+
+@Immutable
+data class OnTheMoveHighlight(
+  val train: LiveTrainTelemetry,
+  val regionContext: String,
 )

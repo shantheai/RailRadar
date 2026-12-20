@@ -109,6 +109,43 @@ class UnifiedMapController {
     execJs("window.RailMapEngine && window.RailMapEngine.setFollowCameraMode(${JSONObject.quote(mode.jsKey)});")
   }
 
+  fun setWindowSide(sideKey: String) {
+    execJs("window.RailMapEngine && window.RailMapEngine.setWindowSide(${JSONObject.quote(sideKey)});")
+  }
+
+  fun setSoundMuted(muted: Boolean) {
+    execJs("window.RailMapEngine && window.RailMapEngine.setSoundMuted($muted);")
+  }
+
+  fun triggerHorn(isDiesel: Boolean = false) {
+    execJs("window.RailMapEngine && window.RailMapEngine.triggerHorn($isDiesel);")
+  }
+
+  fun setRouteScrubber(ratio: Float?) {
+    val valStr = if (ratio == null) "-1" else ratio.coerceIn(0f, 1f).toString()
+    execJs("window.RailMapEngine && window.RailMapEngine.setRouteScrubber($valStr);")
+  }
+
+  fun setWeatherEffect(fogDensity: Float, rainIntensity: Float) {
+    execJs(
+      "window.RailMapEngine && window.RailMapEngine.setWeatherEffect(${fogDensity.coerceIn(0f, 1f)}, ${rainIntensity.coerceIn(0f, 1f)});",
+    )
+  }
+
+  fun setOncomingTrain(trainNumber: String?, rakeType: String = "EXPRESS_LHB", speedKmh: Int = 85, distanceM: Int = 340) {
+    if (trainNumber.isNullOrBlank()) {
+      execJs("window.RailMapEngine && window.RailMapEngine.setOncomingTrain(null);")
+      return
+    }
+    val json = JSONObject()
+      .put("trainNumber", trainNumber)
+      .put("rakeType", rakeType)
+      .put("speedKmh", speedKmh)
+      .put("distanceM", distanceM)
+      .toString()
+    execJs("window.RailMapEngine && window.RailMapEngine.setOncomingTrain(${JSONObject.quote(json)});")
+  }
+
   fun setReplayPlayback(playing: Boolean, speedMult: Int) {
     execJs("window.RailMapEngine && window.RailMapEngine.setReplayPlayback($playing, $speedMult);")
   }

@@ -32,6 +32,8 @@ class PassportRepositoryImpl(
           isGpsVerified = it.isGpsVerified,
           rakeType = runCatching { RakeType.valueOf(it.rakeType) }.getOrDefault(RakeType.EXPRESS_LHB),
           cellTowerSummary = it.cellTowerSummary,
+          journeyDateLabel = it.journeyDateLabel,
+          zoneCode = it.zoneCode,
         )
       }
     }
@@ -64,6 +66,8 @@ class PassportRepositoryImpl(
         isGpsVerified = entry.isGpsVerified,
         rakeType = entry.rakeType.name,
         cellTowerSummary = entry.cellTowerSummary,
+        journeyDateLabel = entry.journeyDateLabel,
+        zoneCode = entry.zoneCode,
       ),
     )
     Unit

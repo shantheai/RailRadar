@@ -200,8 +200,10 @@ fun CoachMapView(
               color = MaterialTheme.colorScheme.primary,
             )
           }
+          val selectedPos = coaches.firstOrNull { it.coachCode == selectedCoachLayout.coachCode }?.positionIndex ?: 0
+          val distMeters = selectedPos * 22
           Text(
-            text = selectedCoachLayout.rakeDesign,
+            text = "${selectedCoachLayout.rakeDesign} · ~$distMeters m from loco · $platformSideLabel",
             style = MaterialTheme.typography.bodySmall,
             color = ext.onSurfaceMuted,
           )

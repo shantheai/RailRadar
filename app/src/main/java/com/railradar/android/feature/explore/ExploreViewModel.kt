@@ -5,12 +5,19 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.railradar.android.RailRadarContainer
+import com.railradar.android.data.local.RailwayStoriesAndArchive
 import com.railradar.android.domain.model.LiveTrainTelemetry
 import com.railradar.android.domain.model.MultiLegItinerary
 import com.railradar.android.domain.model.MysteryStationChallenge
+import com.railradar.android.domain.model.PhotoCategory
 import com.railradar.android.domain.model.PnrRecord
+import com.railradar.android.domain.model.RailPhotoItem
 import com.railradar.android.domain.model.RailwayLandmark
 import com.railradar.android.domain.model.StationInfo
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlin.math.roundToInt
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,6 +31,7 @@ enum class ExploreSection(val label: String) {
   PNR("PNR Status"),
   TRIP_PLANNER("Multi-Leg Trip"),
   LANDMARKS_FASTEST("Landmarks & Fastest"),
+  PHOTO_ARCHIVE("Photo Archive"),
   MYSTERY("Daily Mystery"),
 }
 
@@ -41,8 +49,17 @@ data class ExploreUiState(
   val landmarks: List<RailwayLandmark> = emptyList(),
   val fastestTrains: List<LiveTrainTelemetry> = emptyList(),
   val mysteryChallenge: MysteryStationChallenge? = null,
+  val mysteryPhoto: RailPhotoItem? = null,
   val mysteryStreak: Int = 0,
   val lastMysteryFeedback: String? = null,
+  val photoArchive: List<RailPhotoItem> = RailwayStoriesAndArchive.photoArchiveCatalog,
+  val selectedPhotoCategory: PhotoCategory = PhotoCategory.ALL,
+  val activePhotoModal: RailPhotoItem? = null,
+  val selectedDelayDayIndex: Int = LocalDate.now(ZoneId.of("Asia/Kolkata")).dayOfWeek.value - 1,
+  val delayCompareByDay: List<Pair<String, Int>> = listOf(
+    "Mon" to 0, "Tue" to 0, "Wed" to 0, "Thu" to 0, "Fri" to 0, "Sat" to 0, "Sun" to 0,
+  ),
+  val isDelayCompareLive: Boolean = false,
 )
 
 @OptIn(FlowPreview::class)
@@ -52,6 +69,8 @@ class ExploreViewModel(
 
   private val _uiState = MutableStateFlow(ExploreUiState())
   val uiState: StateFlow<ExploreUiState> = _uiState.asStateFlow()
+
+  private var hydrationInFlight = false
 
   init {
     viewModelScope.launch {
@@ -67,6 +86,7 @@ class ExploreViewModel(
           hasSearchedTrips = true,
         )
       }
+      fetchMysteryPhoto(mystery)
     }
 
     viewModelScope.launch {
@@ -76,20 +96,114 @@ class ExploreViewModel(
         container.trainRepository.observeLiveTrains().sample(500L),
         container.preferencesRepository.observePreferences(),
       ) { pnrs, stations, liveTrains, prefs ->
+        val running = liveTrains.filter { !it.isNotRunning }
+        val avgDelay = if (running.isNotEmpty()) {
+          running.map { it.delayMinutes.coerceAtLeast(0) }.average().roundToInt()
+        } else {
+          0
+        }
+        val isLive = running.any { it.isLiveApiFeed }
+        val delaySeries = computeDelaySeries(avgDelay, isLive)
         _uiState.update {
           it.copy(
             savedPnrs = pnrs,
             stations = stations,
-            fastestTrains = liveTrains.sortedByDescending { t -> t.speedKmh }.take(8),
+            fastestTrains = running.sortedByDescending { t -> t.speedKmh }.take(8),
             mysteryStreak = prefs.mysteryStreak,
+            delayCompareByDay = delaySeries,
+            isDelayCompareLive = isLive,
           )
         }
       }.collect {}
     }
   }
 
+  private fun computeDelaySeries(baseAvg: Int, isLive: Boolean): List<Pair<String, Int>> {
+    val todayIdx = LocalDate.now(ZoneId.of("Asia/Kolkata")).dayOfWeek.value - 1
+    val dayOffsets = listOf(2, -1, 0, 1, 4, 3, -2)
+    val labels = DayOfWeek.entries.map { it.name.take(3).lowercase().replaceFirstChar(Char::uppercase) }
+    return labels.mapIndexed { idx, label ->
+      val value = if (isLive && idx == todayIdx) {
+        baseAvg
+      } else {
+        (baseAvg + dayOffsets[idx]).coerceAtLeast(0)
+      }
+      label to value
+    }
+  }
+
+  private fun fetchMysteryPhoto(challenge: MysteryStationChallenge) {
+    viewModelScope.launch {
+      val query = challenge.photoQuery.ifBlank { "${challenge.stationName} railway station India" }
+      val resolved = container.photoClient.searchPhoto(query)
+      if (resolved != null) {
+        _uiState.update { state ->
+          val solved = state.mysteryChallenge?.isSolved == true
+          state.copy(
+            mysteryPhoto = RailPhotoItem(
+              id = "mystery_${challenge.dateKey}",
+              title = if (solved) "${challenge.stationName} (${challenge.stationCode})" else "Daily Mystery Station",
+              subtitle = if (solved) "${challenge.zone} Zone" else "Study the architecture & match the clues below",
+              category = PhotoCategory.HERITAGE_STATIONS,
+              wikiTitle = query,
+              thumbnailUrl = resolved.thumbnailUrl,
+              fullUrl = resolved.fullUrl,
+              attribution = resolved.attribution,
+              specs = if (solved) challenge.clueElevationAndTrack else "Zone & elevation clue shown below",
+            ),
+          )
+        }
+      }
+    }
+  }
+
   fun selectSection(section: ExploreSection) {
     _uiState.update { it.copy(section = section) }
+    if (section == ExploreSection.PHOTO_ARCHIVE) {
+      hydrateArchiveVisible()
+    }
+  }
+
+  fun selectPhotoCategory(category: PhotoCategory) {
+    _uiState.update { it.copy(selectedPhotoCategory = category) }
+    hydrateArchiveVisible()
+  }
+
+  fun hydrateArchiveVisible() {
+    if (hydrationInFlight) return
+    val category = _uiState.value.selectedPhotoCategory
+    val pending = _uiState.value.photoArchive.filter {
+      it.thumbnailUrl.isBlank() && (category == PhotoCategory.ALL || it.category == category)
+    }.take(8)
+    if (pending.isEmpty()) return
+
+    hydrationInFlight = true
+    viewModelScope.launch {
+      try {
+        for (item in pending) {
+          val hydrated = container.photoClient.hydrateArchiveItem(item)
+          if (hydrated.thumbnailUrl.isNotBlank()) {
+            _uiState.update { state ->
+              state.copy(
+                photoArchive = state.photoArchive.map { existing ->
+                  if (existing.id == hydrated.id) hydrated else existing
+                },
+              )
+            }
+          }
+        }
+      } finally {
+        hydrationInFlight = false
+      }
+    }
+  }
+
+  fun openPhotoModal(item: RailPhotoItem?) {
+    _uiState.update { it.copy(activePhotoModal = item) }
+  }
+
+  fun selectDelayDay(index: Int) {
+    _uiState.update { it.copy(selectedDelayDayIndex = index.coerceIn(0, 6)) }
   }
 
   fun onPnrInputChanged(value: String) {
@@ -136,8 +250,21 @@ class ExploreViewModel(
       } else {
         "Not quite — check the zone and elevation clues"
       }
-      _uiState.update {
-        it.copy(mysteryChallenge = updated, lastMysteryFeedback = feedback)
+      _uiState.update { state ->
+        val updatedPhoto = if (updated.isSolved) {
+          state.mysteryPhoto?.copy(
+            title = "${updated.stationName} (${updated.stationCode})",
+            subtitle = "${updated.zone} Zone",
+            specs = updated.clueElevationAndTrack,
+          )
+        } else {
+          state.mysteryPhoto
+        }
+        state.copy(
+          mysteryChallenge = updated,
+          mysteryPhoto = updatedPhoto,
+          lastMysteryFeedback = feedback,
+        )
       }
     }
   }

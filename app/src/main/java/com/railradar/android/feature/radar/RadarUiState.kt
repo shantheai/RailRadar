@@ -11,14 +11,18 @@ import com.railradar.android.domain.model.GeoPoint
 import com.railradar.android.domain.model.JourneyLogEntry
 import com.railradar.android.domain.model.LiveTrainTelemetry
 import com.railradar.android.domain.model.NearMeSummary
+import com.railradar.android.domain.model.OnTheMoveHighlight
 import com.railradar.android.domain.model.PassingPlaceInfo
 import com.railradar.android.domain.model.RadarFilter
+import com.railradar.android.domain.model.RailPhotoItem
 import com.railradar.android.domain.model.RailwayLandmark
 import com.railradar.android.domain.model.RealMapStyle
 import com.railradar.android.domain.model.SearchResultItem
 import com.railradar.android.domain.model.StationInfo
 import com.railradar.android.domain.model.TracksideSpotterSummary
 import com.railradar.android.domain.model.TrainDetail
+import com.railradar.android.domain.model.WeatherSnapshot
+import com.railradar.android.domain.model.WindowSeatSide
 import com.railradar.android.map3d.CorridorTrackLine
 
 @Immutable
@@ -30,6 +34,7 @@ data class RadarUiState(
   val stations: List<StationInfo> = emptyList(),
   val stationDelays: Map<String, Int> = emptyMap(),
   val passportJourneys: List<JourneyLogEntry> = emptyList(),
+  val onTheMoveHighlights: List<OnTheMoveHighlight> = emptyList(),
   val selectedFilter: RadarFilter = RadarFilter.ALL,
   val searchQuery: String = "",
   val searchResults: List<SearchResultItem> = emptyList(),
@@ -45,6 +50,12 @@ data class RadarUiState(
   val cameraMode: CameraMode = CameraMode.FreeExplore,
   val mapStyle: RealMapStyle = RealMapStyle.STREET_ATLAS,
   val followCameraAngle: FollowCameraAngle = FollowCameraAngle.TAIL,
+  val windowSeatSide: WindowSeatSide = WindowSeatSide.LEFT,
+  val isSoundMuted: Boolean = false,
+  val routeScrubberRatio: Float? = null,
+  val liveWeather: WeatherSnapshot = WeatherSnapshot(),
+  val followedTrainPhoto: RailPhotoItem? = null,
+  val showPhotoModal: Boolean = false,
   val passingPlace: PassingPlaceInfo = PassingPlaceInfo(),
   val activeScenicReplay: RailwayLandmark? = null,
   val tracksideSpotter: TracksideSpotterSummary? = null,

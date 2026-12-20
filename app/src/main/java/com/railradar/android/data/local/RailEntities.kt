@@ -75,6 +75,8 @@ data class JourneyLogEntity(
   val isGpsVerified: Boolean,
   val rakeType: String,
   val cellTowerSummary: String = "",
+  val journeyDateLabel: String = "",
+  val zoneCode: String = "",
 )
 
 @Entity(tableName = "spotted_stations")

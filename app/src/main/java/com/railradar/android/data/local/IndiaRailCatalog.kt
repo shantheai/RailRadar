@@ -135,13 +135,14 @@ object IndiaRailCatalog {
       null
     }
     if (rawLoaded != null) {
-      val authentic = addAuthenticReturnPairs(rawLoaded)
+      val expanded = CuratedSuburbanAndRegionalRoutes.mergeIntoCatalog(rawLoaded)
+      val authentic = addAuthenticReturnPairs(expanded)
       cachedFromAssets = true
       cachedVerifiedTrackNumbers = authentic.trains.asSequence().filter { it.isVerifiedTrack }.map { it.trainNumber }.toSet()
       cachedPayload = authentic
       return authentic
     }
-    return existing ?: addAuthenticReturnPairs(buildFallbackPayload()).also {
+    return existing ?: addAuthenticReturnPairs(CuratedSuburbanAndRegionalRoutes.mergeIntoCatalog(buildFallbackPayload())).also {
       cachedVerifiedTrackNumbers = it.trains.asSequence().filter { dto -> dto.isVerifiedTrack }.map { dto -> dto.trainNumber }.toSet()
       cachedPayload = it
     }
