@@ -73,6 +73,41 @@ internal fun shouldResetFollowAnchorClock(
   return kotlin.math.abs(nextProgress - prevBaseProgress) > epsilon
 }
 
+internal object MapBridgeInputValidator {
+  private val trainNumberRegex = Regex("^[A-Za-z0-9_-]{1,12}$")
+  private val stationCodeRegex = Regex("^[A-Za-z0-9]{1,8}$")
+  private val controlCharsRegex = Regex("[\\p{Cntrl}]+")
+
+  fun sanitizeTrainNumber(raw: String?): String? {
+    val clean = raw?.trim()?.uppercase(java.util.Locale.US) ?: return null
+    return clean.takeIf { trainNumberRegex.matches(it) }
+  }
+
+  fun sanitizeStationCode(raw: String?): String? {
+    val clean = raw?.trim()?.uppercase(java.util.Locale.US) ?: return null
+    return clean.takeIf { stationCodeRegex.matches(it) }
+  }
+
+  fun validateLatLon(lat: Double, lon: Double): GeoPoint? {
+    if (!lat.isFinite() || !lon.isFinite()) return null
+    if (lat !in -90.0..90.0 || lon !in -180.0..180.0) return null
+    return GeoPoint(lat, lon)
+  }
+
+  fun sanitizeText(raw: String?, maxLength: Int = 80): String {
+    if (raw.isNullOrBlank()) return ""
+    return raw.replace(controlCharsRegex, " ")
+      .replace(Regex("\\s+"), " ")
+      .trim()
+      .take(maxLength)
+  }
+
+  fun sanitizeErrorMessage(raw: String?): String {
+    val cleaned = sanitizeText(raw, maxLength = 160)
+    return cleaned.ifBlank { "Map engine reported an unspecified error" }
+  }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun UnifiedMapEngineView(
@@ -192,8 +227,10 @@ fun UnifiedMapEngineView(
         object {
           @JavascriptInterface
           fun onMapReady(styleKey: String) {
+            val safeStyle = MapBridgeInputValidator.sanitizeText(styleKey, maxLength = 32)
             post {
               if (!mapReady) {
+                Log.d("RailMapEngine", "Engine ready (style=$safeStyle)")
                 mapReady = true
                 controller.markReady()
                 controller.setMapStyle(currentMapStyle, currentIsNight)
@@ -205,22 +242,28 @@ fun UnifiedMapEngineView(
 
           @JavascriptInterface
           fun onTrainSelected(trainNumber: String) {
-            post { currentOnTrainSelected(trainNumber) }
+            val safeTrainNo = MapBridgeInputValidator.sanitizeTrainNumber(trainNumber) ?: return
+            post { currentOnTrainSelected(safeTrainNo) }
           }
 
           @JavascriptInterface
           fun onStationSelected(stationCode: String) {
-            post { currentOnStationSelected(stationCode) }
+            val safeCode = MapBridgeInputValidator.sanitizeStationCode(stationCode) ?: return
+            post { currentOnStationSelected(safeCode) }
           }
 
           @JavascriptInterface
           fun onMapLongPress(lat: Double, lon: Double) {
-            post { currentOnMapLongPress(GeoPoint(lat, lon)) }
+            val point = MapBridgeInputValidator.validateLatLon(lat, lon) ?: return
+            post { currentOnMapLongPress(point) }
           }
 
           @JavascriptInterface
           fun onPassingPlace(placeName: String, waterName: String) {
-            post { currentOnPassingPlace(PassingPlaceInfo(placeName.trim(), waterName.trim())) }
+            val safePlace = MapBridgeInputValidator.sanitizeText(placeName, maxLength = 64)
+            val safeWater = MapBridgeInputValidator.sanitizeText(waterName, maxLength = 64)
+            if (safePlace.isEmpty() && safeWater.isEmpty()) return
+            post { currentOnPassingPlace(PassingPlaceInfo(safePlace, safeWater)) }
           }
 
           @JavascriptInterface
@@ -230,7 +273,8 @@ fun UnifiedMapEngineView(
 
           @JavascriptInterface
           fun onEngineError(message: String) {
-            post { currentOnEngineError(message) }
+            val safeMessage = MapBridgeInputValidator.sanitizeErrorMessage(message)
+            post { currentOnEngineError(safeMessage) }
           }
         },
         "RailMapBridge",

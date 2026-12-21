@@ -149,15 +149,18 @@ class TrainRepositoryImpl(
   private fun maybeRecordTelemetryObservations(frame: List<LiveTrainTelemetry>) {
     val now = System.currentTimeMillis()
     if (frame.isEmpty() || now - lastObservationRecordedMillis < 180_000L) return
+    val liveOnly = frame.filter { it.isStrictlyLive }
+    if (liveOnly.isEmpty()) return
     lastObservationRecordedMillis = now
     val todayKey = LocalDate.now(istZone).toString()
-    val entities = frame.take(300).map {
+    val entities = liveOnly.take(300).map {
       TelemetryObservationEntity(
         stationCode = it.nextStationCode,
         trainNumber = it.trainNumber,
         dayKey = todayKey,
         delayMinutes = it.delayMinutes,
         recordedAtMillis = now,
+        source = it.source.name,
       )
     }
     repoScope.launch(Dispatchers.IO) {

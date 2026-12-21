@@ -92,6 +92,7 @@ import com.railradar.android.domain.model.CoachPosition
 import com.railradar.android.domain.model.CrossingAlert
 import com.railradar.android.domain.model.LiveTrainTelemetry
 import com.railradar.android.domain.model.StationHalt
+import com.railradar.android.domain.model.TelemetryFreshness
 import com.railradar.android.domain.model.TrainDetail
 import com.railradar.android.domain.model.TrainExceptionType
 import com.railradar.android.domain.usecase.ComputeEtaUseCase
@@ -245,11 +246,35 @@ fun TrainDetailSheet(
                   isCritical = true,
                 )
               }
+              val provenanceLabel = when (train.freshness) {
+                TelemetryFreshness.LIVE -> "✓ Live"
+                TelemetryFreshness.STALE -> "⏱ Stale"
+                TelemetryFreshness.ESTIMATED -> "≈ Est"
+                TelemetryFreshness.DEMO -> "DEMO · ≈ Est"
+                TelemetryFreshness.UNAVAILABLE -> "Unavailable"
+              }
+              val provenanceColor = when (train.freshness) {
+                TelemetryFreshness.LIVE -> ext.statusOnTime
+                TelemetryFreshness.STALE -> ext.statusMinorDelay
+                TelemetryFreshness.UNAVAILABLE -> ext.statusDelayed
+                else -> MaterialTheme.colorScheme.primary
+              }
               Text(
-                text = if (train.isLiveApiFeed) "✓ Live" else "DEMO · ≈ Est",
+                text = provenanceLabel,
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = if (train.isLiveApiFeed) ext.statusOnTime else MaterialTheme.colorScheme.primary,
+                color = provenanceColor,
               )
+              if (train.observedAtMillis > 0L &&
+                (train.freshness == TelemetryFreshness.LIVE || train.freshness == TelemetryFreshness.STALE)
+              ) {
+                val ageSec = ((System.currentTimeMillis() - train.observedAtMillis) / 1000L).coerceAtLeast(0L)
+                val ageText = if (ageSec < 60L) "${ageSec}s ago" else "${ageSec / 60L}m ago"
+                Text(
+                  text = "· $ageText",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = ext.onSurfaceMuted,
+                )
+              }
               if (train.isVerifiedTrack) {
                 Text(
                   text = "· OSM Rail",
@@ -386,9 +411,9 @@ fun TrainDetailSheet(
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
               StationCodeChip(code = train.nextStationCode, highlighted = true)
-              val pfPrefix = if (train.isLiveApiFeed) "PF" else "PF ≈"
+              val pfPrefix = if (train.isStrictlyLive) "PF" else "PF ≈"
               Text(
-                text = "$pfPrefix ${train.platformNumber ?: "-"}",
+                text = "$pfPrefix ${train.platformNumber ?: "—"}",
                 style = TelemetryNumericStyle,
                 color = MaterialTheme.colorScheme.onSurface,
               )

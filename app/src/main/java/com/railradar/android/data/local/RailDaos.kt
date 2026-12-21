@@ -89,7 +89,7 @@ interface TrainDao {
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertTelemetryObservations(items: List<TelemetryObservationEntity>)
 
-  @Query("SELECT * FROM telemetry_observations WHERE stationCode = :stationCode ORDER BY recordedAtMillis DESC LIMIT 500")
+  @Query("SELECT * FROM telemetry_observations WHERE stationCode = :stationCode AND source = 'LIVE_API' ORDER BY recordedAtMillis DESC LIMIT 500")
   suspend fun getObservationsForStation(stationCode: String): List<TelemetryObservationEntity>
 
   @Query("SELECT COUNT(*) FROM telemetry_observations WHERE stationCode = :stationCode AND dayKey = :dayKey")
@@ -106,6 +106,9 @@ interface PassportDao {
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertJourney(entry: JourneyLogEntity): Long
+
+  @Query("DELETE FROM journey_logs WHERE id = :id")
+  suspend fun deleteJourney(id: Long)
 
   @Query("SELECT * FROM spotted_stations ORDER BY spottedAtMillis DESC")
   fun observeSpottedStations(): Flow<List<SpottedStationEntity>>
@@ -136,6 +139,9 @@ interface PassportDao {
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsertPnr(record: PnrRecordEntity)
+
+  @Query("DELETE FROM pnr_records WHERE pnrNumber = :pnr")
+  suspend fun deletePnr(pnr: String)
 
   @Query("SELECT * FROM mystery_progress WHERE dateKey = :dateKey LIMIT 1")
   suspend fun getMysteryProgress(dateKey: String): MysteryProgressEntity?

@@ -200,8 +200,30 @@ class ExampleRobolectricTest {
 
     dao.insertTelemetryObservations(
       listOf(
-        com.railradar.android.data.local.TelemetryObservationEntity(stationCode = "NDLS", trainNumber = "22436", dayKey = oldKey, delayMinutes = 25, recordedAtMillis = oldMs),
-        com.railradar.android.data.local.TelemetryObservationEntity(stationCode = "NDLS", trainNumber = "22436", dayKey = todayKey, delayMinutes = 2, recordedAtMillis = now),
+        com.railradar.android.data.local.TelemetryObservationEntity(
+          stationCode = "NDLS",
+          trainNumber = "22436",
+          dayKey = oldKey,
+          delayMinutes = 25,
+          recordedAtMillis = oldMs,
+          source = "LIVE_API",
+        ),
+        com.railradar.android.data.local.TelemetryObservationEntity(
+          stationCode = "NDLS",
+          trainNumber = "22436",
+          dayKey = todayKey,
+          delayMinutes = 2,
+          recordedAtMillis = now,
+          source = "LIVE_API",
+        ),
+        com.railradar.android.data.local.TelemetryObservationEntity(
+          stationCode = "NDLS",
+          trainNumber = "22436",
+          dayKey = todayKey,
+          delayMinutes = 90,
+          recordedAtMillis = now,
+          source = "DEMO",
+        ),
       ),
     )
     val pruned = dao.pruneObservations(now - (8L * 24L * 60L * 60L * 1000L))
@@ -214,6 +236,7 @@ class ExampleRobolectricTest {
     val stationRepo = StationRepositoryImpl(dao, roomDb.passportDao(), trainRepo, prefs, dataSource, netMonitor)
     val stats = stationRepo.getSevenDayPunctuality("NDLS")
     assertEquals(1, stats.size)
+    assertEquals(1, stats.first().sampleCount)
     assertEquals(100, stats.first().onTimePercent)
     dataSource.close()
   }
@@ -414,7 +437,7 @@ class ExampleRobolectricTest {
       .allowMainThreadQueries()
       .build()
     db = roomDb
-    assertEquals(5, roomDb.openHelper.readableDatabase.version)
+    assertEquals(6, roomDb.openHelper.readableDatabase.version)
     val passportRepo = com.railradar.android.data.repository.PassportRepositoryImpl(roomDb.passportDao())
     passportRepo.toggleBookmark("TRAIN", "12951", "Tejas Rajdhani", currentlySaved = false)
     passportRepo.toggleBookmark("STATION", "NDLS", "New Delhi", currentlySaved = false)
@@ -429,5 +452,153 @@ class ExampleRobolectricTest {
     val photoClient = com.railradar.android.data.remote.WikimediaPhotoClient()
     assertTrue(photoClient.searchPhotos("   ").isEmpty())
     photoClient.close()
+  }
+
+  @Test
+  fun `audit v2_1 acceptance - dto validation, freshness, PNR error honesty, MIGRATION_5_6, alarm status, and bridge validation`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val now = System.currentTimeMillis()
+
+    // 1. DTO validation accepts 0 km/h stopped live reading and rejects malformed records
+    val validZeroSpeed = com.railradar.android.data.remote.RemoteTrainTelemetryDto(
+      trainNumber = " 22436 ",
+      trainName = "Vande Bharat Express",
+      latitude = 28.642,
+      longitude = 77.221,
+      speedKmh = 0,
+      delayMinutes = 5,
+      observedAtMillis = now - 5_000L,
+      lastUpdatedMillis = now,
+    )
+    val parsedZero = KtorAndSimulatedTelemetryDataSource.validateRemoteTrainDto(validZeroSpeed, now)
+    assertNotNull("0 km/h live DTO must be accepted", parsedZero)
+    assertEquals("22436", parsedZero!!.trainNumber)
+    assertEquals(0, parsedZero.speedKmh)
+
+    assertEquals(null, KtorAndSimulatedTelemetryDataSource.validateRemoteTrainDto(validZeroSpeed.copy(speedKmh = -1), now))
+    assertEquals(null, KtorAndSimulatedTelemetryDataSource.validateRemoteTrainDto(validZeroSpeed.copy(speedKmh = 500), now))
+    assertEquals(null, KtorAndSimulatedTelemetryDataSource.validateRemoteTrainDto(validZeroSpeed.copy(latitude = Double.NaN), now))
+    assertEquals(null, KtorAndSimulatedTelemetryDataSource.validateRemoteTrainDto(validZeroSpeed.copy(longitude = Double.POSITIVE_INFINITY), now))
+    assertEquals(null, KtorAndSimulatedTelemetryDataSource.validateRemoteTrainDto(validZeroSpeed.copy(latitude = 95.0), now))
+    assertEquals(null, KtorAndSimulatedTelemetryDataSource.validateRemoteTrainDto(validZeroSpeed.copy(trainNumber = "   "), now))
+    assertEquals(null, KtorAndSimulatedTelemetryDataSource.validateRemoteTrainDto(validZeroSpeed.copy(trainNumber = "12345678901234"), now))
+    assertEquals(null, KtorAndSimulatedTelemetryDataSource.validateRemoteTrainDto(validZeroSpeed.copy(observedAtMillis = now + 900_000L), now))
+
+    // 2. Per-train freshness & provenance classification
+    assertTrue(KtorAndSimulatedTelemetryDataSource.isObservationFresh(now - 10_000L, now - 5_000L, now))
+    assertTrue(!KtorAndSimulatedTelemetryDataSource.isObservationFresh(now - 60_000L, now - 5_000L, now))
+    assertEquals(
+      com.railradar.android.domain.model.TelemetrySource.LIVE_API to com.railradar.android.domain.model.TelemetryFreshness.LIVE,
+      KtorAndSimulatedTelemetryDataSource.classifyProvenance(hasCachedReal = true, isFresh = true, isOnline = true),
+    )
+    assertEquals(
+      com.railradar.android.domain.model.TelemetrySource.CACHE to com.railradar.android.domain.model.TelemetryFreshness.STALE,
+      KtorAndSimulatedTelemetryDataSource.classifyProvenance(hasCachedReal = true, isFresh = false, isOnline = true),
+    )
+    assertEquals(
+      com.railradar.android.domain.model.TelemetrySource.DEMO to com.railradar.android.domain.model.TelemetryFreshness.DEMO,
+      KtorAndSimulatedTelemetryDataSource.classifyProvenance(hasCachedReal = false, isFresh = false, isOnline = true),
+    )
+    assertEquals(
+      com.railradar.android.domain.model.TelemetrySource.ESTIMATED to com.railradar.android.domain.model.TelemetryFreshness.ESTIMATED,
+      KtorAndSimulatedTelemetryDataSource.classifyProvenance(hasCachedReal = false, isFresh = false, isOnline = false),
+    )
+
+    // 3. PNR lookup fails explicitly (no fabricated demo record) when a configured remote provider fails
+    val roomDb = Room.inMemoryDatabaseBuilder(context, RailDatabase::class.java)
+      .allowMainThreadQueries()
+      .build()
+    db = roomDb
+    val failingSource = object : com.railradar.android.data.remote.TelemetryDataSource {
+      private val inner = KtorAndSimulatedTelemetryDataSource()
+      override val lastError = inner.lastError
+      override fun streamTelemetry(
+        trains: List<com.railradar.android.data.local.TrainEntity>,
+        frameIntervalMillis: Long,
+        apiEndpoint: String,
+        apiKey: String,
+        isOnline: Boolean,
+      ) = inner.streamTelemetry(trains, frameIntervalMillis, apiEndpoint, apiKey, isOnline)
+
+      override suspend fun fetchSyncSnapshot(apiEndpoint: String, apiKey: String) =
+        com.railradar.android.domain.repository.SyncOutcome.Error("Down")
+
+      override suspend fun fetchRemotePnr(apiEndpoint: String, apiKey: String, pnrNumber: String) =
+        Result.failure<com.railradar.android.data.remote.RemotePnrDto>(IllegalStateException("HTTP 503"))
+
+      override fun close() = inner.close()
+    }
+    val prefs = PreferencesRepositoryImpl(context)
+    prefs.setCustomApiConfig("https://api.railradar.example.com/v1/live", "test-key")
+    val netMonitor = NetworkMonitor(context)
+    val trainRepo = TrainRepositoryImpl(context, roomDb.trainDao(), failingSource, prefs, netMonitor)
+    val stationRepo = StationRepositoryImpl(roomDb.trainDao(), roomDb.passportDao(), trainRepo, prefs, failingSource, netMonitor)
+    val pnrFailure = stationRepo.lookupPnr("4521890312")
+    assertTrue("Configured provider failure must NOT return a demo PNR", pnrFailure.isFailure)
+    assertEquals(null, roomDb.passportDao().getPnr("4521890312"))
+    prefs.setCustomApiConfig("", "")
+    failingSource.close()
+
+    // 4. MIGRATION_5_6 adds source column defaulting to 'DEMO' without wiping existing user tables
+    context.deleteDatabase("mig_test_56.db")
+    val helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory()
+      .create(
+        androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+          .name("mig_test_56.db")
+          .callback(
+            object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(5) {
+              override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE telemetry_observations (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, stationCode TEXT NOT NULL, trainNumber TEXT NOT NULL, dayKey TEXT NOT NULL, delayMinutes INTEGER NOT NULL, recordedAtMillis INTEGER NOT NULL)")
+                db.execSQL("CREATE TABLE pnr_records (pnrNumber TEXT PRIMARY KEY NOT NULL, trainNumber TEXT NOT NULL)")
+                db.execSQL("INSERT INTO telemetry_observations (stationCode, trainNumber, dayKey, delayMinutes, recordedAtMillis) VALUES ('NDLS', '22436', '2026-12-20', 4, $now)")
+                db.execSQL("INSERT INTO pnr_records (pnrNumber, trainNumber) VALUES ('9876543210', '22436')")
+              }
+              override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+            },
+          )
+          .build(),
+      )
+    val migDb = helper.writableDatabase
+    RailDatabase.MIGRATION_5_6.migrate(migDb)
+    migDb.query("SELECT source FROM telemetry_observations WHERE stationCode = 'NDLS'").use { c ->
+      assertTrue(c.moveToFirst())
+      assertEquals("DEMO", c.getString(0))
+    }
+    migDb.query("SELECT pnrNumber FROM pnr_records").use { c ->
+      assertTrue(c.moveToFirst())
+      assertEquals("9876543210", c.getString(0))
+    }
+    helper.close()
+    context.deleteDatabase("mig_test_56.db")
+
+    // 5. DestinationAlarmScheduler returns true when scheduled and exposes exact/inexact status
+    val scheduler = com.railradar.android.core.location.DestinationAlarmScheduler(context)
+    val testAlarm = com.railradar.android.domain.model.DestinationAlarm(
+      id = 77L,
+      trainNumber = "22436",
+      trainName = "Vande Bharat",
+      targetStationCode = "BSB",
+      targetStationName = "Varanasi Jn",
+      leadMinutes = 15,
+      triggerAtMillis = now + 120_000L,
+      isActive = true,
+    )
+    val result = scheduler.scheduleWithStatus(testAlarm)
+    assertTrue("Expected alarm scheduleWithStatus to report scheduled=true", result.scheduled)
+    assertTrue("Expected schedule() convenience method to return true", scheduler.schedule(testAlarm))
+    scheduler.cancel(77L)
+
+    // 6. WebView JS bridge input validator rejects NaN/Infinity/out-of-range and sanitizes strings
+    assertEquals("22436", com.railradar.android.map3d.MapBridgeInputValidator.sanitizeTrainNumber(" 22436 "))
+    assertEquals(null, com.railradar.android.map3d.MapBridgeInputValidator.sanitizeTrainNumber("bad;script()"))
+    assertEquals(null, com.railradar.android.map3d.MapBridgeInputValidator.sanitizeTrainNumber("1234567890123"))
+    assertEquals("NDLS", com.railradar.android.map3d.MapBridgeInputValidator.sanitizeStationCode("ndls"))
+    assertEquals(null, com.railradar.android.map3d.MapBridgeInputValidator.sanitizeStationCode("<script>"))
+    assertNotNull(com.railradar.android.map3d.MapBridgeInputValidator.validateLatLon(28.64, 77.22))
+    assertEquals(null, com.railradar.android.map3d.MapBridgeInputValidator.validateLatLon(Double.NaN, 77.22))
+    assertEquals(null, com.railradar.android.map3d.MapBridgeInputValidator.validateLatLon(91.0, 77.22))
+    assertEquals(null, com.railradar.android.map3d.MapBridgeInputValidator.validateLatLon(28.64, -181.0))
+    assertEquals("Hello World", com.railradar.android.map3d.MapBridgeInputValidator.sanitizeText("Hello\n\tWorld"))
+    assertTrue(com.railradar.android.map3d.MapBridgeInputValidator.sanitizeErrorMessage("x".repeat(300)).length <= 160)
   }
 }

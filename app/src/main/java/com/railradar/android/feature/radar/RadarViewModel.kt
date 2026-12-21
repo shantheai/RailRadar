@@ -985,24 +985,19 @@ class RadarViewModel(
         geofenceRadiusMeters = 10_000f,
       )
       val savedId = container.passportRepository.saveAlarm(alarm)
-      container.alarmScheduler.schedule(alarm.copy(id = savedId))
-      val canExact = container.alarmScheduler.canScheduleExactAlarms()
-      if (!canExact) {
+      val result = container.alarmScheduler.scheduleWithStatus(alarm.copy(id = savedId))
+      if (result.scheduled && !result.isExact) {
         container.alarmScheduler.buildExactAlarmSettingsIntent()?.let { intent ->
           _uiEvents.tryEmit(RadarUiEvent.OpenExactAlarmSettings(intent))
         }
       }
 
-      val statusPrefix = if (canExact) {
-        "Exact alarm set (GPS proximity needs active journey tracking)"
-      } else {
-        "Inexact alarm set — allow Exact Alarms in Settings"
+      val message = when {
+        !result.scheduled -> "Alarm could not be scheduled for ${halt.stationCode}: ${result.errorMessage ?: "system error"}"
+        result.isExact -> "Exact alarm set (GPS proximity needs active journey tracking) for ${halt.stationCode} ($leadMinutes min prior)"
+        else -> "Inexact alarm set — allow Exact Alarms in Settings for ${halt.stationCode} ($leadMinutes min prior)"
       }
-      _uiState.update {
-        it.copy(
-          statusBannerMessage = "$statusPrefix for ${halt.stationCode} ($leadMinutes min prior)",
-        )
-      }
+      _uiState.update { it.copy(statusBannerMessage = message) }
     }
   }
 

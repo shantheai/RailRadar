@@ -67,6 +67,7 @@ import com.railradar.android.core.designsystem.TactileFilterPill
 import com.railradar.android.core.designsystem.TelemetryNumericStyle
 import com.railradar.android.core.share.ShareCardExporter
 import com.railradar.android.domain.model.PhotoCategory
+import com.railradar.android.domain.model.PnrLookupSource
 import com.railradar.android.domain.model.RailwayLandmark
 import com.railradar.android.domain.model.StationInfo
 import com.railradar.android.feature.radar.PhotoSpecsDialog
@@ -215,17 +216,20 @@ fun ExploreScreen(
                         style = TelemetryNumericStyle.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.primary,
                       )
-                      if (pnr.isDemoSimulated) {
-                        Text(
-                          text = "DEMO",
-                          style = MaterialTheme.typography.labelSmall,
-                          color = ext.statusMinorDelay,
-                          modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(ext.statusMinorDelay.copy(alpha = 0.14f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
+                      val pnrBadgeColor = when (pnr.source) {
+                        PnrLookupSource.LIVE_API -> ext.statusOnTime
+                        PnrLookupSource.CACHED -> MaterialTheme.colorScheme.primary
+                        PnrLookupSource.DEMO -> ext.statusMinorDelay
                       }
+                      Text(
+                        text = pnr.source.label.uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = pnrBadgeColor,
+                        modifier = Modifier
+                          .clip(RoundedCornerShape(4.dp))
+                          .background(pnrBadgeColor.copy(alpha = 0.14f))
+                          .padding(horizontal = 6.dp, vertical = 2.dp),
+                      )
                     }
                     Text(
                       text = pnr.currentStatus,
@@ -403,7 +407,7 @@ fun ExploreScreen(
                     )
                   }
                   Text(
-                    text = if (state.isDelayCompareLive) "LIVE" else "DEMO",
+                    text = if (state.isDelayCompareLive) "TODAY LIVE · PRIOR EST" else "DEMO · ILLUSTRATIVE",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                     color = if (state.isDelayCompareLive) ext.statusOnTime else ext.statusMinorDelay,
                     modifier = Modifier

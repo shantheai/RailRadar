@@ -35,6 +35,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
+import com.railradar.android.domain.model.TelemetryFreshness
+import com.railradar.android.domain.model.TelemetrySource
+
 @Serializable
 data class RemoteTrainTelemetryDto(
   val trainNumber: String,
@@ -43,7 +46,7 @@ data class RemoteTrainTelemetryDto(
   val latitude: Double = 0.0,
   val longitude: Double = 0.0,
   val bearingDegrees: Float = 0f,
-  val speedKmh: Int = 0,
+  val speedKmh: Int? = null,
   val delayMinutes: Int = 0,
   val nextStationCode: String = "",
   val nextStationEtaMillis: Long = 0L,
@@ -51,6 +54,8 @@ data class RemoteTrainTelemetryDto(
   val routeProgressRatio: Float = -1f,
   val exceptionType: String = "NONE",
   val exceptionSummary: String = "",
+  val providerId: String = "",
+  val observedAtMillis: Long = 0L,
   val lastUpdatedMillis: Long = System.currentTimeMillis(),
 )
 
@@ -107,6 +112,7 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
       config {
         connectTimeout(6, TimeUnit.SECONDS)
         readTimeout(8, TimeUnit.SECONDS)
+        callTimeout(12, TimeUnit.SECONDS)
       }
     }
     install(ContentNegotiation) {
@@ -131,6 +137,14 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
     val totalMeters: Double,
     val haltCodes: List<String>,
     val haltDistancesMeters: List<Double>,
+  )
+
+  internal data class CachedRealObservation(
+    val dto: RemoteTrainTelemetryDto,
+    val observedAtMillis: Long,
+    val receivedAtMillis: Long,
+    val providerId: String,
+    val snappedRatio: Float,
   )
 
   private fun isValidHttpsUrl(url: String): Boolean {
@@ -182,10 +196,9 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
     }
 
     val progressByTrain = corridors.associate { it.train.trainNumber to it.train.initialProgressRatio }.toMutableMap()
+    val lastRealByTrain = HashMap<String, CachedRealObservation>()
     var lastTickMillis = System.currentTimeMillis()
     var lastApiPollMillis = 0L
-    var lastApiSuccessMillis = 0L
-    var remoteSnapshot: Map<String, RemoteTrainTelemetryDto> = emptyMap()
     var activeMode = if (isOnline) DataSourceMode.SIMULATOR_ACTIVE else DataSourceMode.OFFLINE_DEAD_RECKONING
 
     while (currentCoroutineContext().isActive) {
@@ -193,12 +206,15 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
       val elapsed = (now - lastTickMillis).coerceIn(16L, 2_000L)
       lastTickMillis = now
 
-      if (apiEndpoint.isNotBlank() && isOnline && now - lastApiPollMillis >= 15_000L) {
+      if (apiEndpoint.isBlank()) {
+        _lastError.value = null
+        lastRealByTrain.clear()
+        activeMode = if (isOnline) DataSourceMode.SIMULATOR_ACTIVE else DataSourceMode.OFFLINE_DEAD_RECKONING
+      } else if (isOnline && now - lastApiPollMillis >= DEFAULT_POLL_INTERVAL_MS) {
         lastApiPollMillis = now
         if (!isValidHttpsUrl(apiEndpoint)) {
           _lastError.value = "Live telemetry endpoint must use https://"
-          remoteSnapshot = emptyMap()
-          activeMode = DataSourceMode.SIMULATOR_ACTIVE
+          activeMode = if (lastRealByTrain.isNotEmpty()) DataSourceMode.OFFLINE_DEAD_RECKONING else DataSourceMode.SIMULATOR_ACTIVE
         } else {
           val fetchResult = runCatching {
             val response = httpClient.get(apiEndpoint.trim()) {
@@ -213,13 +229,20 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
           }
           fetchResult.onSuccess { fetched ->
             _lastError.value = null
-            if (fetched.isNotEmpty()) {
-              lastApiSuccessMillis = now
-              remoteSnapshot = fetched.associateBy { it.trainNumber }
+            val defaultProvider = runCatching { URI(apiEndpoint.trim()).host.orEmpty() }.getOrDefault("custom-api")
+            var validCount = 0
+            val validatedByTrain = HashMap<String, RemoteTrainTelemetryDto>()
+            fetched.forEach { rawDto ->
+              val valid = validateRemoteTrainDto(rawDto, now) ?: return@forEach
+              validatedByTrain[valid.trainNumber] = valid
+              validCount += 1
+            }
+            if (validCount > 0) {
               corridors.forEach { corridor ->
-                val dto = remoteSnapshot[corridor.train.trainNumber] ?: return@forEach
+                val dto = validatedByTrain[corridor.train.trainNumber] ?: return@forEach
+                val hasValidCoords = hasUsableCoordinates(dto)
                 val snappedRatio = when {
-                  dto.latitude != 0.0 || dto.longitude != 0.0 -> {
+                  hasValidCoords -> {
                     TrackInterpolator.projectPointOntoPolyline(
                       polyline = corridor.polyline,
                       cumulativeMeters = corridor.cumulativeMeters,
@@ -231,51 +254,66 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
                   else -> progressByTrain[corridor.train.trainNumber] ?: corridor.train.initialProgressRatio
                 }
                 progressByTrain[corridor.train.trainNumber] = snappedRatio
+                val obsTime = when {
+                  dto.observedAtMillis > 0L -> dto.observedAtMillis
+                  dto.lastUpdatedMillis > 0L -> dto.lastUpdatedMillis
+                  else -> now
+                }
+                lastRealByTrain[corridor.train.trainNumber] = CachedRealObservation(
+                  dto = dto,
+                  observedAtMillis = obsTime,
+                  receivedAtMillis = now,
+                  providerId = dto.providerId.ifBlank { defaultProvider },
+                  snappedRatio = snappedRatio,
+                )
               }
               activeMode = DataSourceMode.LIVE_API_CONNECTED
             } else {
-              remoteSnapshot = emptyMap()
-              activeMode = DataSourceMode.SIMULATOR_ACTIVE
+              _lastError.value = "Telemetry response contained no valid records"
+              activeMode = if (lastRealByTrain.isNotEmpty()) DataSourceMode.OFFLINE_DEAD_RECKONING else DataSourceMode.SIMULATOR_ACTIVE
             }
           }.onFailure { err ->
             _lastError.value = err.message ?: "Live telemetry request failed"
-            remoteSnapshot = emptyMap()
-            activeMode = DataSourceMode.SIMULATOR_ACTIVE
+            // Retain lastRealByTrain so trains degrade honestly to STALE instead of reverting to simulated positions
+            activeMode = if (lastRealByTrain.isNotEmpty()) DataSourceMode.OFFLINE_DEAD_RECKONING else DataSourceMode.SIMULATOR_ACTIVE
           }
         }
       } else {
-        if (apiEndpoint.isBlank()) {
-          _lastError.value = null
-          remoteSnapshot = emptyMap()
-        }
+        val anyFresh = lastRealByTrain.values.any { isObservationFresh(it.observedAtMillis, it.receivedAtMillis, now) }
         activeMode = when {
           !isOnline -> DataSourceMode.OFFLINE_DEAD_RECKONING
-          remoteSnapshot.isNotEmpty() && isValidHttpsUrl(apiEndpoint) -> DataSourceMode.LIVE_API_CONNECTED
+          anyFresh && isValidHttpsUrl(apiEndpoint) -> DataSourceMode.LIVE_API_CONNECTED
           else -> DataSourceMode.SIMULATOR_ACTIVE
         }
       }
 
-      val isLiveConnected = activeMode == DataSourceMode.LIVE_API_CONNECTED
       val frame = corridors.map { corridor ->
-        val remote = if (isLiveConnected) remoteSnapshot[corridor.train.trainNumber] else null
+        val cachedReal = lastRealByTrain[corridor.train.trainNumber]
+        val isRealFresh = cachedReal != null && isOnline &&
+          isObservationFresh(cachedReal.observedAtMillis, cachedReal.receivedAtMillis, now)
+        val remote = cachedReal?.dto
+
         val exceptionType = remote?.exceptionType?.let {
           runCatching { TrainExceptionType.valueOf(it) }.getOrNull()
         } ?: corridor.exceptionType
 
         val currentRatio = progressByTrain[corridor.train.trainNumber] ?: corridor.train.initialProgressRatio
         val speedVariation = ((now / 9000L + corridor.train.trainNumber.hashCode()) % 7).toInt() - 3
-        val candidateSpeed = if (exceptionType.stopsTrain) {
-          0
-        } else {
-          (remote?.speedKmh?.takeIf { it > 0 } ?: (corridor.train.averageSpeedKmh + speedVariation))
-            .coerceIn(12, corridor.train.maxSpeedKmh)
+
+        val hasReportedSpeed = remote?.speedKmh != null
+        val candidateSpeed = when {
+          exceptionType.stopsTrain -> 0
+          hasReportedSpeed -> remote!!.speedKmh!!.coerceIn(0, corridor.train.maxSpeedKmh.coerceAtLeast(160))
+          cachedReal != null && !isRealFresh -> 0 // Do not invent motion speed for a stale real record without speed
+          else -> (corridor.train.averageSpeedKmh + speedVariation).coerceIn(12, corridor.train.maxSpeedKmh)
         }
 
-        // Strict 1x real-time pace for both live feeds and calibrated simulator dead-reckoning
-        val nextRatio = if (exceptionType.stopsTrain || currentRatio >= 0.999f) {
-          currentRatio
-        } else {
-          TrackInterpolator.advanceProgress(
+        // Advance simulated progress ONLY for trains without a cached real observation.
+        // Real observations keep their last known snapped position between polls and while STALE.
+        val nextRatio = when {
+          cachedReal != null -> cachedReal.snappedRatio
+          exceptionType.stopsTrain || currentRatio >= 0.999f -> currentRatio
+          else -> TrackInterpolator.advanceProgress(
             currentProgressRatio = currentRatio,
             speedKmh = candidateSpeed,
             totalRouteMeters = corridor.totalMeters,
@@ -304,12 +342,20 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
           progressRatio = nextRatio,
         )
 
-        val apiCoordsFresh = isLiveConnected && remote != null &&
-          (now - lastApiSuccessMillis) < 1500L &&
-          (remote.latitude != 0.0 || remote.longitude != 0.0)
-        val outLat = if (apiCoordsFresh) remote!!.latitude else sample.latitude
-        val outLon = if (apiCoordsFresh) remote!!.longitude else sample.longitude
-        val outBearing = if (apiCoordsFresh && remote!!.bearingDegrees != 0f) remote.bearingDegrees else sample.bearingDegrees
+        val useRealCoords = cachedReal != null && hasUsableCoordinates(remote!!)
+        val outLat = if (useRealCoords) remote!!.latitude else sample.latitude
+        val outLon = if (useRealCoords) remote!!.longitude else sample.longitude
+        val outBearing = if (useRealCoords && remote!!.bearingDegrees.isFinite() && remote.bearingDegrees != 0f) {
+          remote.bearingDegrees
+        } else {
+          sample.bearingDegrees
+        }
+
+        val (trainSource, trainFreshness) = classifyProvenance(
+          hasCachedReal = cachedReal != null,
+          isFresh = isRealFresh,
+          isOnline = isOnline,
+        )
 
         val coveredMeters = nextRatio.toDouble() * corridor.totalMeters
         val nextIdx = corridor.haltDistancesMeters.indexOfFirst { it > coveredMeters }
@@ -334,6 +380,12 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
           corridor.haltDistancesMeters.getOrElse(prevHaltIdx) { 0.0 }).coerceAtLeast(5_000.0)
         val segKm = (segMeters / 1000.0).toInt().coerceAtLeast(5)
 
+        val outPlatform = when {
+          !remote?.platformNumber.isNullOrBlank() -> remote!!.platformNumber
+          trainSource == TelemetrySource.DEMO || trainSource == TelemetrySource.ESTIMATED -> ((nextIdx % 6) + 1).toString()
+          else -> null
+        }
+
         LiveTrainTelemetry(
           trainNumber = corridor.train.trainNumber,
           trainName = corridor.train.trainName,
@@ -345,9 +397,9 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
           delayMinutes = remote?.delayMinutes ?: corridor.train.defaultDelayMinutes,
           nextStationCode = nextCode,
           nextStationEtaMillis = etaMillis,
-          platformNumber = remote?.platformNumber ?: ((nextIdx % 6) + 1).toString(),
+          platformNumber = outPlatform,
           routeProgressRatio = nextRatio,
-          lastUpdatedMillis = now,
+          lastUpdatedMillis = cachedReal?.observedAtMillis?.takeIf { it > 0L } ?: now,
           originCode = corridor.train.originCode,
           destinationCode = corridor.train.destinationCode,
           corridorId = corridor.train.corridorId,
@@ -358,7 +410,13 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
             remote?.exceptionSummary?.ifBlank { corridor.train.exceptionSummary } ?: corridor.train.exceptionSummary
           },
           reroutePolyline = corridor.reroutePolyline,
-          isLiveApiFeed = isLiveConnected,
+          isLiveApiFeed = trainSource == TelemetrySource.LIVE_API && trainFreshness == TelemetryFreshness.LIVE,
+          source = trainSource,
+          freshness = trainFreshness,
+          observedAtMillis = cachedReal?.observedAtMillis ?: 0L,
+          receivedAtMillis = cachedReal?.receivedAtMillis ?: 0L,
+          providerId = cachedReal?.providerId.orEmpty(),
+          hasReportedSpeed = hasReportedSpeed,
           elevationMeters = blendedElev,
           gradientLabel = corridor.train.maxGradientLabel.ifBlank {
             TrackInterpolator.estimateGradientMetersPerKm(prevStElev, nextStElev, segKm)
@@ -430,7 +488,11 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
       if (!response.status.isSuccess()) {
         error("PNR endpoint returned HTTP ${response.status.value}")
       }
-      jsonConfig.decodeFromString<RemotePnrDto>(response.bodyAsText())
+      val dto = jsonConfig.decodeFromString<RemotePnrDto>(response.bodyAsText())
+      if (dto.trainNumber.isBlank() || dto.fromCode.isBlank() || dto.toCode.isBlank() || dto.currentStatus.isBlank()) {
+        error("PNR endpoint returned incomplete data")
+      }
+      dto
     }
   }
 
@@ -439,6 +501,58 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
   }
 
   companion object {
+    const val DEFAULT_POLL_INTERVAL_MS = 15_000L
+    const val LIVE_FRESHNESS_THRESHOLD_MS = 45_000L
+
+    internal fun hasUsableCoordinates(dto: RemoteTrainTelemetryDto): Boolean {
+      return dto.latitude.isFinite() && dto.longitude.isFinite() &&
+        dto.latitude in -90.0..90.0 && dto.longitude in -180.0..180.0 &&
+        (dto.latitude != 0.0 || dto.longitude != 0.0)
+    }
+
+    internal fun validateRemoteTrainDto(
+      dto: RemoteTrainTelemetryDto,
+      nowMillis: Long,
+    ): RemoteTrainTelemetryDto? {
+      val cleanNo = dto.trainNumber.trim()
+      if (cleanNo.isEmpty() || cleanNo.length > 12) return null
+      if (!dto.latitude.isFinite() || !dto.longitude.isFinite()) return null
+      if (dto.latitude !in -90.0..90.0 || dto.longitude !in -180.0..180.0) return null
+      val validSpeed = dto.speedKmh
+      if (validSpeed != null && validSpeed !in 0..350) return null
+      if (dto.delayMinutes !in -120..2880) return null
+      if (dto.observedAtMillis < 0L || dto.observedAtMillis > nowMillis + 300_000L) return null
+      if (dto.lastUpdatedMillis < 0L || dto.lastUpdatedMillis > nowMillis + 300_000L) return null
+      return dto.copy(trainNumber = cleanNo)
+    }
+
+    internal fun isObservationFresh(
+      observedAtMillis: Long,
+      receivedAtMillis: Long,
+      nowMillis: Long,
+      thresholdMs: Long = LIVE_FRESHNESS_THRESHOLD_MS,
+    ): Boolean {
+      if (receivedAtMillis <= 0L) return false
+      val receiptAge = (nowMillis - receivedAtMillis).coerceAtLeast(0L)
+      if (receiptAge > thresholdMs) return false
+      if (observedAtMillis > 0L) {
+        val observedAge = (nowMillis - observedAtMillis).coerceAtLeast(0L)
+        if (observedAge > thresholdMs) return false
+      }
+      return true
+    }
+
+    internal fun classifyProvenance(
+      hasCachedReal: Boolean,
+      isFresh: Boolean,
+      isOnline: Boolean,
+    ): Pair<TelemetrySource, TelemetryFreshness> = when {
+      hasCachedReal && isFresh && isOnline -> TelemetrySource.LIVE_API to TelemetryFreshness.LIVE
+      hasCachedReal -> TelemetrySource.CACHE to TelemetryFreshness.STALE
+      !isOnline -> TelemetrySource.ESTIMATED to TelemetryFreshness.ESTIMATED
+      else -> TelemetrySource.DEMO to TelemetryFreshness.DEMO
+    }
+
     internal fun buildPnrUrl(baseEndpoint: String, pnrNumber: String): String {
       val cleanBase = baseEndpoint.trim().trimEnd('/')
       val parsed = runCatching { URI(cleanBase) }.getOrNull()

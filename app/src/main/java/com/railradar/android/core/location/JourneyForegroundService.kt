@@ -240,10 +240,13 @@ class JourneyForegroundService : Service() {
       Intent(this, JourneyForegroundService::class.java).apply { action = ACTION_STOP },
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
+    val fineGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
+      PackageManager.PERMISSION_GRANTED
+    val approxSuffix = if (fineGranted) "" else " · Approx GPS"
     return NotificationCompat.Builder(this, DestinationAlarmScheduler.JOURNEY_CHANNEL_ID)
       .setSmallIcon(R.drawable.ic_launcher_foreground)
       .setContentTitle("Train $trainNo · $speedKmh km/h · $delayText")
-      .setContentText("Next: $nextStation · $pfLabel")
+      .setContentText("Next: $nextStation · $pfLabel$approxSuffix")
       .setOngoing(true)
       .setOnlyAlertOnce(true)
       .setContentIntent(openIntent)
@@ -268,7 +271,9 @@ class JourneyForegroundService : Service() {
     fun start(context: Context, trainNumber: String, destCode: String) {
       val fineOk = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
         PackageManager.PERMISSION_GRANTED
-      if (!fineOk) return
+      val coarseOk = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED
+      if (!fineOk && !coarseOk) return
       val intent = Intent(context, JourneyForegroundService::class.java).apply {
         action = ACTION_START
         putExtra(EXTRA_TRAIN_NO, trainNumber)

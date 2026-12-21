@@ -151,7 +151,19 @@ fun UnifiedFollowHud(
     "${train.trainNumber} · ${train.originCode} → ${train.destinationCode}"
   } else ""
 
-  val isLive = train?.isLiveApiFeed == true
+  val freshness = train?.freshness ?: com.railradar.android.domain.model.TelemetryFreshness.DEMO
+  val freshnessBadgeLabel = when (freshness) {
+    com.railradar.android.domain.model.TelemetryFreshness.LIVE -> "✓ Live"
+    com.railradar.android.domain.model.TelemetryFreshness.STALE -> "⏱ Stale"
+    com.railradar.android.domain.model.TelemetryFreshness.ESTIMATED -> "≈ Est"
+    com.railradar.android.domain.model.TelemetryFreshness.DEMO -> "DEMO"
+    com.railradar.android.domain.model.TelemetryFreshness.UNAVAILABLE -> "—"
+  }
+  val freshnessBadgeColor = when (freshness) {
+    com.railradar.android.domain.model.TelemetryFreshness.LIVE -> EmeraldOk
+    com.railradar.android.domain.model.TelemetryFreshness.STALE -> SignalAmber
+    else -> SignalAmber
+  }
 
   Box(modifier = modifier.fillMaxSize()) {
     // Top Cab Telemetry Strip
@@ -202,12 +214,12 @@ fun UnifiedFollowHud(
               if (!isReplay) {
                 Surface(
                   shape = RoundedCornerShape(6.dp),
-                  color = if (isLive) EmeraldOk.copy(alpha = 0.22f) else SignalAmber.copy(alpha = 0.22f),
+                  color = freshnessBadgeColor.copy(alpha = 0.22f),
                 ) {
                   Text(
-                    text = if (isLive) "✓ Live" else "≈ Est",
+                    text = freshnessBadgeLabel,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                    color = if (isLive) EmeraldOk else SignalAmber,
+                    color = freshnessBadgeColor,
                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                   )
                 }
@@ -729,13 +741,13 @@ fun UnifiedFollowHud(
           } else {
             Surface(
               shape = RoundedCornerShape(10.dp),
-              color = if (isLive) EmeraldOk.copy(alpha = 0.18f) else SignalAmber.copy(alpha = 0.18f),
-              border = BorderStroke(1.dp, (if (isLive) EmeraldOk else SignalAmber).copy(alpha = 0.45f)),
+              color = freshnessBadgeColor.copy(alpha = 0.18f),
+              border = BorderStroke(1.dp, freshnessBadgeColor.copy(alpha = 0.45f)),
             ) {
               Text(
-                text = if (isLive) "✓ LIVE" else "≈ EST",
+                text = freshnessBadgeLabel.uppercase(),
                 style = TelemetryNumericStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
-                color = if (isLive) EmeraldOk else SignalAmber,
+                color = freshnessBadgeColor,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
               )
             }
@@ -1138,8 +1150,15 @@ private fun SpotterSection(
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
             )
+            val rowBadge = when (tr.freshness) {
+              com.railradar.android.domain.model.TelemetryFreshness.LIVE -> "✓ Live"
+              com.railradar.android.domain.model.TelemetryFreshness.STALE -> "⏱ Stale"
+              com.railradar.android.domain.model.TelemetryFreshness.ESTIMATED -> "≈ Est"
+              com.railradar.android.domain.model.TelemetryFreshness.DEMO -> "DEMO"
+              com.railradar.android.domain.model.TelemetryFreshness.UNAVAILABLE -> "—"
+            }
             Text(
-              "${tr.speedKmh} km/h · Next ${tr.nextStationCode} · ${if (tr.isLiveApiFeed) "✓ Live" else "≈ Est"}",
+              "${tr.speedKmh} km/h · Next ${tr.nextStationCode} · $rowBadge",
               style = TelemetryNumericStyle.copy(fontSize = 11.sp),
               color = ext.onSurfaceMuted,
             )

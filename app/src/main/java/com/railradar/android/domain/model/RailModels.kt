@@ -40,6 +40,22 @@ enum class TrainExceptionType(val label: String, val isSevere: Boolean) {
     get() = this == CANCELLED || this == NOT_RUNNING
 }
 
+enum class TelemetrySource(val label: String) {
+  LIVE_API("Live API"),
+  CACHE("Cached"),
+  ESTIMATED("Estimated"),
+  DEMO("Demo"),
+  UNKNOWN("Unknown"),
+}
+
+enum class TelemetryFreshness(val label: String) {
+  LIVE("Live"),
+  STALE("Stale"),
+  ESTIMATED("Est"),
+  DEMO("Demo"),
+  UNAVAILABLE("Unavailable"),
+}
+
 @Immutable
 data class LiveTrainTelemetry(
   val trainNumber: String,
@@ -62,6 +78,12 @@ data class LiveTrainTelemetry(
   val exceptionSummary: String = "",
   val reroutePolyline: List<GeoPoint> = emptyList(),
   val isLiveApiFeed: Boolean = false,
+  val source: TelemetrySource = if (isLiveApiFeed) TelemetrySource.LIVE_API else TelemetrySource.DEMO,
+  val freshness: TelemetryFreshness = if (isLiveApiFeed) TelemetryFreshness.LIVE else TelemetryFreshness.DEMO,
+  val observedAtMillis: Long = 0L,
+  val receivedAtMillis: Long = 0L,
+  val providerId: String = "",
+  val hasReportedSpeed: Boolean = false,
   val elevationMeters: Int = 0,
   val gradientLabel: String = "",
   val isVerifiedTrack: Boolean = false,
@@ -71,6 +93,9 @@ data class LiveTrainTelemetry(
 
   val isHalted: Boolean
     get() = !isNotRunning && speedKmh <= 0
+
+  val isStrictlyLive: Boolean
+    get() = source == TelemetrySource.LIVE_API && freshness == TelemetryFreshness.LIVE
 }
 
 @Immutable
@@ -178,6 +203,10 @@ data class StationBoardEntry(
   val isArrival: Boolean,
   val coachCount: Int,
   val exceptionType: TrainExceptionType = TrainExceptionType.NONE,
+  val source: TelemetrySource = TelemetrySource.ESTIMATED,
+  val freshness: TelemetryFreshness = TelemetryFreshness.ESTIMATED,
+  val isLiveReported: Boolean = false,
+  val timeBasisLabel: String = "Scheduled / Est",
 )
 
 @Immutable
@@ -227,6 +256,12 @@ data class DestinationAlarm(
   val geofenceRadiusMeters: Float = 10_000f,
 )
 
+enum class PnrLookupSource(val label: String) {
+  LIVE_API("Live API"),
+  CACHED("Cached"),
+  DEMO("Demo"),
+}
+
 @Immutable
 data class PnrRecord(
   val pnrNumber: String,
@@ -243,6 +278,7 @@ data class PnrRecord(
   val chartPrepared: Boolean,
   val lastCheckedMillis: Long,
   val isDemoSimulated: Boolean = true,
+  val source: PnrLookupSource = if (isDemoSimulated) PnrLookupSource.DEMO else PnrLookupSource.LIVE_API,
 )
 
 @Immutable

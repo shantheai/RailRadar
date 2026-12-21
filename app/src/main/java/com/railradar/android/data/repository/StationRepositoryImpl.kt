@@ -10,12 +10,15 @@ import com.railradar.android.data.local.TrainDao
 import com.railradar.android.data.remote.TelemetryDataSource
 import com.railradar.android.domain.model.MultiLegItinerary
 import com.railradar.android.domain.model.MysteryStationChallenge
+import com.railradar.android.domain.model.PnrLookupSource
 import com.railradar.android.domain.model.PnrRecord
 import com.railradar.android.domain.model.PunctualityDayStat
 import com.railradar.android.domain.model.RailwayLandmark
 import com.railradar.android.domain.model.RakeType
 import com.railradar.android.domain.model.StationBoardEntry
 import com.railradar.android.domain.model.StationInfo
+import com.railradar.android.domain.model.TelemetryFreshness
+import com.railradar.android.domain.model.TelemetrySource
 import com.railradar.android.domain.model.TrainExceptionType
 import com.railradar.android.domain.repository.StationRepository
 import java.time.LocalDate
@@ -69,6 +72,7 @@ class StationRepositoryImpl(
       val nowMinutesOfDay = nowIst.hour * 60 + nowIst.minute
       val maxWindowMinutes = windowHours.coerceIn(2, 24) * 60
 
+      val liveByTrain = trainRepository.observeLiveTrains().value.associateBy { it.trainNumber }
       val needle = "\"$upper\""
       val matched = allTrains.mapNotNull { train ->
         if (!train.haltsJson.contains(needle, ignoreCase = true)) return@mapNotNull null
@@ -80,7 +84,13 @@ class StationRepositoryImpl(
         val isTerminalArrival = haltIndex == halts.lastIndex || halt.scheduledDeparture == "--"
         val scheduledStr = if (isTerminalArrival) halt.scheduledArrival else halt.scheduledDeparture
         val scheduledMin = parseMinutesOfDay(scheduledStr) ?: return@mapNotNull null
-        val totalEtaMin = scheduledMin + halt.expectedDelayMinutes
+        val live = liveByTrain[train.trainNumber]
+        val effectiveDelay = if (live != null && (live.isStrictlyLive || live.freshness == TelemetryFreshness.STALE)) {
+          live.delayMinutes
+        } else {
+          halt.expectedDelayMinutes
+        }
+        val totalEtaMin = scheduledMin + effectiveDelay
         val dayRollover = totalEtaMin / 1440
         val etaMinOfDay = ((totalEtaMin % 1440) + 1440) % 1440
 
@@ -103,6 +113,27 @@ class StationRepositoryImpl(
           else -> ""
         }
 
+        val entrySource = when {
+          live?.isStrictlyLive == true -> TelemetrySource.LIVE_API
+          live?.freshness == TelemetryFreshness.STALE -> TelemetrySource.CACHE
+          else -> TelemetrySource.ESTIMATED
+        }
+        val entryFreshness = when {
+          live?.isStrictlyLive == true -> TelemetryFreshness.LIVE
+          live?.freshness == TelemetryFreshness.STALE -> TelemetryFreshness.STALE
+          else -> TelemetryFreshness.ESTIMATED
+        }
+        val timeBasis = when (entryFreshness) {
+          TelemetryFreshness.LIVE -> "Provider-confirmed"
+          TelemetryFreshness.STALE -> "Last known (stale)"
+          else -> "Scheduled / Est"
+        }
+        val platformDisplay = if (entryFreshness == TelemetryFreshness.LIVE || entryFreshness == TelemetryFreshness.STALE) {
+          live?.platformNumber ?: "--"
+        } else {
+          halt.platformNumber
+        }
+
         signedDelta to StationBoardEntry(
           trainNumber = train.trainNumber,
           trainName = train.trainName,
@@ -110,12 +141,16 @@ class StationRepositoryImpl(
           originCode = train.originCode,
           destinationCode = train.destinationCode,
           scheduledTimeLabel = scheduledStr,
-          etaLabel = adjustTimeLabel(scheduledStr, halt.expectedDelayMinutes) + etaSuffix,
-          delayMinutes = halt.expectedDelayMinutes,
-          platformNumber = halt.platformNumber,
+          etaLabel = adjustTimeLabel(scheduledStr, effectiveDelay) + etaSuffix,
+          delayMinutes = effectiveDelay,
+          platformNumber = platformDisplay,
           isArrival = isTerminalArrival,
           coachCount = coaches.size,
           exceptionType = exceptionType,
+          source = entrySource,
+          freshness = entryFreshness,
+          isLiveReported = live?.isStrictlyLive == true,
+          timeBasisLabel = timeBasis,
         )
       }
 
@@ -296,41 +331,65 @@ class StationRepositoryImpl(
 
     trainRepository.ensureSeeded()
     val prefs = preferencesRepository.observePreferences().first()
-    if (prefs.customApiEndpoint.isNotBlank() && networkMonitor.checkCurrentlyOnline()) {
+    val existing = passportDao.getPnr(clean)
+
+    if (prefs.customApiEndpoint.isNotBlank()) {
+      if (!networkMonitor.checkCurrentlyOnline()) {
+        if (existing != null && !existing.isDemoSimulated) {
+          return@withContext Result.success(existing.toDomain(sourceOverride = PnrLookupSource.CACHED))
+        }
+        return@withContext Result.failure(
+          IllegalStateException("Offline: PNR provider unreachable and no cached record found"),
+        )
+      }
+
       val apiKey = if (prefs.hasCustomApiKey) preferencesRepository.getDecryptedApiKey() else ""
       val remoteResult = telemetryDataSource.fetchRemotePnr(
         apiEndpoint = prefs.customApiEndpoint,
         apiKey = apiKey,
         pnrNumber = clean,
       )
-      remoteResult.onSuccess { dto ->
-        val entity = PnrRecordEntity(
-          pnrNumber = clean,
-          trainNumber = dto.trainNumber,
-          trainName = dto.trainName,
-          journeyDateLabel = dto.journeyDateLabel,
-          fromCode = dto.fromCode,
-          toCode = dto.toCode,
-          boardingClass = dto.boardingClass,
-          bookingStatus = dto.bookingStatus,
-          currentStatus = dto.currentStatus,
-          coachCode = dto.coachCode,
-          berthNumber = dto.berthNumber,
-          chartPrepared = dto.chartPrepared,
-          lastCheckedMillis = System.currentTimeMillis(),
-          isDemoSimulated = false,
-        )
-        passportDao.upsertPnr(entity)
-        return@withContext Result.success(entity.toDomain())
-      }
+      return@withContext remoteResult.fold(
+        onSuccess = { dto ->
+          val entity = PnrRecordEntity(
+            pnrNumber = clean,
+            trainNumber = dto.trainNumber,
+            trainName = dto.trainName,
+            journeyDateLabel = dto.journeyDateLabel,
+            fromCode = dto.fromCode,
+            toCode = dto.toCode,
+            boardingClass = dto.boardingClass,
+            bookingStatus = dto.bookingStatus,
+            currentStatus = dto.currentStatus,
+            coachCode = dto.coachCode,
+            berthNumber = dto.berthNumber,
+            chartPrepared = dto.chartPrepared,
+            lastCheckedMillis = System.currentTimeMillis(),
+            isDemoSimulated = false,
+          )
+          passportDao.upsertPnr(entity)
+          Result.success(entity.toDomain(sourceOverride = PnrLookupSource.LIVE_API))
+        },
+        onFailure = { err ->
+          Result.failure(
+            IllegalStateException(
+              "PNR provider error: ${err.message?.ifBlank { "request failed" } ?: "request failed"}",
+            ),
+          )
+        },
+      )
     }
 
-    val existing = passportDao.getPnr(clean)
+    // Demo/offline mode only when no remote API endpoint is configured
+    if (existing != null) {
+      val src = if (existing.isDemoSimulated) PnrLookupSource.DEMO else PnrLookupSource.CACHED
+      return@withContext Result.success(existing.toDomain(sourceOverride = src))
+    }
     val trains = trainDao.getAllTrains()
-    val entity = existing ?: IndiaRailCatalog.demoFallbackPnrRecord(clean, trains).also {
+    val entity = IndiaRailCatalog.demoFallbackPnrRecord(clean, trains).also {
       passportDao.upsertPnr(it)
     }
-    Result.success(entity.toDomain())
+    Result.success(entity.toDomain(sourceOverride = PnrLookupSource.DEMO))
   }
 
   override suspend fun getSavedPnrs(): Flow<List<PnrRecord>> {
@@ -398,7 +457,9 @@ class StationRepositoryImpl(
     )
   }
 
-  private fun PnrRecordEntity.toDomain() = PnrRecord(
+  private fun PnrRecordEntity.toDomain(
+    sourceOverride: PnrLookupSource? = null,
+  ) = PnrRecord(
     pnrNumber = pnrNumber,
     trainNumber = trainNumber,
     trainName = trainName,
@@ -413,5 +474,6 @@ class StationRepositoryImpl(
     chartPrepared = chartPrepared,
     lastCheckedMillis = lastCheckedMillis,
     isDemoSimulated = isDemoSimulated,
+    source = sourceOverride ?: if (isDemoSimulated) PnrLookupSource.DEMO else PnrLookupSource.CACHED,
   )
 }

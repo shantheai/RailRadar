@@ -18,7 +18,7 @@ import androidx.room.RoomDatabase
     MysteryProgressEntity::class,
     SavedBookmarkEntity::class,
   ],
-  version = 5,
+  version = 6,
   exportSchema = false,
 )
 abstract class RailDatabase : RoomDatabase() {
@@ -61,17 +61,20 @@ abstract class RailDatabase : RoomDatabase() {
       }
     }
 
+    val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
+      override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE telemetry_observations ADD COLUMN source TEXT NOT NULL DEFAULT 'DEMO'")
+      }
+    }
+
     fun create(context: Context): RailDatabase {
-      val builder = Room.databaseBuilder(
+      return Room.databaseBuilder(
         context.applicationContext,
         RailDatabase::class.java,
         "railradar_offline.db",
       )
-        .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
-      if (com.railradar.android.BuildConfig.DEBUG) {
-        builder.fallbackToDestructiveMigration(dropAllTables = true)
-      }
-      return builder.build()
+        .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+        .build()
     }
   }
 }

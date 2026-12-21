@@ -61,6 +61,7 @@ data class TelemetryObservationEntity(
   val dayKey: String,
   val delayMinutes: Int,
   val recordedAtMillis: Long,
+  val source: String = "DEMO",
 )
 
 @Entity(tableName = "journey_logs")

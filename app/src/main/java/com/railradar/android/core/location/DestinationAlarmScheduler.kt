@@ -83,29 +83,55 @@ class DestinationAlarmScheduler(private val context: Context) {
     }
   }
 
+  data class AlarmScheduleResult(
+    val scheduled: Boolean,
+    val isExact: Boolean,
+    val errorMessage: String? = null,
+  )
+
   /**
-   * Schedules an exact (when permitted) or inexact wake-up alarm.
+   * Schedules an exact (when permitted) or inexact wake-up alarm and reports the real outcome.
    * Proximity arrival alerts run inside JourneyForegroundService while active journey tracking is on
    * (no ACCESS_BACKGROUND_LOCATION permission required).
    */
   @SuppressLint("MissingPermission")
-  fun schedule(alarm: DestinationAlarm): Boolean {
-    ensureChannel()
-    val pending = buildPendingIntent(
-      alarmId = alarm.id,
-      trainNumber = alarm.trainNumber,
-      stationCode = alarm.targetStationCode,
-      stationName = alarm.targetStationName,
-      leadMinutes = alarm.leadMinutes,
-    )
-    val triggerAt = alarm.triggerAtMillis.coerceAtLeast(System.currentTimeMillis() + 5_000L)
-    if (canScheduleExactAlarms()) {
-      alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
-    } else {
-      alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
+  fun scheduleWithStatus(alarm: DestinationAlarm): AlarmScheduleResult {
+    return runCatching {
+      ensureChannel()
+      val pending = buildPendingIntent(
+        alarmId = alarm.id,
+        trainNumber = alarm.trainNumber,
+        stationCode = alarm.targetStationCode,
+        stationName = alarm.targetStationName,
+        leadMinutes = alarm.leadMinutes,
+      )
+      val triggerAt = alarm.triggerAtMillis.coerceAtLeast(System.currentTimeMillis() + 5_000L)
+      if (canScheduleExactAlarms()) {
+        try {
+          alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
+          AlarmScheduleResult(scheduled = true, isExact = true)
+        } catch (sec: SecurityException) {
+          alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
+          AlarmScheduleResult(
+            scheduled = true,
+            isExact = false,
+            errorMessage = "Exact alarm permission revoked; fell back to approximate alarm",
+          )
+        }
+      } else {
+        alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
+        AlarmScheduleResult(scheduled = true, isExact = false)
+      }
+    }.getOrElse { err ->
+      AlarmScheduleResult(
+        scheduled = false,
+        isExact = false,
+        errorMessage = err.message ?: "Failed to schedule alarm",
+      )
     }
-    return false
   }
+
+  fun schedule(alarm: DestinationAlarm): Boolean = scheduleWithStatus(alarm).scheduled
 
   fun cancel(alarmId: Long, stationCode: String = "") {
     val intent = Intent(context, DestinationAlarmReceiver::class.java)

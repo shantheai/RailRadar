@@ -302,20 +302,39 @@ class JourneyLogViewModel(
         geofenceRadiusMeters = 10_000f,
       )
       val id = container.passportRepository.saveAlarm(alarm)
-      container.alarmScheduler.schedule(alarm.copy(id = id))
-      _uiState.update {
-        it.copy(feedbackMessage = "ETA + 10 km geofence alarm set for ${st.code} ($leadMinutes min prior)")
+      val result = container.alarmScheduler.scheduleWithStatus(alarm.copy(id = id))
+      val message = when {
+        !result.scheduled -> "Alarm could not be scheduled: ${result.errorMessage ?: "unknown error"}"
+        result.isExact -> "Exact arrival alarm set for ${st.code} ($leadMinutes min prior · GPS proximity needs active journey tracking)"
+        else -> "Approximate alarm set for ${st.code} ($leadMinutes min prior · allow Exact Alarms in Settings)"
       }
+      _uiState.update { it.copy(feedbackMessage = message) }
     }
   }
 
   fun toggleAlarm(alarm: DestinationAlarm) {
     viewModelScope.launch {
       val next = !alarm.isActive
-      container.passportRepository.toggleAlarm(alarm.id, next)
       if (next) {
-        container.alarmScheduler.schedule(alarm.copy(isActive = true))
+        val result = container.alarmScheduler.scheduleWithStatus(alarm.copy(isActive = true))
+        if (result.scheduled) {
+          container.passportRepository.toggleAlarm(alarm.id, true)
+          _uiState.update {
+            it.copy(
+              feedbackMessage = if (result.isExact) {
+                "Exact alarm re-enabled for ${alarm.targetStationCode}"
+              } else {
+                "Approximate alarm re-enabled for ${alarm.targetStationCode}"
+              },
+            )
+          }
+        } else {
+          _uiState.update {
+            it.copy(feedbackMessage = "Could not re-enable alarm: ${result.errorMessage ?: "unknown error"}")
+          }
+        }
       } else {
+        container.passportRepository.toggleAlarm(alarm.id, false)
         container.alarmScheduler.cancel(alarm.id, alarm.targetStationCode)
       }
     }

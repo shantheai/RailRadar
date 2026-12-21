@@ -106,7 +106,7 @@ class ExploreViewModel(
         } else {
           0
         }
-        val isLive = running.any { it.isLiveApiFeed }
+        val isLive = running.any { it.isStrictlyLive }
         val delaySeries = computeDelaySeries(avgDelay, isLive)
         _uiState.update {
           it.copy(

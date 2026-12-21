@@ -54,6 +54,7 @@ import com.railradar.android.domain.model.LiveTrainTelemetry
 import com.railradar.android.domain.model.PunctualityDayStat
 import com.railradar.android.domain.model.StationBoardEntry
 import com.railradar.android.domain.model.StationInfo
+import com.railradar.android.domain.model.TelemetryFreshness
 import com.railradar.android.domain.model.TrainExceptionType
 import com.railradar.android.domain.repository.SavedBookmark
 import java.util.Locale
@@ -291,14 +292,27 @@ fun StationBoardScreen(
             style = MaterialTheme.typography.headlineLarge,
             color = MaterialTheme.colorScheme.onSurface,
           )
+          val liveCount = state.entries.count { it.isLiveReported }
+          val staleCount = state.entries.count { it.freshness == TelemetryFreshness.STALE }
+          val headerBadgeText = when {
+            liveCount > 0 && liveCount == state.entries.size -> "✓ LIVE"
+            liveCount > 0 -> "MIXED ($liveCount LIVE)"
+            staleCount > 0 -> "⏱ STALE ($staleCount)"
+            else -> "≈ EST / DEMO"
+          }
+          val headerBadgeColor = when {
+            liveCount > 0 -> ext.statusOnTime
+            staleCount > 0 -> ext.statusMinorDelay
+            else -> MaterialTheme.colorScheme.primary
+          }
           Surface(
             shape = MaterialTheme.shapes.extraSmall,
-            color = (if (state.isLiveData) ext.statusOnTime else MaterialTheme.colorScheme.primary).copy(alpha = 0.14f),
+            color = headerBadgeColor.copy(alpha = 0.14f),
           ) {
             Text(
-              text = if (state.isLiveData) "✓ LIVE" else "DEMO · ≈ EST",
+              text = headerBadgeText,
               style = MaterialTheme.typography.labelSmall,
-              color = if (state.isLiveData) ext.statusOnTime else MaterialTheme.colorScheme.primary,
+              color = headerBadgeColor,
               modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
             )
           }
@@ -471,7 +485,7 @@ fun StationBoardScreen(
       }
 
       item(key = "heatmap") {
-        DelayHeatmap(stats = state.heatmap, isLiveData = state.isLiveData)
+        DelayHeatmap(stats = state.heatmap, isLiveData = state.heatmap.isNotEmpty())
       }
 
       if (state.boardMode == "PASSING") {
@@ -640,8 +654,9 @@ fun StationBoardScreen(
                   verticalAlignment = Alignment.CenterVertically,
                   horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                  val pfPrefix = if (entry.isLiveReported) "PF" else "PF ≈"
                   Text(
-                    text = "PF ≈${entry.platformNumber}",
+                    text = "$pfPrefix ${entry.platformNumber}",
                     style = TelemetryNumericStyle.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface,
                   )
@@ -651,6 +666,27 @@ fun StationBoardScreen(
                     color = MaterialTheme.colorScheme.primary,
                   )
                 }
+              }
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                val entryBadgeColor = when (entry.freshness) {
+                  TelemetryFreshness.LIVE -> ext.statusOnTime
+                  TelemetryFreshness.STALE -> ext.statusMinorDelay
+                  else -> ext.onSurfaceMuted
+                }
+                Text(
+                  text = "${entry.freshness.label} · ${entry.timeBasisLabel}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = entryBadgeColor,
+                )
+                Text(
+                  text = "Sched ${entry.scheduledTimeLabel}",
+                  style = TelemetryNumericStyle,
+                  color = ext.onSurfaceMuted,
+                )
               }
             }
           }
