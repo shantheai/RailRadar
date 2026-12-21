@@ -112,6 +112,7 @@ class StationBoardViewModel(
   val uiState: StateFlow<StationBoardUiState> = _uiState.asStateFlow()
 
   private var latestLiveTrains: List<LiveTrainTelemetry> = emptyList()
+  private var loadBoardJob: kotlinx.coroutines.Job? = null
 
   init {
     viewModelScope.launch {
@@ -185,7 +186,7 @@ class StationBoardViewModel(
   }
 
   fun toggleStationBookmark(station: StationInfo) {
-    val key = "STATION:${station.code.uppercase()}"
+    val key = "STATION:${station.code.uppercase(Locale.US)}"
     val saved = _uiState.value.savedBookmarks.any { it.bookmarkKey == key }
     viewModelScope.launch {
       container.passportRepository.toggleBookmark(
@@ -203,7 +204,8 @@ class StationBoardViewModel(
     stoppingNumbers: Set<String>,
     liveTrains: List<LiveTrainTelemetry>,
   ): List<PassingTrainRow> {
-    val st = stations.firstOrNull { it.code == stationCode } ?: return emptyList()
+    val upper = stationCode.trim().uppercase(Locale.US)
+    val st = stations.firstOrNull { it.code.equals(upper, ignoreCase = true) } ?: return emptyList()
     return liveTrains
       .asSequence()
       .filter { !it.isNotRunning && it.trainNumber !in stoppingNumbers }
@@ -218,22 +220,24 @@ class StationBoardViewModel(
   }
 
   private fun loadBoard(stationCode: String, windowHours: Int) {
-    viewModelScope.launch {
+    val upper = stationCode.trim().uppercase(Locale.US)
+    loadBoardJob?.cancel()
+    loadBoardJob = viewModelScope.launch {
       _uiState.update {
         it.copy(
-          selectedStationCode = stationCode,
+          selectedStationCode = upper,
           windowHours = windowHours,
           isLoading = true,
         )
       }
-      val board = container.stationRepository.getStationBoard(stationCode, windowHours)
-      val heatmap = container.stationRepository.getSevenDayPunctuality(stationCode)
+      val board = container.stationRepository.getStationBoard(upper, windowHours)
+      val heatmap = container.stationRepository.getSevenDayPunctuality(upper)
       _uiState.update { state ->
         state.copy(
           entries = board,
           heatmap = heatmap,
           passingTrains = computePassingTrains(
-            stationCode = stationCode,
+            stationCode = upper,
             stations = state.stations,
             stoppingNumbers = board.map { it.trainNumber }.toSet(),
             liveTrains = latestLiveTrains,
@@ -319,7 +323,7 @@ fun StationBoardScreen(
         }
         if (selectedStation != null) {
           val isBookmarked = state.savedBookmarks.any {
-            it.bookmarkKey == "STATION:${selectedStation.code.uppercase()}"
+            it.bookmarkKey == "STATION:${selectedStation.code.uppercase(Locale.US)}"
           }
           IconButton(
             onClick = { viewModel.toggleStationBookmark(selectedStation) },
@@ -456,7 +460,7 @@ fun StationBoardScreen(
       verticalArrangement = Arrangement.spacedBy(10.dp),
       modifier = Modifier.fillMaxSize(),
     ) {
-      if (state.entries.isNotEmpty() || state.heatmap.isNotEmpty()) {
+      if (state.entries.isNotEmpty() && state.heatmap.isNotEmpty()) {
         item(key = "delay_vs_usual") {
           Surface(
             modifier = Modifier
@@ -508,6 +512,7 @@ fun StationBoardScreen(
         } else {
           items(state.passingTrains, key = { "pass_${it.train.trainNumber}" }) { row ->
             val tr = row.train
+            val normBearing = ((tr.bearingDegrees.roundToInt() % 360) + 360) % 360
             Surface(
               onClick = { onInspectTrain(tr.trainNumber) },
               modifier = Modifier
@@ -555,7 +560,7 @@ fun StationBoardScreen(
                   horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                   Text(
-                    text = String.format(Locale.US, "%.1f km from %s · hdg %d°", row.distanceKm, state.selectedStationCode, tr.bearingDegrees.roundToInt()),
+                    text = String.format(Locale.US, "%.1f km from %s · hdg %d°", row.distanceKm, state.selectedStationCode, normBearing),
                     style = TelemetryNumericStyle,
                     color = ext.onSurfaceMuted,
                   )
@@ -626,7 +631,9 @@ fun StationBoardScreen(
                     )
                   }
                 }
-                DelaySignalBadge(delayMinutes = entry.delayMinutes)
+                if (!entry.exceptionType.stopsTrain) {
+                  DelaySignalBadge(delayMinutes = entry.delayMinutes)
+                }
               }
 
               Text(
@@ -661,9 +668,9 @@ fun StationBoardScreen(
                     color = MaterialTheme.colorScheme.onSurface,
                   )
                   Text(
-                    text = "${entry.etaLabel} IST",
+                    text = if (entry.exceptionType.stopsTrain) entry.exceptionType.label else "${entry.etaLabel} IST",
                     style = TelemetryNumericStyle,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = if (entry.exceptionType.stopsTrain) ext.statusDelayed else MaterialTheme.colorScheme.primary,
                   )
                 }
               }

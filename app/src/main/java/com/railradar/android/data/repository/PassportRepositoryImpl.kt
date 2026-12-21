@@ -135,15 +135,17 @@ class PassportRepositoryImpl(
     label: String,
     currentlySaved: Boolean,
   ) = withContext(Dispatchers.IO) {
-    val key = "${itemType.uppercase()}:${codeOrNumber.uppercase()}"
+    val upperType = itemType.uppercase(java.util.Locale.US)
+    val upperCode = codeOrNumber.uppercase(java.util.Locale.US)
+    val key = "$upperType:$upperCode"
     if (currentlySaved) {
       passportDao.deleteBookmark(key)
     } else {
       passportDao.upsertBookmark(
         SavedBookmarkEntity(
           bookmarkKey = key,
-          itemType = itemType.uppercase(),
-          codeOrNumber = codeOrNumber.uppercase(),
+          itemType = upperType,
+          codeOrNumber = upperCode,
           label = label,
           savedAtMillis = System.currentTimeMillis(),
         ),

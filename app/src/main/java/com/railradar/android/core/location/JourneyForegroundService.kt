@@ -32,6 +32,7 @@ class JourneyForegroundService : Service() {
   private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var trackingJob: Job? = null
   private var geofenceMonitorJob: Job? = null
+  private var stopJob: Job? = null
   private val triggeredAlarmIds = HashSet<Long>()
 
   override fun onBind(intent: Intent?): IBinder? = null
@@ -41,20 +42,24 @@ class JourneyForegroundService : Service() {
       ACTION_STOP -> {
         trackingJob?.cancel()
         geofenceMonitorJob?.cancel()
+        stopJob?.cancel()
         val app = applicationContext as? RailRadarApp
-        serviceScope.launch(Dispatchers.IO) {
+        stopJob = serviceScope.launch(Dispatchers.IO) {
           try {
             runCatching { app?.container?.preferencesRepository?.setActiveJourney("", "") }
           } finally {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main.immediate) {
-              stopForeground(STOP_FOREGROUND_REMOVE)
-              stopSelf(startId)
+              if (trackingJob?.isActive != true) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf(startId)
+              }
             }
           }
         }
         return START_NOT_STICKY
       }
       ACTION_START -> {
+        stopJob?.cancel()
         val trainNumber = intent.getStringExtra(EXTRA_TRAIN_NO).orEmpty()
         val destCode = intent.getStringExtra(EXTRA_DEST_CODE).orEmpty()
         if (trainNumber.isBlank()) {
@@ -64,6 +69,7 @@ class JourneyForegroundService : Service() {
         startOngoingJourneyTracking(trainNumber, destCode)
       }
       else -> {
+        stopJob?.cancel()
         // P0-1.4: Post foreground notification immediately on sticky restart (Android 8+ 5s rule),
         // then recover active journey from cache or DataStore asynchronously if process was cold-killed.
         val app = applicationContext as? RailRadarApp
@@ -85,6 +91,9 @@ class JourneyForegroundService : Service() {
               startForeground(NOTIFICATION_ID, placeholder)
             }
           } catch (_: SecurityException) {
+            stopSelf()
+            return START_NOT_STICKY
+          } catch (_: IllegalStateException) {
             stopSelf()
             return START_NOT_STICKY
           }
@@ -131,6 +140,9 @@ class JourneyForegroundService : Service() {
         startForeground(NOTIFICATION_ID, notification)
       }
     } catch (_: SecurityException) {
+      stopSelf()
+      return
+    } catch (_: IllegalStateException) {
       stopSelf()
       return
     }
@@ -180,6 +192,8 @@ class JourneyForegroundService : Service() {
           val lat = sample.latitude ?: return@collectLatest
           val lon = sample.longitude ?: return@collectLatest
           val activeAlarms = app.container.passportRepository.getActiveAlarms()
+          val activeIds = activeAlarms.map { it.id }.toSet()
+          triggeredAlarmIds.retainAll(activeIds)
           activeAlarms.forEach { alarm ->
             if (alarm.id in triggeredAlarmIds) return@forEach
             if (alarm.geofenceLatitude == 0.0 && alarm.geofenceLongitude == 0.0) return@forEach

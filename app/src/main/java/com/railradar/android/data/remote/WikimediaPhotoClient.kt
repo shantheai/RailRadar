@@ -6,8 +6,12 @@ import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.isSuccess
 import java.net.URLEncoder
-import java.util.concurrent.ConcurrentHashMap
+import java.util.Collections
+import java.util.LinkedHashMap
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -20,9 +24,36 @@ class WikimediaPhotoClient {
 
   private val client = HttpClient(OkHttp) {
     expectSuccess = false
+    engine {
+      config {
+        connectTimeout(6, TimeUnit.SECONDS)
+        readTimeout(10, TimeUnit.SECONDS)
+      }
+    }
   }
 
-  private val cache = ConcurrentHashMap<String, ResolvedPhoto>()
+  private val cache = Collections.synchronizedMap(
+    object : LinkedHashMap<String, ResolvedPhoto>(64, 0.75f, true) {
+      override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ResolvedPhoto>?): Boolean = size > 128
+    },
+  )
+
+  private val allowedMimes = setOf("image/jpeg", "image/png", "image/webp")
+
+  private fun cleanHtmlText(raw: String): String =
+    android.text.Html.fromHtml(raw, android.text.Html.FROM_HTML_MODE_LEGACY).toString()
+      .replace(Regex("\\s+"), " ")
+      .trim()
+
+  private fun sortedPages(pages: JSONObject): List<JSONObject> {
+    val list = mutableListOf<JSONObject>()
+    val keys = pages.keys()
+    while (keys.hasNext()) {
+      pages.optJSONObject(keys.next())?.let(list::add)
+    }
+    list.sortBy { it.optInt("index", Int.MAX_VALUE) }
+    return list
+  }
 
   data class ResolvedPhoto(
     val thumbnailUrl: String,
@@ -35,29 +66,30 @@ class WikimediaPhotoClient {
     if (cleanQuery.isBlank()) return@withContext null
     cache[cleanQuery]?.let { return@withContext it }
 
-    runCatching {
+    try {
       val encoded = URLEncoder.encode(cleanQuery, "UTF-8")
       val url =
         "https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*" +
-          "&generator=search&gsrnamespace=6&gsrlimit=3&gsrsearch=$encoded" +
-          "&prop=imageinfo&iiprop=url|extmetadata&iiurlwidth=720"
-      val body = client.get(url) {
+          "&generator=search&gsrnamespace=6&gsrlimit=6&gsrsearch=$encoded" +
+          "&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=720"
+      val response = client.get(url) {
         header("User-Agent", "RailRadarAndroid/2.0 (IndianRailways3DRadar)")
-      }.bodyAsText()
+      }
+      if (!response.status.isSuccess()) return@withContext null
+      val body = response.bodyAsText()
       val pages = JSONObject(body).optJSONObject("query")?.optJSONObject("pages") ?: return@withContext null
-      val keys = pages.keys()
-      while (keys.hasNext()) {
-        val page = pages.optJSONObject(keys.next()) ?: continue
+      for (page in sortedPages(pages)) {
         val iiArr = page.optJSONArray("imageinfo") ?: continue
         val ii = iiArr.optJSONObject(0) ?: continue
+        val mime = ii.optString("mime", "").lowercase(java.util.Locale.US)
+        if (mime.isNotBlank() && mime !in allowedMimes) continue
         val thumb = ii.optString("thumburl", "")
         val full = ii.optString("url", thumb)
         if (thumb.isBlank() && full.isBlank()) continue
-        if (full.endsWith(".svg", true) || full.endsWith(".pdf", true)) continue
         val ext = ii.optJSONObject("extmetadata")
         val license = ext?.optJSONObject("LicenseShortName")?.optString("value", "CC-BY-SA") ?: "CC-BY-SA"
         val artistRaw = ext?.optJSONObject("Artist")?.optString("value", "Wikimedia Commons") ?: "Wikimedia Commons"
-        val artist = artistRaw.replace(Regex("<[^>]*>"), "").trim().take(48).ifBlank { "Wikimedia Commons" }
+        val artist = cleanHtmlText(artistRaw).take(48).ifBlank { "Wikimedia Commons" }
         val resolved = ResolvedPhoto(
           thumbnailUrl = thumb.ifBlank { full },
           fullUrl = full.ifBlank { thumb },
@@ -67,7 +99,11 @@ class WikimediaPhotoClient {
         return@withContext resolved
       }
       null
-    }.getOrNull()
+    } catch (ce: CancellationException) {
+      throw ce
+    } catch (_: Throwable) {
+      null
+    }
   }
 
   suspend fun searchPhotos(query: String, limit: Int = 8): List<RailPhotoItem> = withContext(Dispatchers.IO) {
@@ -75,36 +111,37 @@ class WikimediaPhotoClient {
     if (cleanQuery.isBlank()) return@withContext emptyList()
     val safeLimit = limit.coerceIn(1, 20)
 
-    runCatching {
+    try {
       val encoded = URLEncoder.encode(cleanQuery, "UTF-8")
       val url =
         "https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*" +
           "&generator=search&gsrnamespace=6&gsrlimit=$safeLimit&gsrsearch=$encoded" +
-          "&prop=imageinfo&iiprop=url|extmetadata|size&iiurlwidth=720"
-      val body = client.get(url) {
+          "&prop=imageinfo&iiprop=url|mime|extmetadata|size&iiurlwidth=720"
+      val response = client.get(url) {
         header("User-Agent", "RailRadarAndroid/2.0 (IndianRailways3DRadar)")
-      }.bodyAsText()
+      }
+      if (!response.status.isSuccess()) return@withContext emptyList()
+      val body = response.bodyAsText()
       val pages = JSONObject(body).optJSONObject("query")?.optJSONObject("pages") ?: return@withContext emptyList()
       val results = mutableListOf<RailPhotoItem>()
       val seenUrls = mutableSetOf<String>()
-      val keys = pages.keys()
-      while (keys.hasNext()) {
-        val page = pages.optJSONObject(keys.next()) ?: continue
+      for (page in sortedPages(pages)) {
         val titleRaw = page.optString("title", "").removePrefix("File:")
         val iiArr = page.optJSONArray("imageinfo") ?: continue
         val ii = iiArr.optJSONObject(0) ?: continue
+        val mime = ii.optString("mime", "").lowercase(java.util.Locale.US)
+        if (mime.isNotBlank() && mime !in allowedMimes) continue
         val thumb = ii.optString("thumburl", "")
         val full = ii.optString("url", thumb)
         if (thumb.isBlank() && full.isBlank()) continue
-        if (full.endsWith(".svg", true) || full.endsWith(".pdf", true)) continue
         val finalThumb = thumb.ifBlank { full }
         if (!seenUrls.add(finalThumb)) continue
         val ext = ii.optJSONObject("extmetadata")
         val license = ext?.optJSONObject("LicenseShortName")?.optString("value", "CC-BY-SA") ?: "CC-BY-SA"
         val artistRaw = ext?.optJSONObject("Artist")?.optString("value", "Wikimedia Commons") ?: "Wikimedia Commons"
-        val artist = artistRaw.replace(Regex("<[^>]*>"), "").trim().take(48).ifBlank { "Wikimedia Commons" }
+        val artist = cleanHtmlText(artistRaw).take(48).ifBlank { "Wikimedia Commons" }
         val descRaw = ext?.optJSONObject("ImageDescription")?.optString("value", "") ?: ""
-        val desc = descRaw.replace(Regex("<[^>]*>"), "").replace(Regex("\\s+"), " ").trim().take(120)
+        val desc = cleanHtmlText(descRaw).take(120)
         val cleanTitle = titleRaw.substringBeforeLast('.').replace('_', ' ').trim().take(64)
           .ifBlank { cleanQuery }
         val w = ii.optInt("width", 0)
@@ -125,7 +162,11 @@ class WikimediaPhotoClient {
         )
       }
       results
-    }.getOrDefault(emptyList())
+    } catch (ce: CancellationException) {
+      throw ce
+    } catch (_: Throwable) {
+      emptyList()
+    }
   }
 
   suspend fun hydrateArchiveItem(item: RailPhotoItem): RailPhotoItem {

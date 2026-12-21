@@ -16,6 +16,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -25,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.Locale
+import kotlinx.coroutines.delay
 
 enum class LightingMode {
   NIGHT_CAB,
@@ -200,7 +202,15 @@ fun RailRadarTheme(
   content: @Composable () -> Unit,
 ) {
   val systemDark = isSystemInDarkTheme()
-  val isNight = resolveIsNight(lightingMode, systemDark)
+  val autoIstNight by produceState(initialValue = IstAtmosphere.isNightInIst(), key1 = lightingMode) {
+    if (lightingMode == LightingMode.AUTO_IST) {
+      while (true) {
+        value = IstAtmosphere.isNightInIst()
+        delay(60_000L)
+      }
+    }
+  }
+  val isNight = if (lightingMode == LightingMode.AUTO_IST) autoIstNight else resolveIsNight(lightingMode, systemDark)
   val animatorScale = rememberAnimatorDurationScale()
   val reducedMotion = animatorScale == 0f
 

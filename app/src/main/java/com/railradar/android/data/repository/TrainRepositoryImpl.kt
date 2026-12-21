@@ -69,6 +69,7 @@ class TrainRepositoryImpl(
         val flagshipPolyLen = trainDao.getTrainByNumber("22436")?.polylineJson?.length ?: 0
         if (trainDao.countTrains() != trains.size || trainDao.countStations() < stations.size || flagshipPolyLen < 1200) {
           trainDao.clearTrains()
+          trainDao.clearStations()
           trainDao.insertTrains(trains)
           trainDao.insertStations(stations)
           trainDao.clearFtsEntries()
@@ -106,14 +107,19 @@ class TrainRepositoryImpl(
     val batterySaver30Fps: Boolean,
     val apiEndpoint: String,
     val hasApiKey: Boolean,
-    val apiKeyHint: String,
+    val apiKeyVersion: Long,
   )
+
+  private val recordedObservationKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+  @Volatile
+  private var recordedDayKey: String = ""
 
   @OptIn(ExperimentalCoroutinesApi::class)
   private val sharedLiveTrains: StateFlow<List<LiveTrainTelemetry>> =
     combine(
       preferencesRepository.observePreferences()
-        .map { TelemetryStreamConfig(it.batterySaver30Fps, it.customApiEndpoint, it.hasCustomApiKey, it.customApiKeyHint) }
+        .map { TelemetryStreamConfig(it.batterySaver30Fps, it.customApiEndpoint, it.hasCustomApiKey, it.customApiKeyVersion) }
         .distinctUntilChanged(),
       networkMonitor.isOnline,
     ) { config, online -> config to online }
@@ -149,11 +155,16 @@ class TrainRepositoryImpl(
   private fun maybeRecordTelemetryObservations(frame: List<LiveTrainTelemetry>) {
     val now = System.currentTimeMillis()
     if (frame.isEmpty() || now - lastObservationRecordedMillis < 180_000L) return
-    val liveOnly = frame.filter { it.isStrictlyLive }
+    val liveOnly = frame.filter { it.isStrictlyLive && it.nextStationCode.isNotBlank() }
     if (liveOnly.isEmpty()) return
-    lastObservationRecordedMillis = now
     val todayKey = LocalDate.now(istZone).toString()
-    val entities = liveOnly.take(300).map {
+    if (recordedDayKey != todayKey) {
+      recordedObservationKeys.clear()
+      recordedDayKey = todayKey
+    }
+    val entities = liveOnly.take(300).mapNotNull {
+      val dedupKey = "${it.trainNumber}|${it.nextStationCode}|$todayKey"
+      if (!recordedObservationKeys.add(dedupKey)) return@mapNotNull null
       TelemetryObservationEntity(
         stationCode = it.nextStationCode,
         trainNumber = it.trainNumber,
@@ -163,8 +174,14 @@ class TrainRepositoryImpl(
         source = it.source.name,
       )
     }
+    if (entities.isEmpty()) return
     repoScope.launch(Dispatchers.IO) {
-      runCatching { trainDao.insertTelemetryObservations(entities) }
+      runCatching {
+        trainDao.insertTelemetryObservations(entities)
+        lastObservationRecordedMillis = now
+      }.onFailure {
+        entities.forEach { e -> recordedObservationKeys.remove("${e.trainNumber}|${e.stationCode}|${e.dayKey}") }
+      }
     }
   }
 
@@ -215,17 +232,20 @@ class TrainRepositoryImpl(
 
   override suspend fun searchIndex(query: String): List<SearchResultItem> = withContext(Dispatchers.IO) {
     ensureSeeded()
-    val trimmed = query.trim().replace(Regex("[^\\p{L}\\p{N} ]"), "")
+    val trimmed = query.trim().replace(Regex("[^\\p{L}\\p{N} ]"), " ").replace(Regex("\\s+"), " ").trim()
     if (trimmed.isBlank()) return@withContext emptyList()
 
     val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotBlank() }
     val escapedFts = tokens.joinToString(" ") { token -> "\"$token*\"" }
-    val rows = runCatching {
+    val rows = try {
       trainDao.searchFts(escapedFts)
-    }.getOrElse { emptyList() }
-      .ifEmpty {
-        trainDao.searchLikeFallback("%$trimmed%")
-      }
+    } catch (ce: kotlinx.coroutines.CancellationException) {
+      throw ce
+    } catch (_: Throwable) {
+      emptyList()
+    }.ifEmpty {
+      trainDao.searchLikeFallback("%$trimmed%")
+    }
 
     rows.take(40).map { fts ->
       SearchResultItem(

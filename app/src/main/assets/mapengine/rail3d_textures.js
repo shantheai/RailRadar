@@ -25,6 +25,7 @@
     const ctx = c.getContext('2d');
     drawFn(ctx, width, height);
     const tex = new THREE.CanvasTexture(c);
+    if (THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 4;
     tex.needsUpdate = true;
     textureCache[key] = tex;
@@ -228,10 +229,19 @@
     });
   }
 
+  const boardCacheKeys = [];
   function getStationBoardTexture(code, name) {
     const cleanCode = String(code || 'STN').toUpperCase().slice(0, 6);
     const cleanName = String(name || 'INDIAN RAILWAYS').toUpperCase().slice(0, 22);
-    const key = 'board_' + cleanCode;
+    const key = 'board_' + cleanCode + '|' + cleanName;
+    if (!textureCache[key] && boardCacheKeys.length >= 24) {
+      const oldest = boardCacheKeys.shift();
+      if (oldest && textureCache[oldest]) {
+        try { textureCache[oldest].dispose(); } catch (e) {}
+        delete textureCache[oldest];
+      }
+    }
+    if (!textureCache[key]) boardCacheKeys.push(key);
     return makeCanvasTexture(key, 256, 80, function (ctx, w, h) {
       ctx.fillStyle = '#FACC15';
       ctx.fillRect(0, 0, w, h);

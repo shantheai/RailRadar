@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -91,6 +93,7 @@ import com.railradar.android.domain.model.CameraMode
 import com.railradar.android.domain.model.GeoPoint
 import com.railradar.android.domain.model.RadarFilter
 import com.railradar.android.domain.model.RakeType
+import com.railradar.android.domain.model.RealMapStyle
 import com.railradar.android.domain.model.TrainExceptionType
 import com.railradar.android.feature.explore.ExploreSection
 import com.railradar.android.feature.traindetail.TrainDetailSheet
@@ -152,11 +155,16 @@ fun RadarScreen(
     }
   }
 
+  var was3DSceneActive by remember { mutableStateOf(false) }
+
   LaunchedEffect(Unit) {
     viewModel.uiEvents.collect { event ->
       when (event) {
         is RadarUiEvent.FlyToUserLocation -> {
           mapController.flyToUserLocation(event.point, reducedMotion)
+        }
+        is RadarUiEvent.FlyToPoint -> {
+          mapController.flyToPoint(event.point, zoom = event.zoom, pitch = event.pitch, bearing = event.bearing, reducedMotion = reducedMotion)
         }
         is RadarUiEvent.RequestLocationSettings -> {
           val req = IntentSenderRequest.Builder(event.exception.resolution).build()
@@ -176,20 +184,34 @@ fun RadarScreen(
     }
   }
 
-  LaunchedEffect(state.cameraMode, state.selectedTrainNumber) {
+  LaunchedEffect(state.is3DSceneActive, state.cameraMode, state.selectedTrainNumber) {
     val cam = state.cameraMode
-    if (cam is CameraMode.ScenicCabRide && state.selectedTrainNumber != null) {
-      mapController.enterFollowMode(state.followCameraAngle, switchToSatellite = true)
-      mapController.setSoundMuted(state.isSoundMuted)
-    } else if (cam is CameraMode.CityOverview) {
-      mapController.flyToPoint(cam.center, zoom = cam.zoom, pitch = 56.0, bearing = cam.bearing, reducedMotion = reducedMotion)
-    }
-  }
-
-  // V-2: Ensure JS follow loop & soundscape always stop whenever Kotlin leaves 3D scene mode
-  LaunchedEffect(state.is3DSceneActive) {
-    if (!state.is3DSceneActive) {
-      mapController.exitFollowMode(keepSelected = state.selectedTrainNumber != null)
+    when {
+      state.is3DSceneActive && cam is CameraMode.ScenicCabRide && state.selectedTrainNumber != null -> {
+        was3DSceneActive = true
+        mapController.enterFollowMode(state.followCameraAngle, switchToSatellite = true)
+        mapController.setSoundMuted(state.isSoundMuted)
+      }
+      state.is3DSceneActive -> {
+        was3DSceneActive = true
+      }
+      !state.is3DSceneActive && was3DSceneActive -> {
+        was3DSceneActive = false
+        mapController.exitFollowMode(keepSelected = state.selectedTrainNumber != null)
+        if (cam is CameraMode.LockedFollow) {
+          state.selectedTrain?.let { tr ->
+            mapController.flyToPoint(GeoPoint(tr.latitude, tr.longitude), zoom = 11.4, pitch = 36.0, bearing = 0f, reducedMotion = reducedMotion)
+          }
+        }
+      }
+      cam is CameraMode.LockedFollow -> {
+        state.selectedTrain?.let { tr ->
+          mapController.flyToPoint(GeoPoint(tr.latitude, tr.longitude), zoom = 11.4, pitch = 36.0, bearing = 0f, reducedMotion = reducedMotion)
+        }
+      }
+      cam is CameraMode.CityOverview -> {
+        mapController.flyToPoint(cam.center, zoom = cam.zoom, pitch = 56.0, bearing = cam.bearing, reducedMotion = reducedMotion)
+      }
     }
   }
 
@@ -426,7 +448,7 @@ fun RadarScreen(
           }
         }
 
-        if (!state.lastTelemetryError.isNullOrBlank()) {
+        state.lastTelemetryError?.takeIf { it.isNotBlank() }?.let { errText ->
           Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(10.dp),
@@ -434,7 +456,7 @@ fun RadarScreen(
             border = BorderStroke(1.dp, ext.statusMinorDelay.copy(alpha = 0.4f)),
           ) {
             Text(
-              text = state.lastTelemetryError!!,
+              text = errText,
               style = MaterialTheme.typography.labelSmall,
               color = ext.statusMinorDelay,
               modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -529,6 +551,7 @@ fun RadarScreen(
           showDelayOverlay = state.showDelayOverlay,
           passportCount = state.passportJourneys.size,
           passportKm = state.totalPassportDistanceKm,
+          satelliteProvider = state.satelliteProvider,
           onSelectStyle = { style ->
             viewModel.setMapStyle(style)
             mapController.setMapStyle(style, ext.isDark)
@@ -549,7 +572,9 @@ fun RadarScreen(
         Column(
           modifier = Modifier
             .align(Alignment.BottomCenter)
-            .fillMaxWidth(),
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .imePadding(),
           horizontalAlignment = Alignment.End,
         ) {
           Surface(
@@ -558,8 +583,9 @@ fun RadarScreen(
             color = ext.glassFill,
             modifier = Modifier.padding(end = 12.dp, bottom = 6.dp),
           ) {
+            val satLabel = if (state.satelliteProvider.equals("ESRI", ignoreCase = true)) "Esri (Dev)" else "EOxCloudless"
             Text(
-              text = "© OSM · EOxCloudless",
+              text = if (state.mapStyle == RealMapStyle.SATELLITE_3D) "© OSM · $satLabel" else "© OSM · OpenFreeMap",
               style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
               color = ext.onSurfaceMuted,
               modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -595,6 +621,7 @@ fun RadarScreen(
                         dragAccumulator = 0f
                       }
                     },
+                    onDragStopped = { dragAccumulator = 0f },
                   )
                   .clickable { sheetExpanded = !sheetExpanded }
                   .padding(vertical = 4.dp),
@@ -694,7 +721,7 @@ fun RadarScreen(
                 }
               }
 
-              if (state.nlpSearchSummary != null) {
+              state.nlpSearchSummary?.let { summaryText ->
                 Surface(
                   modifier = Modifier.fillMaxWidth().testTag("nlp_search_summary"),
                   shape = RoundedCornerShape(10.dp),
@@ -703,7 +730,7 @@ fun RadarScreen(
                 ) {
                   Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                      text = state.nlpSearchSummary!!,
+                      text = summaryText,
                       style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                       color = MaterialTheme.colorScheme.primary,
                     )
@@ -1202,19 +1229,15 @@ fun RadarScreen(
         onBack = {
           if (state.activeScenicReplay != null) {
             viewModel.stopScenicReplay()
-            mapController.exitFollowMode(keepSelected = false)
           } else {
             viewModel.exit3DScene(keepSelectedOnMap = false)
-            mapController.exitFollowMode(keepSelected = false)
           }
         },
         onSwitchToAtlas = {
           if (state.activeScenicReplay != null) {
             viewModel.stopScenicReplay()
-            mapController.exitFollowMode(keepSelected = false)
           } else {
             viewModel.exit3DScene(keepSelectedOnMap = true)
-            mapController.exitFollowMode(keepSelected = true)
           }
         },
         onOpenRouteSheet = { viewModel.openAlongTheWay(true) },
@@ -1294,7 +1317,7 @@ fun RadarScreen(
         onLogJourney = viewModel::logSelectedTrainToPassport,
         onLogCustomJourney = viewModel::logCustomJourney,
         isBookmarked = state.selectedTrain?.let { tr ->
-          state.savedBookmarks.any { it.bookmarkKey == "TRAIN:${tr.trainNumber.uppercase()}" }
+          state.savedBookmarks.any { it.bookmarkKey == "TRAIN:${tr.trainNumber.uppercase(java.util.Locale.US)}" }
         } ?: false,
         onToggleBookmark = {
           state.selectedTrain?.let { tr ->
@@ -1344,20 +1367,22 @@ fun RadarScreen(
     )
   }
 
-  if (state.showNearMeSheet && state.nearMeSummary != null) {
-    NearMeBottomSheet(
-      summary = state.nearMeSummary!!,
-      showRegionalNames = state.showRegionalNames,
-      onRadiusChange = viewModel::setNearMeRadius,
-      onSelectTrain = { trainNo ->
-        viewModel.selectTrain(trainNo, lockFollow = true, enter3D = true)
-      },
-      onOpenStation = { code ->
-        viewModel.toggleNearMeSheet(false)
-        onOpenStationBoard(code)
-      },
-      onDismiss = { viewModel.toggleNearMeSheet(false) },
-    )
+  if (state.showNearMeSheet) {
+    state.nearMeSummary?.let { summary ->
+      NearMeBottomSheet(
+        summary = summary,
+        showRegionalNames = state.showRegionalNames,
+        onRadiusChange = viewModel::setNearMeRadius,
+        onSelectTrain = { trainNo ->
+          viewModel.selectTrain(trainNo, lockFollow = true, enter3D = true)
+        },
+        onOpenStation = { code ->
+          viewModel.toggleNearMeSheet(false)
+          onOpenStationBoard(code)
+        },
+        onDismiss = { viewModel.toggleNearMeSheet(false) },
+      )
+    }
   }
 
   if (state.showSettingsSheet) {
@@ -1370,6 +1395,7 @@ fun RadarScreen(
       customApiKeyHint = state.customApiKeyHint,
       hasCustomApiKey = state.hasCustomApiKey,
       apiConfigError = state.apiConfigError,
+      statusMessage = state.statusBannerMessage,
       onSelectLighting = viewModel::setLightingMode,
       onSelectSatelliteProvider = viewModel::setSatelliteProvider,
       onToggleBatterySaver = viewModel::setBatterySaver30Fps,

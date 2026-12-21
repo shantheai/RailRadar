@@ -92,7 +92,7 @@ fun DelayHeatmap(
         ) {
           stats.forEach { day ->
             val cellColor = when {
-              day.onTimePercent >= 88 -> ext.statusOnTime
+              day.onTimePercent >= 85 -> ext.statusOnTime
               day.onTimePercent >= 74 -> ext.statusMinorDelay
               else -> ext.statusDelayed
             }
@@ -122,7 +122,7 @@ fun DelayHeatmap(
               )
               Spacer(Modifier.height(1.dp))
               Text(
-                text = if (day.averageDelayMinutes == 0) "0m" else "+${day.averageDelayMinutes}m",
+                text = if (day.averageDelayMinutes <= 0) "0m" else "+${day.averageDelayMinutes}m",
                 style = MaterialTheme.typography.labelSmall,
                 color = ext.onSurfaceMuted,
               )

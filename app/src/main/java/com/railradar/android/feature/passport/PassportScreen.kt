@@ -49,10 +49,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,15 +65,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.railradar.android.core.designsystem.LocalRailRadarColors
 import com.railradar.android.core.designsystem.StationCodeChip
 import com.railradar.android.core.designsystem.TelemetryHeroStyle
 import com.railradar.android.core.designsystem.TelemetryNumericStyle
 import com.railradar.android.core.share.ShareCardExporter
+import com.railradar.android.domain.model.TrainExceptionType
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 private val DistanceBadges = listOf(
   100 to "100 km Commuter",
@@ -89,13 +98,35 @@ fun PassportScreen(
   val state by viewModel.uiState.collectAsStateWithLifecycle()
   val ext = LocalRailRadarColors.current
   val context = LocalContext.current
-  val dateFormatter = remember { SimpleDateFormat("dd MMM · HH:mm", Locale.US) }
+  val lifecycleOwner = LocalLifecycleOwner.current
+  val coroutineScope = rememberCoroutineScope()
+  val dateFormatter = remember {
+    SimpleDateFormat("dd MMM · HH:mm", Locale.US).apply {
+      timeZone = TimeZone.getTimeZone("Asia/Kolkata")
+    }
+  }
+
+  DisposableEffect(lifecycleOwner, viewModel) {
+    val observer = LifecycleEventObserver { _, event ->
+      when (event) {
+        Lifecycle.Event.ON_START -> viewModel.setGpsTrackingActive(true)
+        Lifecycle.Event.ON_STOP -> viewModel.setGpsTrackingActive(false)
+        else -> Unit
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+      viewModel.setGpsTrackingActive(true)
+    }
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
+      viewModel.setGpsTrackingActive(false)
+    }
+  }
 
   var showTripPicker by remember { mutableStateOf(false) }
   var showManualLogDialog by remember { mutableStateOf(false) }
   var showAlarmPicker by remember { mutableStateOf(false) }
-  var pendingAlarmTrain by remember { mutableStateOf("") }
-  var pendingAlarmStation by remember { mutableStateOf("") }
 
   val locationLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.RequestMultiplePermissions(),
@@ -109,13 +140,9 @@ fun PassportScreen(
     contract = ActivityResultContracts.RequestPermission(),
   ) { granted ->
     if (granted) {
-      if (pendingAlarmTrain.isNotBlank() && pendingAlarmStation.isNotBlank()) {
-        viewModel.createQuickAlarm(pendingAlarmTrain, pendingAlarmStation, 15)
-        pendingAlarmTrain = ""
-        pendingAlarmStation = ""
-      } else {
-        showAlarmPicker = true
-      }
+      showAlarmPicker = true
+    } else {
+      viewModel.onNotificationPermissionDenied()
     }
   }
 
@@ -314,7 +341,7 @@ fun PassportScreen(
               }
               Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("ZONES", style = MaterialTheme.typography.labelSmall, color = ext.onSurfaceMuted)
-                Text("$unlockedZones/14", style = TelemetryHeroStyle, color = MaterialTheme.colorScheme.primary)
+                Text("$unlockedZones/${state.zoneBadges.size}", style = TelemetryHeroStyle, color = MaterialTheme.colorScheme.primary)
               }
               Column(horizontalAlignment = Alignment.End) {
                 Text("SPOTTED", style = MaterialTheme.typography.labelSmall, color = ext.onSurfaceMuted)
@@ -328,12 +355,18 @@ fun PassportScreen(
             ) {
               Button(
                 onClick = {
-                  ShareCardExporter.shareYearByRailPoster(
-                    context = context,
-                    journeys = state.journeys,
-                    stations = state.stations,
-                    zonesUnlocked = unlockedZones,
-                  )
+                  val journeysSnap = state.journeys
+                  val stationsSnap = state.stations
+                  val totalZones = state.zoneBadges.size
+                  coroutineScope.launch(Dispatchers.IO) {
+                    ShareCardExporter.shareYearByRailPoster(
+                      context = context,
+                      journeys = journeysSnap,
+                      stations = stationsSnap,
+                      zonesUnlocked = unlockedZones,
+                      zonesTotal = totalZones,
+                    )
+                  }
                 },
                 modifier = Modifier
                   .weight(1f)
@@ -696,7 +729,13 @@ fun PassportScreen(
     var trainNo by remember { mutableStateOf("") }
     var fromCode by remember { mutableStateOf("NDLS") }
     var toCode by remember { mutableStateOf("MMCT") }
-    var dateLabel by remember { mutableStateOf(SimpleDateFormat("dd MMM yyyy", Locale.US).format(Date())) }
+    var dateLabel by remember {
+      mutableStateOf(
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+          timeZone = TimeZone.getTimeZone("Asia/Kolkata")
+        }.format(Date()),
+      )
+    }
     AlertDialog(
       onDismissRequest = { showManualLogDialog = false },
       title = { Text("Log Past Ride") },
@@ -754,6 +793,9 @@ fun PassportScreen(
   }
 
   if (showTripPicker) {
+    val runnableTrains = remember(state.activeTrains) {
+      state.activeTrains.filter { !it.isNotRunning && it.exceptionType != TrainExceptionType.TERMINATED }
+    }
     ModalBottomSheet(
       onDismissRequest = { showTripPicker = false },
       containerColor = MaterialTheme.colorScheme.surface,
@@ -775,7 +817,7 @@ fun PassportScreen(
           modifier = Modifier.heightIn(max = 360.dp),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          items(state.activeTrains, key = { it.trainNumber }) { train ->
+          items(runnableTrains, key = { it.trainNumber }) { train ->
             Row(
               modifier = Modifier
                 .fillMaxWidth()
@@ -805,6 +847,9 @@ fun PassportScreen(
   }
 
   if (showAlarmPicker) {
+    val runnableTrains = remember(state.activeTrains) {
+      state.activeTrains.filter { !it.isNotRunning && it.exceptionType != TrainExceptionType.TERMINATED }
+    }
     ModalBottomSheet(
       onDismissRequest = { showAlarmPicker = false },
       containerColor = MaterialTheme.colorScheme.surface,
@@ -821,7 +866,7 @@ fun PassportScreen(
           modifier = Modifier.heightIn(max = 360.dp),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          items(state.activeTrains, key = { "qa_${it.trainNumber}" }) { train ->
+          items(runnableTrains, key = { "qa_${it.trainNumber}" }) { train ->
             val targetCode = train.nextStationCode
             Row(
               modifier = Modifier

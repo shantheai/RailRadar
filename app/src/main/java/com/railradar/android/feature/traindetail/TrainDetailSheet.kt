@@ -22,6 +22,8 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -102,6 +104,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TrainDetailSheet(
   train: LiveTrainTelemetry?,
@@ -130,21 +133,22 @@ fun TrainDetailSheet(
   val context = LocalContext.current
   val ext = LocalRailRadarColors.current
   val etaFormatter = remember { ComputeEtaUseCase() }
-  var showAlarmPicker by remember { mutableStateOf(false) }
-  var showCustomLogDialog by remember { mutableStateOf(false) }
-  var showStatsTab by remember { mutableStateOf(false) }
+  val trainKey = train?.trainNumber
+  var showAlarmPicker by remember(trainKey) { mutableStateOf(false) }
+  var showCustomLogDialog by remember(trainKey) { mutableStateOf(false) }
+  var showStatsTab by remember(trainKey) { mutableStateOf(false) }
   var leadMinutes by remember { mutableIntStateOf(15) }
-  var expanded by remember { mutableStateOf(false) }
-  var dragAccumulator by remember { mutableFloatStateOf(0f) }
-  var pendingAlarmHalt by remember { mutableStateOf<StationHalt?>(null) }
+  var expanded by remember(trainKey) { mutableStateOf(false) }
+  var dragAccumulator by remember(trainKey) { mutableFloatStateOf(0f) }
+  var pendingAlarmHalt by remember(trainKey) { mutableStateOf<Pair<String, StationHalt>?>(null) }
 
   val notificationLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.RequestPermission(),
   ) { granted ->
     val pending = pendingAlarmHalt
     pendingAlarmHalt = null
-    if (granted && pending != null) {
-      onScheduleAlarm(pending, leadMinutes)
+    if (granted && pending != null && pending.first == train?.trainNumber) {
+      onScheduleAlarm(pending.second, leadMinutes)
       showAlarmPicker = false
     }
   }
@@ -198,6 +202,7 @@ fun TrainDetailSheet(
                   dragAccumulator = 0f
                 }
               },
+              onDragStopped = { dragAccumulator = 0f },
             )
             .clickable { expanded = !expanded }
             .padding(vertical = 8.dp),
@@ -218,9 +223,9 @@ fun TrainDetailSheet(
           horizontalArrangement = Arrangement.SpaceBetween,
         ) {
           Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
+            FlowRow(
               horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
               Text(
                 text = train.trainNumber,
@@ -318,16 +323,17 @@ fun TrainDetailSheet(
         }
 
         if (train.exceptionType != TrainExceptionType.NONE && train.exceptionSummary.isNotBlank()) {
+          val excColor = if (train.exceptionType.isSevere) ext.statusDelayed else ext.statusMinorDelay
           Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = MaterialTheme.shapes.small,
-            color = ext.statusMinorDelay.copy(alpha = 0.12f),
-            border = BorderStroke(1.dp, ext.statusMinorDelay.copy(alpha = 0.4f)),
+            color = excColor.copy(alpha = 0.12f),
+            border = BorderStroke(1.dp, excColor.copy(alpha = 0.4f)),
           ) {
             Text(
               text = "${train.exceptionType.label}: ${train.exceptionSummary}",
               style = MaterialTheme.typography.bodySmall,
-              color = ext.statusMinorDelay,
+              color = excColor,
               modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             )
           }
@@ -613,45 +619,60 @@ fun TrainDetailSheet(
                   }
                 }
               }
-              upcomingHalts.take(4).forEach { halt ->
-                Row(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable {
-                      val notifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-                          PackageManager.PERMISSION_GRANTED
-                      } else {
-                        true
-                      }
-                      if (notifGranted) {
-                        onScheduleAlarm(halt, leadMinutes)
-                        showAlarmPicker = false
-                      } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        pendingAlarmHalt = halt
-                        notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                      }
-                    }
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                  horizontalArrangement = Arrangement.SpaceBetween,
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
+              Column(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .heightIn(max = 220.dp)
+                  .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                upcomingHalts.forEach { halt ->
                   Row(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .clip(RoundedCornerShape(8.dp))
+                      .clickable {
+                        val notifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                          ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                            PackageManager.PERMISSION_GRANTED
+                        } else {
+                          true
+                        }
+                        if (notifGranted) {
+                          onScheduleAlarm(halt, leadMinutes)
+                          showAlarmPicker = false
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                          pendingAlarmHalt = train.trainNumber to halt
+                          notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                      }
+                      .padding(horizontal = 8.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                   ) {
-                    StationCodeChip(
-                      code = halt.stationCode,
-                      regionalLabel = if (showRegionalNames) halt.regionalName else null,
+                    Row(
+                      modifier = Modifier.weight(1f),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                      StationCodeChip(
+                        code = halt.stationCode,
+                        regionalLabel = if (showRegionalNames) halt.regionalName else null,
+                      )
+                      Text(
+                        text = halt.stationName,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                    Text(
+                      text = "Set alarm",
+                      style = MaterialTheme.typography.labelLarge,
+                      color = MaterialTheme.colorScheme.primary,
+                      modifier = Modifier.padding(start = 8.dp),
                     )
-                    Text(halt.stationName, style = MaterialTheme.typography.bodyMedium)
                   }
-                  Text(
-                    text = "Set alarm",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                  )
                 }
               }
             }
@@ -822,7 +843,7 @@ fun TrainDetailSheet(
 
           Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             detail.halts.forEach { halt ->
-              val isReported = halt.isReported || train.isLiveApiFeed
+              val isReported = halt.isReported
               Row(
                 modifier = Modifier
                   .fillMaxWidth()
@@ -928,13 +949,13 @@ fun TrainDetailSheet(
             } else {
               OutlinedTextField(
                 value = selectedFrom,
-                onValueChange = { selectedFrom = it.uppercase().take(5) },
+                onValueChange = { selectedFrom = it.uppercase(Locale.US).take(5) },
                 label = { Text("Boarding station code") },
                 singleLine = true,
               )
               OutlinedTextField(
                 value = selectedTo,
-                onValueChange = { selectedTo = it.uppercase().take(5) },
+                onValueChange = { selectedTo = it.uppercase(Locale.US).take(5) },
                 label = { Text("Alighting station code") },
                 singleLine = true,
               )

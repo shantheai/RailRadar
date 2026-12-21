@@ -51,7 +51,7 @@ class UnifiedMapController {
     }
   }
 
-  private fun execJs(script: String) {
+  internal fun execJs(script: String) {
     val view = webView
     if (view != null && isReady) {
       view.post { view.evaluateJavascript(script, null) }
@@ -78,7 +78,9 @@ class UnifiedMapController {
   }
 
   fun setAmbientHour(hourFloat: Float) {
-    execJs("window.RailMapEngine && window.RailMapEngine.setAmbientHour($hourFloat);")
+    if (!hourFloat.isFinite()) return
+    val safe = hourFloat.coerceIn(0f, 24f)
+    execJs("window.RailMapEngine && window.RailMapEngine.setAmbientHour($safe);")
   }
 
   fun setPassportVisible(visible: Boolean) {
@@ -94,6 +96,8 @@ class UnifiedMapController {
   }
 
   fun flyToUserLocation(point: GeoPoint, reducedMotion: Boolean = false) {
+    if (!point.latitude.isFinite() || !point.longitude.isFinite()) return
+    if (point.latitude !in -90.0..90.0 || point.longitude !in -180.0..180.0) return
     execJs("window.RailMapEngine && window.RailMapEngine.setUserLocation(${point.latitude}, ${point.longitude});")
     flyToPoint(point, zoom = 14.8, pitch = 56.0, bearing = 0f, reducedMotion = reducedMotion)
   }
@@ -105,8 +109,13 @@ class UnifiedMapController {
     bearing: Float = 0f,
     reducedMotion: Boolean = false,
   ) {
+    if (!point.latitude.isFinite() || !point.longitude.isFinite()) return
+    if (point.latitude !in -90.0..90.0 || point.longitude !in -180.0..180.0) return
+    val safeZoom = if (zoom.isFinite()) zoom.coerceIn(2.0, 20.0) else 14.5
+    val safePitch = if (pitch.isFinite()) pitch.coerceIn(0.0, 85.0) else 58.0
+    val safeBearing = if (bearing.isFinite()) bearing else 0f
     execJs(
-      "window.RailMapEngine && window.RailMapEngine.flyToPoint(${point.latitude}, ${point.longitude}, $zoom, $pitch, $bearing, $reducedMotion);",
+      "window.RailMapEngine && window.RailMapEngine.flyToPoint(${point.latitude}, ${point.longitude}, $safeZoom, $safePitch, $safeBearing, $reducedMotion);",
     )
   }
 
@@ -139,13 +148,15 @@ class UnifiedMapController {
   }
 
   fun setRouteScrubber(ratio: Float?) {
-    val valStr = if (ratio == null) "-1" else ratio.coerceIn(0f, 1f).toString()
+    val valStr = if (ratio == null || !ratio.isFinite()) "-1" else ratio.coerceIn(0f, 1f).toString()
     execJs("window.RailMapEngine && window.RailMapEngine.setRouteScrubber($valStr);")
   }
 
   fun setWeatherEffect(fogDensity: Float, rainIntensity: Float) {
+    val safeFog = if (fogDensity.isFinite()) fogDensity.coerceIn(0f, 1f) else 0f
+    val safeRain = if (rainIntensity.isFinite()) rainIntensity.coerceIn(0f, 1f) else 0f
     execJs(
-      "window.RailMapEngine && window.RailMapEngine.setWeatherEffect(${fogDensity.coerceIn(0f, 1f)}, ${rainIntensity.coerceIn(0f, 1f)});",
+      "window.RailMapEngine && window.RailMapEngine.setWeatherEffect($safeFog, $safeRain);",
     )
   }
 

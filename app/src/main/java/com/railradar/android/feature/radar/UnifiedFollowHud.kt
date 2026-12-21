@@ -16,8 +16,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
@@ -138,8 +140,8 @@ fun UnifiedFollowHud(
   modifier: Modifier = Modifier,
 ) {
   val etaUseCase = remember { ComputeEtaUseCase() }
-  var isPlaying by remember { mutableStateOf(true) }
-  var speedMult by remember { mutableIntStateOf(1) }
+  var isPlaying by remember(replayLandmark?.id) { mutableStateOf(true) }
+  var speedMult by remember(replayLandmark?.id) { mutableIntStateOf(1) }
 
   BackHandler(onBack = onBack)
 
@@ -161,6 +163,7 @@ fun UnifiedFollowHud(
   }
   val freshnessBadgeColor = when (freshness) {
     com.railradar.android.domain.model.TelemetryFreshness.LIVE -> EmeraldOk
+    com.railradar.android.domain.model.TelemetryFreshness.UNAVAILABLE -> Color(0xFFF87171)
     com.railradar.android.domain.model.TelemetryFreshness.STALE -> SignalAmber
     else -> SignalAmber
   }
@@ -463,7 +466,7 @@ fun UnifiedFollowHud(
         }
       }
 
-      if (crossingAlert != null && crossingAlert.distanceKm <= 5.0) {
+      if (!isReplay && crossingAlert != null && crossingAlert.distanceKm <= 5.0) {
         Surface(
           shape = RoundedCornerShape(10.dp),
           color = Color(0xDD1E293B),
@@ -512,7 +515,7 @@ fun UnifiedFollowHud(
               onClick = { onSelectWindowSide(side) },
               shape = RoundedCornerShape(10.dp),
               color = if (active) SignalAmber else Color.Transparent,
-              modifier = Modifier.minimumInteractiveComponentSize().testTag("window_side_${side.name.lowercase()}"),
+              modifier = Modifier.minimumInteractiveComponentSize().testTag("window_side_${side.name.lowercase(Locale.US)}"),
             ) {
               Text(
                 text = if (side == WindowSeatSide.LEFT) "L Seat" else "R Seat",
@@ -533,11 +536,13 @@ fun UnifiedFollowHud(
       border = BorderStroke(1.dp, HudBorder),
       modifier = Modifier
         .align(Alignment.CenterEnd)
-        .padding(end = 10.dp, bottom = 36.dp)
+        .padding(top = 136.dp, bottom = 112.dp, end = 10.dp)
         .testTag("follow_camera_rail"),
     ) {
       Column(
-        modifier = Modifier.padding(vertical = 4.dp, horizontal = 2.dp),
+        modifier = Modifier
+          .padding(vertical = 4.dp, horizontal = 2.dp)
+          .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
       ) {
         FollowCameraAngle.entries.forEach { angle ->
@@ -859,8 +864,10 @@ fun LayerSwitcherPopover(
   onToggleDelay: () -> Unit,
   onOpenSettings: () -> Unit,
   onDismiss: () -> Unit,
+  satelliteProvider: String = "EOX",
   modifier: Modifier = Modifier,
 ) {
+  BackHandler(onBack = onDismiss)
   val ext = LocalRailRadarColors.current
   LiquidGlassSurface(
     shape = RoundedCornerShape(18.dp),
@@ -890,7 +897,7 @@ fun LayerSwitcherPopover(
             shape = RoundedCornerShape(12.dp),
             color = if (selected) MaterialTheme.colorScheme.primary else ext.surfaceElevated,
             border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else ext.glassStroke),
-            modifier = Modifier.weight(1f).heightIn(min = 54.dp).testTag("map_style_${st.name.lowercase()}"),
+            modifier = Modifier.weight(1f).heightIn(min = 54.dp).testTag("map_style_${st.name.lowercase(Locale.US)}"),
           ) {
             Column(
               horizontalAlignment = Alignment.CenterHorizontally,
@@ -918,10 +925,16 @@ fun LayerSwitcherPopover(
         }
       }
       if (currentStyle == RealMapStyle.SATELLITE_3D) {
+        val isEsri = satelliteProvider.equals("ESRI", ignoreCase = true)
+        val satNotice = if (isEsri) {
+          "Dev preview: Esri World Imagery requires a licensed key for public release."
+        } else {
+          "Satellite imagery: Sentinel-2 cloudless by EOxCloudless (CC BY 4.0)."
+        }
         Text(
-          text = "Dev preview: Esri World Imagery requires a licensed key for public release.",
+          text = satNotice,
           style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-          color = ext.statusMinorDelay,
+          color = if (isEsri) ext.statusMinorDelay else ext.onSurfaceMuted,
         )
       }
       HorizontalDivider(color = ext.glassStroke)
@@ -983,10 +996,11 @@ fun NetworkTimeScrubberBar(
   modifier: Modifier = Modifier,
 ) {
   val ext = LocalRailRadarColors.current
-  val displayHour = scrubbedHour ?: remember {
+  val rawHour = scrubbedHour ?: remember {
     val now = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Kolkata"))
     now.hour + now.minute / 60f
   }
+  val displayHour = rawHour.coerceIn(0f, 23.98f)
   val hh = displayHour.toInt().coerceIn(0, 23)
   val mm = ((displayHour - hh) * 60).toInt().coerceIn(0, 59)
   val label = if (scrubbedHour == null) "LIVE IST" else String.format(Locale.US, "%02d:%02d IST", hh, mm)
@@ -1015,7 +1029,7 @@ fun NetworkTimeScrubberBar(
       Slider(
         value = displayHour,
         onValueChange = onScrubHour,
-        valueRange = 0f..23.95f,
+        valueRange = 0f..23.98f,
         colors = SliderDefaults.colors(
           thumbColor = MaterialTheme.colorScheme.primary,
           activeTrackColor = MaterialTheme.colorScheme.primary,
@@ -1088,6 +1102,7 @@ fun TracksideSpotterSheet(
     Column(
       modifier = Modifier
         .fillMaxWidth()
+        .verticalScroll(rememberScrollState())
         .navigationBarsPadding()
         .padding(horizontal = 16.dp, vertical = 8.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),

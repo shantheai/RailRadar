@@ -62,7 +62,7 @@ data class RadarUiState(
   val tracksideSpotter: TracksideSpotterSummary? = null,
   val scrubbedHour: Float? = null,
   val isMapTimePlaying: Boolean = false,
-  val mapTimeSpeedMult: Int = 1,
+  val mapTimeSpeedMult: Int = 60,
   val showTimeScrubber: Boolean = false,
   val showPassportOverlay: Boolean = false,
   val showDelayOverlay: Boolean = false,

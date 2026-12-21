@@ -315,13 +315,6 @@ private fun RailRadarRoot(
                       zoom = 14.5,
                       bearing = landmark.scenicBearing,
                     )
-                    mapController.flyToPoint(
-                      point = GeoPoint(landmark.latitude, landmark.longitude),
-                      zoom = 14.5,
-                      pitch = 62.0,
-                      bearing = landmark.scenicBearing,
-                      reducedMotion = reducedMotion,
-                    )
                   }
                 },
               )

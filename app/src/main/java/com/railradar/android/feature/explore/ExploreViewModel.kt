@@ -74,7 +74,11 @@ class ExploreViewModel(
   private val _uiState = MutableStateFlow(ExploreUiState())
   val uiState: StateFlow<ExploreUiState> = _uiState.asStateFlow()
 
-  private var hydrationInFlight = false
+  private var hydrationJob: kotlinx.coroutines.Job? = null
+  private var photoSearchJob: kotlinx.coroutines.Job? = null
+  private var connectionsJob: kotlinx.coroutines.Job? = null
+  private var isCheckingPnr = false
+  private var isSubmittingGuess = false
 
   init {
     viewModelScope.launch {
@@ -125,7 +129,7 @@ class ExploreViewModel(
   private fun computeDelaySeries(baseAvg: Int, isLive: Boolean): List<Pair<String, Int>> {
     val todayIdx = LocalDate.now(ZoneId.of("Asia/Kolkata")).dayOfWeek.value - 1
     val dayOffsets = listOf(2, -1, 0, 1, 4, 3, -2)
-    val labels = DayOfWeek.entries.map { it.name.take(3).lowercase().replaceFirstChar(Char::uppercase) }
+    val labels = DayOfWeek.entries.map { it.name.take(3).lowercase(java.util.Locale.US).replaceFirstChar(Char::uppercase) }
     return labels.mapIndexed { idx, label ->
       val value = if (isLive && idx == todayIdx) {
         baseAvg
@@ -174,30 +178,25 @@ class ExploreViewModel(
   }
 
   fun hydrateArchiveVisible() {
-    if (hydrationInFlight) return
+    hydrationJob?.cancel()
     val category = _uiState.value.selectedPhotoCategory
     val pending = _uiState.value.photoArchive.filter {
       it.thumbnailUrl.isBlank() && (category == PhotoCategory.ALL || it.category == category)
     }.take(8)
     if (pending.isEmpty()) return
 
-    hydrationInFlight = true
-    viewModelScope.launch {
-      try {
-        for (item in pending) {
-          val hydrated = container.photoClient.hydrateArchiveItem(item)
-          if (hydrated.thumbnailUrl.isNotBlank()) {
-            _uiState.update { state ->
-              state.copy(
-                photoArchive = state.photoArchive.map { existing ->
-                  if (existing.id == hydrated.id) hydrated else existing
-                },
-              )
-            }
+    hydrationJob = viewModelScope.launch {
+      for (item in pending) {
+        val hydrated = container.photoClient.hydrateArchiveItem(item)
+        if (hydrated.thumbnailUrl.isNotBlank()) {
+          _uiState.update { state ->
+            state.copy(
+              photoArchive = state.photoArchive.map { existing ->
+                if (existing.id == hydrated.id) hydrated else existing
+              },
+            )
           }
         }
-      } finally {
-        hydrationInFlight = false
       }
     }
   }
@@ -217,6 +216,7 @@ class ExploreViewModel(
     } else {
       "$raw Indian Railways"
     }
+    photoSearchJob?.cancel()
     _uiState.update {
       it.copy(
         photoSearchQuery = raw,
@@ -224,7 +224,7 @@ class ExploreViewModel(
         photoSearchStatus = null,
       )
     }
-    viewModelScope.launch {
+    photoSearchJob = viewModelScope.launch {
       val fetched = container.photoClient.searchPhotos(enrichedQuery, limit = 10)
       _uiState.update { state ->
         state.copy(
@@ -241,6 +241,7 @@ class ExploreViewModel(
   }
 
   fun clearPhotoSearch() {
+    photoSearchJob?.cancel()
     _uiState.update {
       it.copy(
         photoSearchQuery = "",
@@ -265,15 +266,21 @@ class ExploreViewModel(
   }
 
   fun checkPnr() {
+    if (isCheckingPnr) return
     val input = _uiState.value.pnrInput
     if (input.length != 10) {
       _uiState.update { it.copy(pnrError = "IRCTC PNRs must be exactly 10 digits") }
       return
     }
+    isCheckingPnr = true
     viewModelScope.launch {
-      val result = container.stationRepository.lookupPnr(input)
-      result.onFailure { err ->
-        _uiState.update { it.copy(pnrError = err.message ?: "Invalid 10-digit PNR") }
+      try {
+        val result = container.stationRepository.lookupPnr(input)
+        result.onFailure { err ->
+          _uiState.update { it.copy(pnrError = err.message ?: "Invalid 10-digit PNR") }
+        }
+      } finally {
+        isCheckingPnr = false
       }
     }
   }
@@ -284,8 +291,9 @@ class ExploreViewModel(
   }
 
   fun findConnections() {
+    connectionsJob?.cancel()
     val state = _uiState.value
-    viewModelScope.launch {
+    connectionsJob = viewModelScope.launch {
       val routes = container.stationRepository.getMultiLegItineraries(
         state.tripFromCode,
         state.tripToCode,
@@ -295,29 +303,36 @@ class ExploreViewModel(
   }
 
   fun submitMysteryGuess(option: String) {
+    if (isSubmittingGuess) return
     val challenge = _uiState.value.mysteryChallenge ?: return
+    if (challenge.isSolved || challenge.attemptsUsed >= 4) return
+    isSubmittingGuess = true
     viewModelScope.launch {
-      val updated = container.stationRepository.submitMysteryGuess(challenge.dateKey, option)
-      val feedback = if (updated.isSolved) {
-        "Correct: ${updated.stationCode} (${updated.stationName})"
-      } else {
-        "Not quite — check the zone and elevation clues"
-      }
-      _uiState.update { state ->
-        val updatedPhoto = if (updated.isSolved) {
-          state.mysteryPhoto?.copy(
-            title = "${updated.stationName} (${updated.stationCode})",
-            subtitle = "${updated.zone} Zone",
-            specs = updated.clueElevationAndTrack,
-          )
-        } else {
-          state.mysteryPhoto
+      try {
+        val updated = container.stationRepository.submitMysteryGuess(challenge.dateKey, option)
+        val feedback = when {
+          updated.isSolved -> "Correct: ${updated.stationCode} (${updated.stationName})"
+          updated.attemptsUsed >= 4 -> "Out of guesses — today's station was ${updated.stationCode} (${updated.stationName})"
+          else -> "Not quite — check the zone and elevation clues"
         }
-        state.copy(
-          mysteryChallenge = updated,
-          mysteryPhoto = updatedPhoto,
-          lastMysteryFeedback = feedback,
-        )
+        _uiState.update { state ->
+          val updatedPhoto = if (updated.isSolved || updated.attemptsUsed >= 4) {
+            state.mysteryPhoto?.copy(
+              title = "${updated.stationName} (${updated.stationCode})",
+              subtitle = "${updated.zone} Zone",
+              specs = updated.clueElevationAndTrack,
+            )
+          } else {
+            state.mysteryPhoto
+          }
+          state.copy(
+            mysteryChallenge = updated,
+            mysteryPhoto = updatedPhoto,
+            lastMysteryFeedback = feedback,
+          )
+        }
+      } finally {
+        isSubmittingGuess = false
       }
     }
   }

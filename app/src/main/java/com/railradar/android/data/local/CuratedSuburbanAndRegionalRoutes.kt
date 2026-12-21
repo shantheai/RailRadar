@@ -83,6 +83,15 @@ object CuratedSuburbanAndRegionalRoutes {
       val pts = codes.mapNotNull { stMap[it.uppercase()] }
       if (pts.size < 2 || pts.size != codes.size) return
       var cumKm = 0
+      var dayOffset = 0
+      var prevMin: Int? = null
+      fun parseClockMinutes(hhMm: String): Int? {
+        val parts = hhMm.split(":")
+        if (parts.size != 2) return null
+        val h = parts[0].toIntOrNull() ?: return null
+        val m = parts[1].toIntOrNull() ?: return null
+        return h * 60 + m
+      }
       val halts = pts.mapIndexed { idx, st ->
         if (idx > 0) {
           val prev = pts[idx - 1]
@@ -90,6 +99,20 @@ object CuratedSuburbanAndRegionalRoutes {
             .toInt().coerceAtLeast(4)
         }
         val t = times.getOrElse(idx) { "08:00" to "08:02" }
+        val arrMin = parseClockMinutes(t.first)
+        val depMin = parseClockMinutes(t.second)
+        val primaryMin = arrMin ?: depMin
+        val last = prevMin
+        if (last != null && primaryMin != null && primaryMin < last) {
+          dayOffset += 1
+        }
+        val haltDayOffset = dayOffset
+        prevMin = if (arrMin != null && depMin != null && depMin < arrMin) {
+          dayOffset += 1
+          depMin
+        } else {
+          depMin ?: arrMin ?: prevMin
+        }
         SerializedHalt(
           stationCode = st.code,
           stationName = st.name,
@@ -99,7 +122,7 @@ object CuratedSuburbanAndRegionalRoutes {
           expectedDelayMinutes = delayMin,
           platformNumber = ((idx % st.platformsCount) + 1).toString(),
           distanceKm = cumKm,
-          dayOffset = cumKm / 850,
+          dayOffset = haltDayOffset,
           latitude = st.latitude,
           longitude = st.longitude,
         )

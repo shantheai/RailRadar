@@ -85,13 +85,20 @@
   let currentStyleKey = bootParams.get('style') || 'STREET_ATLAS'; // 'SATELLITE_3D' | 'STREET_ATLAS' | 'TERRAIN_3D'
   let satelliteProvider = (bootParams.get('satProvider') || 'EOX').toUpperCase() === 'ESRI' ? 'ESRI' : 'EOX';
   let isNight = bootParams.has('night') ? bootParams.get('night') === 'true' : false;
-  let ambientHour = bootParams.has('hour') ? (parseFloat(bootParams.get('hour')) || 12.0) : 12.0;
+  let ambientHour = (function () {
+    if (!bootParams.has('hour')) return 12.0;
+    const h = parseFloat(bootParams.get('hour'));
+    return Number.isFinite(h) ? h : 12.0;
+  })();
   let showPassportOverlay = false;
   let showDelayOverlay = false;
   let showRegionalNames = true;
   let isOnline = bootParams.has('online') ? bootParams.get('online') !== 'false' : true;
   let styleReady = false;
   let styleLoadSeq = 0;
+  let pendingDelaysJson = null;
+  let pendingStyleKey = null;
+  let pendingNightFlag = null;
   let lastGoodStyle = null;
   let demDisabledFallback = false;
   let isUserInteracting = false;
@@ -279,32 +286,21 @@
   }
 
   function applyDayNightPaintFast(nightFlag) {
-    if (!map || !styleReady) return false;
+    if (!map || !styleReady || currentStyleKey !== 'SATELLITE_3D') return false;
     try {
       const layers = (map.getStyle() && map.getStyle().layers) || [];
       for (let i = 0; i < layers.length; i++) {
         const layer = layers[i];
         const id = (layer.id || '').toLowerCase();
-        const sl = layer['source-layer'] || '';
         if (id === 'esri-sat-layer') {
           map.setPaintProperty(layer.id, 'raster-brightness-max', nightFlag ? 0.82 : 1.0);
         } else if (id === LYR_BUILDINGS_3D) {
           map.setPaintProperty(layer.id, 'fill-extrusion-color', nightFlag ? '#1E2D45' : '#D2DCE8');
         } else if (id === LYR_CORRIDOR_VERIFIED) {
-          map.setPaintProperty(layer.id, 'line-color', currentStyleKey === 'SATELLITE_3D' ? '#FBBF24' : (nightFlag ? '#64748B' : '#475569'));
+          map.setPaintProperty(layer.id, 'line-color', '#FBBF24');
         } else if (id === LYR_STATIONS_LABEL) {
-          map.setPaintProperty(layer.id, 'text-color', (currentStyleKey === 'SATELLITE_3D' || nightFlag) ? '#F8FAFC' : '#0F172A');
-          map.setPaintProperty(layer.id, 'text-halo-color', (currentStyleKey === 'SATELLITE_3D' || nightFlag) ? '#0A0F1A' : '#FFFFFF');
-        } else if (currentStyleKey !== 'SATELLITE_3D') {
-          if (layer.type === 'background') {
-            map.setPaintProperty(layer.id, 'background-color', nightFlag ? '#0A1220' : '#F1F5F9');
-          } else if (layer.type === 'fill' && (sl === 'water' || id.includes('water'))) {
-            map.setPaintProperty(layer.id, 'fill-color', nightFlag ? '#08182E' : '#A5D8FF');
-          } else if (layer.type === 'symbol' && id.indexOf('rr-') !== 0) {
-            const isWaterTxt = sl === 'water_name' || id.includes('water');
-            map.setPaintProperty(layer.id, 'text-color', nightFlag ? (isWaterTxt ? '#7DD3FC' : '#E2E8F0') : (isWaterTxt ? '#1D4ED8' : '#1E293B'));
-            map.setPaintProperty(layer.id, 'text-halo-color', nightFlag ? '#060C16' : '#FFFFFF');
-          }
+          map.setPaintProperty(layer.id, 'text-color', '#F8FAFC');
+          map.setPaintProperty(layer.id, 'text-halo-color', '#0A0F1A');
         }
       }
       applySkyAndAtmosphere();
@@ -406,6 +402,13 @@
             encoding: 'terrarium',
             attribution: 'Elevation © Mapzen/AWS Terrarium'
           },
+          'terrarium-hs': {
+            type: 'raster-dem',
+            tiles: [AWS_TERRARIUM_TILES],
+            tileSize: 256,
+            maxzoom: 15,
+            encoding: 'terrarium'
+          },
           'openmaptiles': vectorSrc
         },
         layers: [
@@ -424,7 +427,7 @@
           {
             id: 'sat-hillshade',
             type: 'hillshade',
-            source: 'terrarium',
+            source: 'terrarium-hs',
             minzoom: 5,
             paint: {
               'hillshade-exaggeration': 0.35,
@@ -448,6 +451,13 @@
       maxzoom: 15,
       encoding: 'terrarium'
     };
+    baseStyle.sources['terrarium-hs'] = {
+      type: 'raster-dem',
+      tiles: [AWS_TERRARIUM_TILES],
+      tileSize: 256,
+      maxzoom: 15,
+      encoding: 'terrarium'
+    };
 
     if (nightFlag) {
       applyObsidianNightTransform(baseStyle);
@@ -460,7 +470,7 @@
       const hs = {
         id: 'rr-relief-hillshade',
         type: 'hillshade',
-        source: 'terrarium',
+        source: 'terrarium-hs',
         minzoom: 3.5,
         paint: {
           'hillshade-exaggeration': nightFlag ? 0.62 : 0.52,
@@ -487,24 +497,24 @@
       skyColor = '#3B82F6';
       horizonColor = '#DBEAFE';
       fogColor = '#E2E8F0';
-      sunIntensity = 1.65;
-      ambIntensity = 0.95;
+      sunIntensity = 3.2;
+      ambIntensity = 1.9;
       headlightOn = false;
-    } else if ((h >= 5.5 && h < 7.5) || (h >= 16.5 && h < 19.0)) {
+    } else if (!isNight && ((h >= 5.5 && h < 7.5) || (h >= 16.5 && h < 19.0))) {
       // Dawn / Golden Dusk
       skyColor = '#1E293B';
       horizonColor = '#F59E0B';
       fogColor = '#475569';
-      sunIntensity = 1.15;
-      ambIntensity = 0.65;
+      sunIntensity = 2.4;
+      ambIntensity = 1.3;
       headlightOn = true;
     } else {
       // Obsidian Night
       skyColor = '#060A14';
       horizonColor = '#1E293B';
       fogColor = '#0A0F1A';
-      sunIntensity = 0.45;
-      ambIntensity = 0.42;
+      sunIntensity = 1.1;
+      ambIntensity = 0.95;
       headlightOn = true;
     }
     const fogBlend = Math.min(0.95, 0.45 + weatherFogDensity * 0.48);
@@ -525,24 +535,15 @@
       }
     } catch (e) {}
 
-    if (threeScene) {
-      const targetDensity = weatherFogDensity > 0.05
-        ? (0.0012 + weatherFogDensity * 0.0055)
-        : (isNight ? 0.00095 : 0.00045);
-      const sceneFogHex = weatherFogDensity > 0.35
-        ? (isNight ? 0x1E293B : 0xCBD5E1)
-        : (h >= 16.5 && h < 19.0 ? 0x475569 : (isNight ? 0x0A0F1A : 0xDBEAFE));
-      if (!threeScene.fog) {
-        threeScene.fog = new THREE.FogExp2(sceneFogHex, targetDensity);
-      } else {
-        threeScene.fog.color.setHex(sceneFogHex);
-        threeScene.fog.density = targetDensity;
-      }
+    // Note: Do not attach THREE.FogExp2 here because MapLibre packs the full MVP into projectionMatrix,
+    // leaving mvPosition.z equal to local N-S meters rather than camera distance. MapLibre setSky handles fog.
+    if (threeScene && threeScene.fog) {
+      threeScene.fog = null;
     }
 
     if (threeSunLight) threeSunLight.intensity = weatherRainIntensity > 0.3 ? sunIntensity * 0.65 : sunIntensity;
     if (threeAmbientLight) threeAmbientLight.intensity = ambIntensity;
-    if (threeHeadlight) threeHeadlight.intensity = (headlightOn || weatherFogDensity > 0.35 || weatherRainIntensity > 0.3) ? 2.8 : 0.85;
+    if (threeHeadlight) threeHeadlight.intensity = (headlightOn || weatherFogDensity > 0.35 || weatherRainIntensity > 0.3) ? 3.5 : 1.0;
   }
 
   function addOrUpdateSource(id, data) {
@@ -1215,14 +1216,15 @@
         threeCamera = new THREE.Camera();
         threeScene = new THREE.Scene();
 
-        threeAmbientLight = new THREE.AmbientLight(0xFFFFFF, 0.90);
+        threeAmbientLight = new THREE.AmbientLight(0xFFFFFF, 1.8);
         threeScene.add(threeAmbientLight);
 
-        threeSunLight = new THREE.DirectionalLight(0xFFFBEB, 1.55);
+        threeSunLight = new THREE.DirectionalLight(0xFFFBEB, 3.1);
         threeSunLight.position.set(60, 120, 40);
         threeScene.add(threeSunLight);
 
-        threeHeadlight = new THREE.PointLight(0xFEF3C7, 1.4, 80);
+        // Explicit decay = 0 so Three.js r160 physical lighting doesn't kill headlight irradiance at 18 m.
+        threeHeadlight = new THREE.PointLight(0xFEF3C7, 3.0, 90, 0);
         threeHeadlight.position.set(0, 4, 20);
         threeScene.add(threeHeadlight);
 
@@ -1267,6 +1269,9 @@
         threeTrainGroup = null;
         threeOncomingGroup = null;
         threeWorld = null;
+        threeSunLight = null;
+        threeAmbientLight = null;
+        threeHeadlight = null;
         threeScene = null;
         threeCamera = null;
         threeRenderer = null;
@@ -1315,7 +1320,7 @@
         } else if (isFollowActive && followedTrain && !followedTrain.isNotRunning && followedTrain.speedKmh > 0 && dtSec > 0) {
           // B-13: Single clock authority — extrapolate gently off Kotlin's lastUpdateMs without drifting the base anchor
           const anchorMs = followedTrain.lastUpdateMs || nowMs;
-          const sinceUpdateSec = Math.min(0.6, Math.max(0.0, (nowMs - anchorMs) / 1000.0));
+          const sinceUpdateSec = Math.min(3.0, Math.max(0.0, (nowMs - anchorMs) / 1000.0));
           const baseProg = typeof followedTrain.baseProgress === 'number' ? followedTrain.baseProgress : followedTrain.progress;
           const speedMps = (followedTrain.speedKmh / 3.6);
           if (followedTrain.polyline && followedTrain.polyline.length >= 2 && followedCumMeters.length >= 2) {
@@ -1409,9 +1414,13 @@
           for (let i = 0; i < threeWorld.trackSegments.length; i++) {
             const seg = threeWorld.trackSegments[i];
             const distOffset = (i - 12) * SEG_STEP;
-            const sPt = hasPoly
-              ? samplePolylineAtDist(poly, cum, Math.max(0, Math.min(totalPolyM, leadDistM + distOffset)))
-              : null;
+            const targetDist = leadDistM + distOffset;
+            if (hasPoly && (targetDist < 0 || targetDist > totalPolyM)) {
+              seg.visible = false;
+              continue;
+            }
+            seg.visible = true;
+            const sPt = hasPoly ? samplePolylineAtDist(poly, cum, targetDist) : null;
             const lat = sPt ? sPt.lat : offsetLatLon(activeTarget.lat, activeTarget.lon, activeTarget.bearing, distOffset).lat;
             const lon = sPt ? sPt.lon : offsetLatLon(activeTarget.lat, activeTarget.lon, activeTarget.bearing, distOffset).lon;
             const brg = sPt ? sPt.bearing : activeTarget.bearing;
@@ -1429,12 +1438,12 @@
             const showLane = k === 1 ? showExtraTracks : isNearMajor;
             for (let i = 0; i < lane.length; i++) {
               const seg = lane[i];
-              seg.visible = showLane;
-              if (!showLane) continue;
               const distOffset = (i - 6) * SEG_STEP;
-              const basePt = hasPoly
-                ? samplePolylineAtDist(poly, cum, Math.max(0, Math.min(totalPolyM, leadDistM + distOffset)))
-                : null;
+              const targetDist = leadDistM + distOffset;
+              const inBounds = !hasPoly || (targetDist >= 0 && targetDist <= totalPolyM);
+              seg.visible = showLane && inBounds;
+              if (!seg.visible) continue;
+              const basePt = hasPoly ? samplePolylineAtDist(poly, cum, targetDist) : null;
               const bLat = basePt ? basePt.lat : offsetLatLon(activeTarget.lat, activeTarget.lon, activeTarget.bearing, distOffset).lat;
               const bLon = basePt ? basePt.lon : offsetLatLon(activeTarget.lat, activeTarget.lon, activeTarget.bearing, distOffset).lon;
               const bBrg = basePt ? basePt.bearing : activeTarget.bearing;
@@ -1452,12 +1461,11 @@
           const baseAnchorM = Math.floor(leadDistM / Math.max(1, OHE_STEP)) * OHE_STEP;
           for (let i = 0; i < threeWorld.oheMasts.length; i++) {
             const mast = threeWorld.oheMasts[i];
-            mast.visible = !isDieselRoute;
-            if (isDieselRoute) continue;
             const dM = baseAnchorM + (i - 5) * OHE_STEP;
-            const sPt = hasPoly
-              ? samplePolylineAtDist(poly, cum, Math.max(0, Math.min(totalPolyM, dM)))
-              : null;
+            const inBounds = !hasPoly || (dM >= 0 && dM <= totalPolyM);
+            mast.visible = !isDieselRoute && inBounds;
+            if (!mast.visible) continue;
+            const sPt = hasPoly ? samplePolylineAtDist(poly, cum, dM) : null;
             const lat = sPt ? sPt.lat : offsetLatLon(activeTarget.lat, activeTarget.lon, activeTarget.bearing, dM - leadDistM).lat;
             const lon = sPt ? sPt.lon : offsetLatLon(activeTarget.lat, activeTarget.lon, activeTarget.bearing, dM - leadDistM).lon;
             const brg = sPt ? sPt.bearing : activeTarget.bearing;
@@ -1483,11 +1491,20 @@
             if (threeWorld.currentStationCode !== nearStation.code && window.Rail3DTextures) {
               threeWorld.currentStationCode = nearStation.code;
               const bTex = window.Rail3DTextures.getStationBoardTexture(nearStation.code, nearStation.name);
-              threeWorld.boardMesh.material = new THREE.MeshBasicMaterial({ map: bTex });
+              const prevMat = threeWorld.boardMesh.material;
+              if (prevMat && prevMat.isMeshBasicMaterial) {
+                prevMat.map = bTex;
+                if (prevMat.color) prevMat.color.setHex(0xffffff);
+                prevMat.needsUpdate = true;
+              } else {
+                if (prevMat && typeof prevMat.dispose === 'function') prevMat.dispose();
+                threeWorld.boardMesh.material = new THREE.MeshBasicMaterial({ map: bTex });
+              }
             }
             if (lastStationHornCode !== nearStation.code && window.RailAudioEngine && isFollowActive) {
-              lastStationHornCode = nearStation.code;
-              window.RailAudioEngine.playDualToneHorn(isDieselRoute);
+              if (window.RailAudioEngine.playDualToneHorn(isDieselRoute)) {
+                lastStationHornCode = nearStation.code;
+              }
             }
           } else {
             threeWorld.stationGroup.visible = false;
@@ -1496,14 +1513,17 @@
           // Biome-matched foliage flanking the corridor
           const TREE_STEP = 38.0 * visualScale;
           const treeBaseM = Math.floor(leadDistM / Math.max(1, TREE_STEP)) * TREE_STEP;
+          const biomeChanged = threeWorld.currentBiome !== biome;
+          if (biomeChanged) threeWorld.currentBiome = biome;
           for (let i = 0; i < threeWorld.trees.length; i++) {
             const tr = threeWorld.trees[i];
             const side = i % 2 === 0 ? 1 : -1;
             const lateral = side * (12.5 + ((i * 7) % 14)) * visualScale;
             const dM = treeBaseM + ((i >> 1) - 5) * TREE_STEP;
-            const sPt = hasPoly
-              ? samplePolylineAtDist(poly, cum, Math.max(0, Math.min(totalPolyM, dM)))
-              : null;
+            const inBounds = !hasPoly || (dM >= 0 && dM <= totalPolyM);
+            tr.visible = inBounds;
+            if (!inBounds) continue;
+            const sPt = hasPoly ? samplePolylineAtDist(poly, cum, dM) : null;
             const bLat = sPt ? sPt.lat : offsetLatLon(activeTarget.lat, activeTarget.lon, activeTarget.bearing, dM - leadDistM).lat;
             const bLon = sPt ? sPt.lon : offsetLatLon(activeTarget.lat, activeTarget.lon, activeTarget.bearing, dM - leadDistM).lon;
             const bBrg = sPt ? sPt.bearing : activeTarget.bearing;
@@ -1513,7 +1533,7 @@
             tr.position.set((tMerc.x - originMerc.x) / mercScale, tElev - leadElev, (tMerc.y - originMerc.y) / mercScale);
             const treeScale = visualScale * (0.85 + ((i * 13) % 45) / 100.0);
             tr.scale.set(treeScale, treeScale, treeScale);
-            if (window.Rail3DWorld) window.Rail3DWorld.applyBiomeToTree(tr, biome);
+            if (biomeChanged && window.Rail3DWorld) window.Rail3DWorld.applyBiomeToTree(tr, biome);
           }
 
           // Live Monsoon Rain particle streaks driven by Open-Meteo precipitation
@@ -1549,16 +1569,23 @@
               threeOncomingMeshes = buildRakeIntoGroup(threeOncomingGroup, oncomingTrain.rakeType || 'EXPRESS_LHB', 'def', 6);
             }
             threeOncomingGroup.visible = true;
-            const oppBrg = (activeTarget.bearing + 180) % 360;
             if (oncomingTrain.distanceM < 180 && oncomingTrain.distanceM > -20 && lastOncomingHornId !== oncomingTrain.trainNumber) {
-              lastOncomingHornId = oncomingTrain.trainNumber;
-              if (window.RailAudioEngine) window.RailAudioEngine.playDualToneHorn(false);
+              if (window.RailAudioEngine && window.RailAudioEngine.playDualToneHorn(false)) {
+                lastOncomingHornId = oncomingTrain.trainNumber;
+              }
             }
             for (let i = 0; i < threeOncomingMeshes.length; i++) {
               const car = threeOncomingMeshes[i];
               const alongM = oncomingTrain.distanceM + i * 23.0 * visualScale;
-              const basePt = offsetLatLon(activeTarget.lat, activeTarget.lon, activeTarget.bearing, alongM);
-              const sidePt = offsetLatLon(basePt.lat, basePt.lon, (activeTarget.bearing + 90) % 360, 5.4 * visualScale);
+              const targetDist = leadDistM + alongM;
+              const basePt = hasPoly
+                ? samplePolylineAtDist(poly, cum, Math.max(0, Math.min(totalPolyM, targetDist)))
+                : null;
+              const bLat = basePt ? basePt.lat : offsetLatLon(activeTarget.lat, activeTarget.lon, activeTarget.bearing, alongM).lat;
+              const bLon = basePt ? basePt.lon : offsetLatLon(activeTarget.lat, activeTarget.lon, activeTarget.bearing, alongM).lon;
+              const bBrg = basePt ? basePt.bearing : activeTarget.bearing;
+              const oppBrg = (bBrg + 180) % 360;
+              const sidePt = offsetLatLon(bLat, bLon, (bBrg + 90) % 360, 5.4 * visualScale);
               const oElev = queryRealTerrainElevation(sidePt.lon, sidePt.lat);
               const oMerc = maplibregl.MercatorCoordinate.fromLngLat([sidePt.lon, sidePt.lat], oElev);
               car.position.set(
@@ -1611,7 +1638,7 @@
 
   function resolveVariant(target) {
     if (!target) return 'def';
-    if (target.electrification === 'DIESEL_BG') return 'diesel';
+    if (target.electrification === 'DIESEL_BG' || target.electrification === 'NARROW_GAUGE') return 'diesel';
     if (target.rakeType === 'VANDE_BHARAT') {
       const no = parseInt(String(target.trainNumber || '0').replace(/\D/g, ''), 10) || 0;
       return (no % 2 === 1) ? 'saffron' : 'def';
@@ -1907,6 +1934,7 @@
 
     // Long-press "Trackside Spotter" anywhere on the map (touch + desktop contextmenu)
     const canvas = map.getCanvasContainer();
+    let suppressClickTimer = null;
     canvas.addEventListener('touchstart', function (ev) {
       if (!ev.touches || ev.touches.length !== 1) {
         clearTimeout(longPressTimer);
@@ -1920,6 +1948,8 @@
         const rect = canvas.getBoundingClientRect();
         const lngLat = map.unproject([longPressStart.x - rect.left, longPressStart.y - rect.top]);
         suppressClickAfterLongPress = true;
+        clearTimeout(suppressClickTimer);
+        suppressClickTimer = setTimeout(function () { suppressClickAfterLongPress = false; }, 900);
         bridgeCall('onMapLongPress', lngLat.lat, lngLat.lng);
       }, 550);
     }, { passive: true });
@@ -1933,10 +1963,12 @@
       }
     }, { passive: true });
 
-    canvas.addEventListener('touchend', function () {
-      clearTimeout(longPressTimer);
-      longPressStart = null;
-    }, { passive: true });
+    ['touchend', 'touchcancel'].forEach(function (evName) {
+      canvas.addEventListener(evName, function () {
+        clearTimeout(longPressTimer);
+        longPressStart = null;
+      }, { passive: true });
+    });
 
     map.on('contextmenu', function (e) {
       if (e && e.lngLat) {
@@ -1976,7 +2008,7 @@
     }, { passive: true });
 
     // T-1: Resume auto-follow camera smoothly 250 ms after user lifts fingers
-    ['pointerup', 'pointercancel', 'touchend'].forEach(function (evName) {
+    ['pointerup', 'pointercancel', 'touchend', 'touchcancel'].forEach(function (evName) {
       canvas.addEventListener(evName, scheduleInteractionResume, { passive: true });
     });
 
@@ -1985,6 +2017,14 @@
         if (map) map.resize();
       }).observe(document.getElementById('map'));
     }
+
+    if (pendingStyleKey !== null) {
+      const sk = pendingStyleKey;
+      const nf = pendingNightFlag;
+      pendingStyleKey = null;
+      pendingNightFlag = null;
+      window.RailMapEngine.setMapStyle(sk, nf);
+    }
   }
 
   // --- Public Kotlin -> JS Engine API ---
@@ -1992,25 +2032,35 @@
     setMapStyle: async function (styleKey, nightFlag) {
       const nextStyleKey = styleKey || currentStyleKey;
       const nextNight = Boolean(nightFlag);
+      if (!map) {
+        pendingStyleKey = nextStyleKey;
+        pendingNightFlag = nextNight;
+        return;
+      }
       const styleModeChanged = nextStyleKey !== currentStyleKey;
       const nightChanged = nextNight !== isNight;
-      currentStyleKey = nextStyleKey;
-      isNight = nextNight;
-      if (!map) return;
       if (!styleModeChanged && !nightChanged && styleReady) {
         applySkyAndAtmosphere();
         return;
       }
-      // M-7: When staying inside the same mode, update day/night paint properties directly without rebuilding the whole style
+      if (styleModeChanged) {
+        sourceErrorCounts = {};
+        reportedSourceErrors = {};
+        demDisabledFallback = false;
+      }
+      // M-7: When staying inside SATELLITE_3D, update day/night paint properties directly without rebuilding the whole style
       if (!styleModeChanged && nightChanged && styleReady) {
-        if (applyDayNightPaintFast(isNight)) {
+        if (applyDayNightPaintFast(nextNight)) {
+          isNight = nextNight;
           return;
         }
       }
       const seq = ++styleLoadSeq;
       try {
-        const nextStyle = await composeStyle(currentStyleKey, isNight);
+        const nextStyle = await composeStyle(nextStyleKey, nextNight);
         if (seq !== styleLoadSeq) return;
+        currentStyleKey = nextStyleKey;
+        isNight = nextNight;
         styleReady = false;
         map.setStyle(nextStyle, { diff: false });
       } catch (err) {
@@ -2022,6 +2072,9 @@
       const next = String(provider || 'EOX').toUpperCase() === 'ESRI' ? 'ESRI' : 'EOX';
       if (next === satelliteProvider) return;
       satelliteProvider = next;
+      sourceErrorCounts = {};
+      reportedSourceErrors = {};
+      demDisabledFallback = false;
       if (map && currentStyleKey === 'SATELLITE_3D') {
         const seq = ++styleLoadSeq;
         try {
@@ -2083,6 +2136,11 @@
             }
           }
         }
+        if (pendingDelaysJson) {
+          const queued = pendingDelaysJson;
+          pendingDelaysJson = null;
+          window.RailMapEngine.setStationDelays(queued);
+        }
         if (map && styleReady) addOrUpdateSource(SRC_STATIONS, stationsGeoJson);
       } catch (e) { console.warn('setStations err', e); }
     },
@@ -2090,7 +2148,10 @@
     // V-8: Fast in-place avgDelay update without re-parsing station coordinates or resetting board cache
     setStationDelays: function (jsonStr) {
       try {
-        if (!stationsGeoJson || !Array.isArray(stationsGeoJson.features)) return;
+        if (!stationsGeoJson || !Array.isArray(stationsGeoJson.features)) {
+          pendingDelaysJson = jsonStr;
+          return;
+        }
         const mapObj = typeof jsonStr === 'string' ? JSON.parse(jsonStr) : jsonStr;
         if (!mapObj) return;
         let dirty = false;
@@ -2210,8 +2271,21 @@
 
     updateFollowedTrain: function (payloadJson) {
       try {
+        if (payloadJson === null || payloadJson === undefined || payloadJson === 'null') {
+          followedTrain = null;
+          followedCumMeters = [];
+          oncomingTrain = null;
+          if (map) map.triggerRepaint();
+          return;
+        }
         const p = typeof payloadJson === 'string' ? JSON.parse(payloadJson) : payloadJson;
-        if (!p) return;
+        if (!p) {
+          followedTrain = null;
+          followedCumMeters = [];
+          oncomingTrain = null;
+          if (map) map.triggerRepaint();
+          return;
+        }
         const rawPoly = Array.isArray(p.polyline) ? p.polyline : [];
         const isSameTrain = followedTrain && followedTrain.trainNumber === p.trainNumber;
         // N-5: Keep previously cached polyline when omitted for the same train
@@ -2379,8 +2453,9 @@
         isReplayActive = true;
         isFollowActive = false;
         isUserInteracting = false;
+        scrubberRatio = null;
+        oncomingTrain = null;
         followCamMode = 'TAIL';
-        startFollowCameraLoop();
 
         // Highlight replay track on map
         selectedRouteGeoJson = {
@@ -2400,16 +2475,16 @@
         if (currentStyleKey !== 'SATELLITE_3D') {
           window.RailMapEngine.setMapStyle('SATELLITE_3D', isNight);
         }
+        if (window.RailAudioEngine) {
+          window.RailAudioEngine.setMuted(soundMuted);
+          if (!soundMuted) window.RailAudioEngine.start();
+        }
         const start = samplePolylineAtDist(replayTrack, replayCumMeters, 0);
         if (start && map) {
-          map.flyTo({
-            center: [start.lon, start.lat],
-            zoom: 16.0,
-            pitch: 66,
-            bearing: start.bearing,
-            duration: 900
-          });
+          updateFollowCamera(start, 0, true);
+          map.triggerRepaint();
         }
+        startFollowCameraLoop();
         bridgeCall('onPassingPlace', title || 'Scenic Corridor', '');
       } catch (e) { console.warn('startScenicReplay err', e); }
     },
@@ -2417,6 +2492,11 @@
     flyToIndiaOverview: function (reducedMotion) {
       isFollowActive = false;
       isReplayActive = false;
+      isUserInteracting = false;
+      scrubberRatio = null;
+      oncomingTrain = null;
+      stopFollowCameraLoop();
+      if (window.RailAudioEngine) window.RailAudioEngine.stop();
       if (!map) return;
       map.flyTo({
         center: [79.0882, 21.1458],
@@ -2430,12 +2510,20 @@
     flyToPoint: function (lat, lon, zoom, pitch, bearing, reducedMotion) {
       isFollowActive = false;
       isReplayActive = false;
+      isUserInteracting = false;
+      scrubberRatio = null;
+      oncomingTrain = null;
+      stopFollowCameraLoop();
+      if (window.RailAudioEngine) window.RailAudioEngine.stop();
       if (!map) return;
+      const parsedZoom = Number(zoom);
+      const parsedPitch = Number(pitch);
+      const parsedBearing = Number(bearing);
       map.flyTo({
         center: [lon, lat],
-        zoom: zoom || 14.5,
-        pitch: typeof pitch === 'number' ? pitch : 58,
-        bearing: bearing || 0,
+        zoom: Number.isFinite(parsedZoom) ? parsedZoom : 14.5,
+        pitch: Number.isFinite(parsedPitch) ? parsedPitch : 58,
+        bearing: Number.isFinite(parsedBearing) ? parsedBearing : 0,
         duration: reducedMotion ? 0 : 650
       });
     },
@@ -2452,7 +2540,8 @@
     },
 
     setAttributionOffset: function (bottomPx) {
-      const safe = Math.max(8, Math.min(320, Number(bottomPx) || 96));
+      const parsedPx = Number(bottomPx);
+      const safe = Math.max(8, Math.min(320, Number.isFinite(parsedPx) ? parsedPx : 96));
       document.documentElement.style.setProperty('--rr-attrib-bottom', safe + 'px');
     },
 

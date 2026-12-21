@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -45,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +73,9 @@ import com.railradar.android.domain.model.PnrLookupSource
 import com.railradar.android.domain.model.RailwayLandmark
 import com.railradar.android.domain.model.StationInfo
 import com.railradar.android.feature.radar.PhotoSpecsDialog
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,6 +88,7 @@ fun ExploreScreen(
   val state by viewModel.uiState.collectAsStateWithLifecycle()
   val ext = LocalRailRadarColors.current
   val context = LocalContext.current
+  val coroutineScope = rememberCoroutineScope()
   var stationPickerTarget by remember { mutableStateOf<String?>(null) }
 
   Column(
@@ -859,11 +865,12 @@ fun ExploreScreen(
                     color = ext.onSurfaceMuted,
                   )
 
+                  val mysteryExhausted = challenge.isSolved || challenge.attemptsUsed >= 4
                   Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     challenge.options.forEach { option ->
                       OutlinedButton(
                         onClick = { viewModel.submitMysteryGuess(option) },
-                        enabled = !challenge.isSolved,
+                        enabled = !mysteryExhausted,
                         modifier = Modifier
                           .fillMaxWidth()
                           .heightIn(min = 48.dp),
@@ -874,10 +881,10 @@ fun ExploreScreen(
                   }
 
                   val statusLine = state.lastMysteryFeedback
-                    ?: if (challenge.isSolved) {
-                      "Solved today: ${challenge.stationCode} · ${challenge.stationName}"
-                    } else {
-                      null
+                    ?: when {
+                      challenge.isSolved -> "Solved today: ${challenge.stationCode} · ${challenge.stationName}"
+                      challenge.attemptsUsed >= 4 -> "Out of guesses — today's station was ${challenge.stationCode} · ${challenge.stationName}"
+                      else -> null
                     }
                   if (statusLine != null) {
                     Text(
@@ -889,13 +896,15 @@ fun ExploreScreen(
 
                   OutlinedButton(
                     onClick = {
-                      ShareCardExporter.shareMysteryTicket(
-                        context = context,
-                        dateKey = challenge.dateKey,
-                        attemptsUsed = challenge.attemptsUsed,
-                        streak = state.mysteryStreak,
-                        solved = challenge.isSolved,
-                      )
+                      coroutineScope.launch(Dispatchers.IO) {
+                        ShareCardExporter.shareMysteryTicket(
+                          context = context,
+                          dateKey = challenge.dateKey,
+                          attemptsUsed = challenge.attemptsUsed,
+                          streak = state.mysteryStreak,
+                          solved = challenge.isSolved,
+                        )
+                      }
                     },
                     modifier = Modifier
                       .fillMaxWidth()
@@ -923,9 +932,11 @@ fun ExploreScreen(
   }
 
   stationPickerTarget?.let { target ->
+    val oppositeCode = if (target == "FROM") state.tripToCode else state.tripFromCode
     StationPickerSheet(
       title = if (target == "FROM") "Select Origin Station" else "Select Destination Station",
       stations = state.stations,
+      excludedCode = oppositeCode,
       onSelect = { st ->
         if (target == "FROM") {
           viewModel.setTripEndpoints(st.code, state.tripToCode)
@@ -944,20 +955,24 @@ fun ExploreScreen(
 private fun StationPickerSheet(
   title: String,
   stations: List<StationInfo>,
+  excludedCode: String,
   onSelect: (StationInfo) -> Unit,
   onDismiss: () -> Unit,
 ) {
   var query by remember { mutableStateOf("") }
   val ext = LocalRailRadarColors.current
-  val filtered = remember(stations, query) {
+  val available = remember(stations, excludedCode) {
+    stations.filterNot { it.code.equals(excludedCode, ignoreCase = true) }
+  }
+  val filtered = remember(available, query) {
     if (query.isBlank()) {
-      stations
+      available
     } else {
-      val q = query.trim()
-      stations.filter {
-        it.code.contains(q, ignoreCase = true) ||
-          it.name.contains(q, ignoreCase = true) ||
-          it.state.contains(q, ignoreCase = true)
+      val q = query.trim().lowercase(Locale.US)
+      available.filter {
+        it.code.lowercase(Locale.US).contains(q) ||
+          it.name.lowercase(Locale.US).contains(q) ||
+          it.state.lowercase(Locale.US).contains(q)
       }
     }
   }
@@ -970,6 +985,7 @@ private fun StationPickerSheet(
       modifier = Modifier
         .fillMaxWidth()
         .navigationBarsPadding()
+        .imePadding()
         .padding(horizontal = 16.dp, vertical = 8.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -977,29 +993,38 @@ private fun StationPickerSheet(
       OutlinedTextField(
         value = query,
         onValueChange = { query = it },
-        placeholder = { Text("Search ${stations.size} stations...") },
+        placeholder = { Text("Search ${available.size} stations...") },
         leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
       )
-      LazyColumn(
-        modifier = Modifier.heightIn(max = 380.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        items(filtered, key = { it.code }) { station ->
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .clip(RoundedCornerShape(8.dp))
-              .clickable { onSelect(station) }
-              .padding(horizontal = 10.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-          ) {
-            StationCodeChip(code = station.code)
-            Column(modifier = Modifier.weight(1f)) {
-              Text(station.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-              Text("${station.zone} · ${station.state}", style = MaterialTheme.typography.labelSmall, color = ext.onSurfaceMuted)
+      if (filtered.isEmpty()) {
+        Text(
+          text = "No matching stations found for \"${query.trim()}\".",
+          style = MaterialTheme.typography.bodySmall,
+          color = ext.onSurfaceMuted,
+          modifier = Modifier.padding(vertical = 16.dp),
+        )
+      } else {
+        LazyColumn(
+          modifier = Modifier.heightIn(max = 380.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          items(filtered, key = { it.code }) { station ->
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { onSelect(station) }
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              StationCodeChip(code = station.code)
+              Column(modifier = Modifier.weight(1f)) {
+                Text(station.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${station.zone} · ${station.state}", style = MaterialTheme.typography.labelSmall, color = ext.onSurfaceMuted)
+              }
             }
           }
         }

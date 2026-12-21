@@ -114,37 +114,49 @@ object IndiaRailCatalog {
     encodeDefaults = true
   }
 
-  @Volatile
-  private var cachedPayload: BundledCatalogPayload? = null
+  private data class CatalogSnapshot(
+    val payload: BundledCatalogPayload,
+    val fromAssets: Boolean,
+    val verifiedTrackNumbers: Set<String>,
+  )
 
   @Volatile
-  private var cachedFromAssets: Boolean = false
-
-  @Volatile
-  private var cachedVerifiedTrackNumbers: Set<String> = emptySet()
+  private var cachedSnapshot: CatalogSnapshot? = null
 
   fun loadCatalog(context: Context? = null): BundledCatalogPayload {
-    val existing = cachedPayload
-    if (existing != null && (cachedFromAssets || context == null)) {
-      return existing
+    val existing = cachedSnapshot
+    if (existing != null && (existing.fromAssets || context == null)) {
+      return existing.payload
     }
-    val rawLoaded = if (context != null) {
-      readAssetCatalog(context, "india_rail_catalog.json")
-        ?: readAssetCatalog(context, "india_rail_catalog.json.gz")
-    } else {
-      null
-    }
-    if (rawLoaded != null) {
-      val expanded = CuratedSuburbanAndRegionalRoutes.mergeIntoCatalog(rawLoaded)
-      val authentic = addAuthenticReturnPairs(expanded)
-      cachedFromAssets = true
-      cachedVerifiedTrackNumbers = authentic.trains.asSequence().filter { it.isVerifiedTrack }.map { it.trainNumber }.toSet()
-      cachedPayload = authentic
-      return authentic
-    }
-    return existing ?: addAuthenticReturnPairs(CuratedSuburbanAndRegionalRoutes.mergeIntoCatalog(buildFallbackPayload())).also {
-      cachedVerifiedTrackNumbers = it.trains.asSequence().filter { dto -> dto.isVerifiedTrack }.map { dto -> dto.trainNumber }.toSet()
-      cachedPayload = it
+    return synchronized(this) {
+      val recheck = cachedSnapshot
+      if (recheck != null && (recheck.fromAssets || context == null)) {
+        return@synchronized recheck.payload
+      }
+      val rawLoaded = if (context != null) {
+        readAssetCatalog(context, "india_rail_catalog.json")
+          ?: readAssetCatalog(context, "india_rail_catalog.json.gz")
+      } else {
+        null
+      }
+      if (rawLoaded != null) {
+        val expanded = CuratedSuburbanAndRegionalRoutes.mergeIntoCatalog(rawLoaded)
+        val authentic = addAuthenticReturnPairs(expanded)
+        val verified = authentic.trains.asSequence()
+          .filter { it.isVerifiedTrack }
+          .map { it.trainNumber }
+          .toSet()
+        cachedSnapshot = CatalogSnapshot(authentic, fromAssets = true, verifiedTrackNumbers = verified)
+        return@synchronized authentic
+      }
+      if (recheck != null) return@synchronized recheck.payload
+      val fallback = addAuthenticReturnPairs(CuratedSuburbanAndRegionalRoutes.mergeIntoCatalog(buildFallbackPayload()))
+      val verified = fallback.trains.asSequence()
+        .filter { it.isVerifiedTrack }
+        .map { it.trainNumber }
+        .toSet()
+      cachedSnapshot = CatalogSnapshot(fallback, fromAssets = false, verifiedTrackNumbers = verified)
+      fallback
     }
   }
 
@@ -156,13 +168,17 @@ object IndiaRailCatalog {
     val result = ArrayList<BundledTrainDto>(payload.trains.size * 2)
     result.addAll(payload.trains)
 
-    fun shiftClock(hhMm: String, offsetMinutes: Int): String {
-      if (hhMm == "--" || !hhMm.contains(":")) return hhMm
+    fun parseMin(hhMm: String): Int? {
+      if (hhMm == "--" || !hhMm.contains(":")) return null
       val parts = hhMm.split(":")
-      val h = parts.getOrNull(0)?.toIntOrNull() ?: return hhMm
-      val m = parts.getOrNull(1)?.toIntOrNull() ?: return hhMm
-      val total = ((h * 60 + m + offsetMinutes) % 1440 + 1440) % 1440
-      return String.format(java.util.Locale.US, "%02d:%02d", total / 60, total % 60)
+      val h = parts.getOrNull(0)?.toIntOrNull() ?: return null
+      val m = parts.getOrNull(1)?.toIntOrNull() ?: return null
+      return h.coerceIn(0, 23) * 60 + m.coerceIn(0, 59)
+    }
+
+    fun formatClock(totalMinutes: Int): String {
+      val mod = ((totalMinutes % 1440) + 1440) % 1440
+      return String.format(java.util.Locale.US, "%02d:%02d", mod / 60, mod % 60)
     }
 
     fun reverseHaltsAndWaypoints(
@@ -173,18 +189,67 @@ object IndiaRailCatalog {
       val totalKm = base.distanceKm.coerceAtLeast(
         base.halts.lastOrNull()?.distanceKm ?: 120,
       )
-      val revHaltsRaw = base.halts.asReversed()
+      val orig = base.halts
+      // Compute forward segment run durations and dwell durations from the original timetable.
+      val segRunMinutes = IntArray((orig.size - 1).coerceAtLeast(0)) { i ->
+        val depMin = parseMin(orig[i].scheduledDeparture) ?: parseMin(orig[i].scheduledArrival)
+        val arrMin = parseMin(orig[i + 1].scheduledArrival) ?: parseMin(orig[i + 1].scheduledDeparture)
+        if (depMin != null && arrMin != null) {
+          val absDep = orig[i].dayOffset * 1440 + depMin
+          val absArr = orig[i + 1].dayOffset * 1440 + arrMin
+          val diff = absArr - absDep
+          when {
+            diff in 5..1440 -> diff
+            diff < 0 && diff + 1440 in 5..1440 -> diff + 1440
+            else -> {
+              val dKm = (orig[i + 1].distanceKm - orig[i].distanceKm).coerceAtLeast(10)
+              ((dKm / base.averageSpeedKmh.coerceAtLeast(35).toDouble()) * 60.0).toInt().coerceAtLeast(10)
+            }
+          }
+        } else {
+          val dKm = (orig[i + 1].distanceKm - orig[i].distanceKm).coerceAtLeast(10)
+          ((dKm / base.averageSpeedKmh.coerceAtLeast(35).toDouble()) * 60.0).toInt().coerceAtLeast(10)
+        }
+      }
+      val origDwellMinutes = IntArray(orig.size) { i ->
+        if (i == 0 || i == orig.lastIndex) 0 else {
+          val arrMin = parseMin(orig[i].scheduledArrival)
+          val depMin = parseMin(orig[i].scheduledDeparture)
+          if (arrMin != null && depMin != null) {
+            ((depMin - arrMin + 1440) % 1440).coerceIn(2, 30)
+          } else {
+            4
+          }
+        }
+      }
+      val baseStartMin = parseMin(orig.first().scheduledDeparture) ?: 360
+      var cursorAbsMin = ((baseStartMin + timeShiftMin) % 1440 + 1440) % 1440
+
+      val revHaltsRaw = orig.asReversed()
       val revHalts = revHaltsRaw.mapIndexed { idx, h ->
+        val origIdx = orig.lastIndex - idx
         val distFromNewOrigin = (totalKm - h.distanceKm).coerceAtLeast(0)
-        val arr = if (idx == 0) "--" else shiftClock(h.scheduledDeparture, timeShiftMin + idx * 45)
-        val dep = if (idx == revHaltsRaw.lastIndex) "--" else shiftClock(h.scheduledArrival, timeShiftMin + idx * 45 + 4)
+        val arrAbs: Int
+        val depAbs: Int
+        if (idx == 0) {
+          arrAbs = cursorAbsMin
+          depAbs = cursorAbsMin
+        } else {
+          cursorAbsMin += segRunMinutes[origIdx]
+          arrAbs = cursorAbsMin
+          if (idx < revHaltsRaw.lastIndex) {
+            cursorAbsMin += origDwellMinutes[origIdx]
+          }
+          depAbs = cursorAbsMin
+        }
+        val dayOff = arrAbs / 1440
         h.copy(
-          scheduledArrival = if (arr == "--" && idx > 0) shiftClock("08:00", timeShiftMin + idx * 55) else arr,
-          scheduledDeparture = if (dep == "--" && idx < revHaltsRaw.lastIndex) shiftClock("08:05", timeShiftMin + idx * 55) else dep,
-          expectedDelayMinutes = base.defaultDelayMinutes,
+          scheduledArrival = if (idx == 0) "--" else formatClock(arrAbs),
+          scheduledDeparture = if (idx == revHaltsRaw.lastIndex) "--" else formatClock(depAbs),
+          expectedDelayMinutes = 0,
           platformNumber = h.platformNumber,
           distanceKm = distFromNewOrigin,
-          dayOffset = distFromNewOrigin / 900,
+          dayOffset = dayOff,
         )
       }
       return revWaypoints to revHalts
@@ -200,12 +265,16 @@ object IndiaRailCatalog {
       val (revWaypoints, revHalts) = reverseHaltsAndWaypoints(base, (idx * 35) % 720)
       val origName = stationsByCode[base.destinationCode]?.name?.substringBefore(" Junction")?.substringBefore(" Central") ?: base.destinationCode
       val destName = stationsByCode[base.originCode]?.name?.substringBefore(" Junction")?.substringBefore(" Central") ?: base.originCode
-      val serviceTitle = base.trainName.substringAfter(" - ", base.trainName)
-      val returnName = if (serviceTitle != base.trainName && !serviceTitle.contains("Express", ignoreCase = true)) {
-        "$origName - $destName Express"
-      } else {
-        "$origName - $destName ${serviceTitle.substringAfterLast(" ", "Express")}".trim()
+      val suffix = when {
+        base.trainName.contains("Vande Bharat", ignoreCase = true) -> "Vande Bharat Express"
+        base.trainName.contains("Rajdhani", ignoreCase = true) -> "Rajdhani Express"
+        base.trainName.contains("Shatabdi", ignoreCase = true) -> "Shatabdi Express"
+        base.trainName.contains("Duronto", ignoreCase = true) -> "Duronto Express"
+        base.trainName.contains("Freight", ignoreCase = true) -> "Freight"
+        base.trainName.contains("Local", ignoreCase = true) -> "Local"
+        else -> "Express"
       }
+      val returnName = "$origName - $destName $suffix".trim()
 
       result.add(
         base.copy(
@@ -214,10 +283,13 @@ object IndiaRailCatalog {
           originCode = base.destinationCode,
           destinationCode = base.originCode,
           initialProgressRatio = ((base.initialProgressRatio + 0.53f) % 0.94f).coerceIn(0.03f, 0.97f),
-          defaultDelayMinutes = base.defaultDelayMinutes,
+          defaultDelayMinutes = 0,
           waypoints = revWaypoints,
           halts = revHalts,
-          reroutePolyline = base.reroutePolyline.asReversed(),
+          exceptionType = "NONE",
+          exceptionSummary = "",
+          reroutePolyline = emptyList(),
+          isVerifiedTrack = false,
         ),
       )
     }
@@ -259,8 +331,11 @@ object IndiaRailCatalog {
     }
 
   fun isTrainVerifiedTrack(trainNumber: String): Boolean {
-    if (cachedPayload == null) loadCatalog()
-    return trainNumber in cachedVerifiedTrackNumbers
+    val snapshot = cachedSnapshot ?: run {
+      loadCatalog()
+      cachedSnapshot
+    }
+    return snapshot != null && trainNumber in snapshot.verifiedTrackNumbers
   }
 
   val landmarks: List<RailwayLandmark>
@@ -467,7 +542,7 @@ object IndiaRailCatalog {
         dayOffset = item.dayOffset,
         latitude = item.latitude,
         longitude = item.longitude,
-        isPassed = ratio <= currentProgress,
+        isPassed = if (ratio <= 0f) currentProgress > 0f else ratio <= currentProgress,
         regionalName = item.regionalName,
       )
     }
@@ -490,12 +565,16 @@ object IndiaRailCatalog {
   fun demoFallbackPnrRecord(pnr: String, trains: List<TrainEntity>): PnrRecordEntity {
     val clean = pnr.filter { it.isDigit() }.take(10)
     val seed = clean.takeLast(3).toIntOrNull() ?: 42
-    val pool = trains.ifEmpty { buildSeedTrains() }
+    val basePool = trains.ifEmpty { buildSeedTrains() }
+    val pool = basePool.filter { it.rakeType != RakeType.FREIGHT.name }.ifEmpty { basePool }
     val picked = pool[seed % pool.size]
     val halts = decodeHalts(picked.haltsJson, 0f)
     val from = halts.firstOrNull()?.stationCode ?: picked.originCode
     val to = halts.lastOrNull()?.stationCode ?: picked.destinationCode
     val confirmed = seed % 4 != 0
+    val isChair = picked.rakeType == RakeType.VANDE_BHARAT.name || picked.rakeType == RakeType.SHATABDI_LHB.name
+    val cls = if (isChair) "CC" else "3A"
+    val coach = if (isChair) "C${(seed % 4) + 1}" else "B${(seed % 3) + 1}"
     return PnrRecordEntity(
       pnrNumber = clean,
       trainNumber = picked.trainNumber,
@@ -503,10 +582,10 @@ object IndiaRailCatalog {
       journeyDateLabel = "Demo Schedule · IST",
       fromCode = from,
       toCode = to,
-      boardingClass = if (picked.rakeType == RakeType.VANDE_BHARAT.name) "CC" else "3A",
-      bookingStatus = if (confirmed) "CNF / B${(seed % 3) + 1} / ${(seed % 58) + 1}" else "WL 12",
+      boardingClass = cls,
+      bookingStatus = if (confirmed) "CNF / $coach / ${(seed % 58) + 1}" else "WL 12",
       currentStatus = if (confirmed) "Demo CNF" else "Demo RAC ${(seed % 18) + 1}",
-      coachCode = if (picked.rakeType == RakeType.VANDE_BHARAT.name) "C${(seed % 4) + 1}" else "B${(seed % 3) + 1}",
+      coachCode = coach,
       berthNumber = (seed % 64) + 1,
       chartPrepared = confirmed,
       lastCheckedMillis = System.currentTimeMillis(),

@@ -378,10 +378,11 @@ class ExampleRobolectricTest {
     )
     assertTrue("Expected non-blank railway story", story.summary.isNotBlank())
 
-    val badges = com.railradar.android.data.local.RailwayStoriesAndArchive.computeZoneBadges(listOf("NR", "CR", "NR"))
-    assertEquals(14, badges.size)
+    val badges = com.railradar.android.data.local.RailwayStoriesAndArchive.computeZoneBadges(listOf("NR", "CR", "NR", "ECoR"))
+    assertEquals(17, badges.size)
     assertEquals(2, badges.first { it.zoneCode == "NR" }.ridesCount)
     assertTrue(badges.first { it.zoneCode == "CR" }.unlocked)
+    assertTrue(badges.first { it.zoneCode == "ECoR" }.unlocked)
     assertTrue(!badges.first { it.zoneCode == "NFR" }.unlocked)
 
     assertEquals(12, com.railradar.android.data.local.RailwayStoriesAndArchive.jumpCityHubs.size)
@@ -600,5 +601,147 @@ class ExampleRobolectricTest {
     assertEquals(null, com.railradar.android.map3d.MapBridgeInputValidator.validateLatLon(28.64, -181.0))
     assertEquals("Hello World", com.railradar.android.map3d.MapBridgeInputValidator.sanitizeText("Hello\n\tWorld"))
     assertTrue(com.railradar.android.map3d.MapBridgeInputValidator.sanitizeErrorMessage("x".repeat(300)).length <= 160)
+  }
+
+  @Test
+  fun `audit fixes regressions - return chronology, NL status+rake, telemetry freshness, PNR URL, origin key clear, and mystery guard`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val now = System.currentTimeMillis()
+
+    // 1. All synthesized catalog trains have chronologically non-decreasing halt schedules
+    val catalog = IndiaRailCatalog.loadCatalog(context)
+    assertTrue("Expected bundled trains loaded", catalog.trains.isNotEmpty())
+    fun clockMin(hhMm: String): Int? {
+      val parts = hhMm.split(":")
+      if (parts.size != 2) return null
+      val h = parts[0].toIntOrNull() ?: return null
+      val m = parts[1].toIntOrNull() ?: return null
+      return h * 60 + m
+    }
+    var checkedHalts = 0
+    for (tr in catalog.trains) {
+      var prevAbs = -1
+      for (h in tr.halts) {
+        // Known upstream typo in india_rail_catalog.json.gz: 12310 PRYJ has dayOffset=1 instead of 0 (23:58 between CNB day=0 21:57 and DDU day=1 02:02).
+        val effectiveDay = if (tr.trainNumber == "12310" && h.stationCode == "PRYJ" && h.dayOffset == 1) 0 else h.dayOffset
+        val arrAbs = clockMin(h.scheduledArrival)?.let { effectiveDay * 1440 + it }
+        val rawDepAbs = clockMin(h.scheduledDeparture)?.let { effectiveDay * 1440 + it }
+        // SerializedHalt stores a single dayOffset (arrival day); a dwell crossing midnight wraps by +1440 min.
+        val depAbs = if (arrAbs != null && rawDepAbs != null && rawDepAbs < arrAbs && (rawDepAbs + 1440 - arrAbs) in 1..60) {
+          rawDepAbs + 1440
+        } else {
+          rawDepAbs
+        }
+        if (arrAbs != null && depAbs != null) {
+          assertTrue(
+            "Train ${tr.trainNumber} halt ${h.stationCode} has dep ($depAbs) < arr ($arrAbs)",
+            depAbs >= arrAbs,
+          )
+        }
+        val firstAbs = arrAbs ?: depAbs
+        val lastAbs = depAbs ?: arrAbs
+        if (prevAbs >= 0 && firstAbs != null) {
+          assertTrue(
+            "Train ${tr.trainNumber} halt ${h.stationCode} goes backward ($firstAbs < $prevAbs)",
+            firstAbs >= prevAbs,
+          )
+        }
+        if (lastAbs != null) prevAbs = lastAbs
+        checkedHalts++
+      }
+    }
+    assertTrue("Expected hundreds of halts verified", checkedHalts > 100)
+
+    // 2. NaturalLanguageRailQuery strips trailing punctuation and combines status + rake filters
+    val delayedRaj = com.railradar.android.domain.model.LiveTrainTelemetry(
+      trainNumber = "12951",
+      trainName = "Mumbai Rajdhani Express",
+      rakeType = com.railradar.android.domain.model.RakeType.RAJDHANI_LHB,
+      latitude = 22.0,
+      longitude = 73.0,
+      bearingDegrees = 0f,
+      speedKmh = 110,
+      delayMinutes = 35,
+      nextStationCode = "BRC",
+      nextStationEtaMillis = 0L,
+      platformNumber = "1",
+      routeProgressRatio = 0.4f,
+      lastUpdatedMillis = now,
+      corridorId = "mmct_ndls",
+    )
+    val onTimeRaj = delayedRaj.copy(trainNumber = "12953", delayMinutes = 0)
+    val delayedVande = delayedRaj.copy(
+      trainNumber = "22436",
+      trainName = "Vande Bharat Express",
+      rakeType = com.railradar.android.domain.model.RakeType.VANDE_BHARAT,
+      delayMinutes = 40,
+    )
+    val nlCombined = NaturalLanguageRailQuery.parse(
+      "delayed rajdhani?",
+      emptyList(),
+      listOf(delayedRaj, onTimeRaj, delayedVande),
+    )
+    assertNotNull("Expected 'delayed rajdhani?' query match", nlCombined)
+    assertEquals(listOf("12951"), nlCombined!!.matchedTrains.map { it.trainNumber })
+
+    // 3. Telemetry freshness requires non-zero observedAtMillis; future tolerance tightened to 60s
+    assertTrue(!KtorAndSimulatedTelemetryDataSource.isObservationFresh(0L, 0L, now))
+    val futureDto = com.railradar.android.data.remote.RemoteTrainTelemetryDto(
+      trainNumber = "22436",
+      trainName = "Vande Bharat Express",
+      latitude = 28.642,
+      longitude = 77.221,
+      speedKmh = 90,
+      delayMinutes = 0,
+      observedAtMillis = now + 120_000L,
+      lastUpdatedMillis = now,
+    )
+    assertEquals(null, KtorAndSimulatedTelemetryDataSource.validateRemoteTrainDto(futureDto, now))
+
+    // 4. buildPnrUrl strips query/fragment and avoids duplicate /pnr segments
+    assertEquals(
+      "https://api.example.com/v1/pnr/4521890312",
+      KtorAndSimulatedTelemetryDataSource.buildPnrUrl(
+        "https://api.example.com/v1/pnr?foo=bar#frag",
+        "4521890312",
+      ),
+    )
+    assertEquals(
+      "https://api.example.com/v1/live/pnr/4521890312",
+      KtorAndSimulatedTelemetryDataSource.buildPnrUrl(
+        "https://api.example.com/v1/live?token=secret#section",
+        "4521890312",
+      ),
+    )
+
+    // 5. PreferencesRepositoryImpl clears stored API key & bumps version when endpoint origin changes
+    val prefs = PreferencesRepositoryImpl(context)
+    prefs.setCustomApiConfig("https://one.example.com/v1/live", "secret-alpha")
+    val before = prefs.observePreferences().first()
+    assertTrue(before.hasCustomApiKey)
+    val prevVersion = before.customApiKeyVersion
+    prefs.setCustomApiConfig("https://two.example.com/v1/live", "")
+    val after = prefs.observePreferences().first()
+    assertTrue("Expected API key cleared when origin changed with blank key", !after.hasCustomApiKey)
+    assertTrue("Expected customApiKeyVersion incremented", after.customApiKeyVersion > prevVersion)
+    prefs.setCustomApiConfig("", "")
+
+    // 6. StationRepositoryImpl.submitMysteryGuess rejects stale dateKey and stops after 4 attempts
+    val roomDb = Room.inMemoryDatabaseBuilder(context, RailDatabase::class.java)
+      .allowMainThreadQueries()
+      .build()
+    db = roomDb
+    val innerSource = KtorAndSimulatedTelemetryDataSource()
+    val netMonitor = NetworkMonitor(context)
+    val trainRepo = TrainRepositoryImpl(context, roomDb.trainDao(), innerSource, prefs, netMonitor)
+    val stationRepo = StationRepositoryImpl(roomDb.trainDao(), roomDb.passportDao(), trainRepo, prefs, innerSource, netMonitor)
+    val today = stationRepo.getDailyMysteryChallenge()
+    val staleAttempt = stationRepo.submitMysteryGuess("1999-01-01", today.options.first())
+    assertEquals("Stale dateKey must not consume attempts", 0, staleAttempt.attemptsUsed)
+    val wrongOption = today.options.first { !it.startsWith(today.stationCode) }
+    repeat(5) { stationRepo.submitMysteryGuess(today.dateKey, wrongOption) }
+    val afterExhaust = stationRepo.getDailyMysteryChallenge()
+    assertEquals("Attempts must cap at 4", 4, afterExhaust.attemptsUsed)
+    innerSource.close()
   }
 }

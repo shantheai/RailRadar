@@ -25,6 +25,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 
 private val Context.railRadarDataStore: DataStore<Preferences> by preferencesDataStore(name = "railradar_prefs")
@@ -40,9 +41,11 @@ private object ApiKeyCrypto {
 
   private fun getOrCreateKey(): SecretKey? {
     if (Build.FINGERPRINT == "robolectric") {
-      return robolectricTestKey ?: KeyGenerator.getInstance("AES").apply {
-        init(256)
-      }.generateKey().also { robolectricTestKey = it }
+      return robolectricTestKey ?: synchronized(this) {
+        robolectricTestKey ?: KeyGenerator.getInstance("AES").apply {
+          init(256)
+        }.generateKey().also { robolectricTestKey = it }
+      }
     }
     return runCatching {
       val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -97,6 +100,7 @@ class PreferencesRepositoryImpl(private val context: Context) : PreferencesRepos
     val BATTERY_SAVER_30FPS = booleanPreferencesKey("battery_saver_30fps")
     val CUSTOM_API_ENDPOINT = stringPreferencesKey("custom_api_endpoint")
     val CUSTOM_API_KEY_ENC = stringPreferencesKey("custom_api_key_enc")
+    val CUSTOM_API_KEY_VERSION = longPreferencesKey("custom_api_key_version")
     val LEGACY_API_KEY = stringPreferencesKey("custom_api_key")
     val MYSTERY_STREAK = intPreferencesKey("mystery_streak")
     val MYSTERY_LAST_SOLVED_DATE = stringPreferencesKey("mystery_last_solved_date")
@@ -111,23 +115,78 @@ class PreferencesRepositoryImpl(private val context: Context) : PreferencesRepos
   @Volatile
   private var cachedActiveJourney: Pair<String, String> = "" to ""
 
+  @Volatile
+  private var cachedEncryptedBlob: String = ""
+
+  @Volatile
+  private var cachedKeyHint: String = ""
+
   private fun maskKeyHint(key: String): String {
     if (key.isBlank()) return ""
     return if (key.length <= 4) "••••" else "••••${key.takeLast(4)}"
   }
 
+  private fun extractOrigin(url: String): String? {
+    if (url.isBlank()) return null
+    val parsed = runCatching { URI(url) }.getOrNull() ?: return null
+    val scheme = parsed.scheme?.lowercase(java.util.Locale.US) ?: return null
+    val host = parsed.host?.lowercase(java.util.Locale.US) ?: return null
+    val port = if (parsed.port > 0) ":${parsed.port}" else ""
+    return "$scheme://$host$port"
+  }
+
   fun getCachedActiveJourney(): Pair<String, String> = cachedActiveJourney
+
+  suspend fun getActiveJourney(): Pair<String, String> {
+    val prefs = context.railRadarDataStore.data.first()
+    val pair = (prefs[Keys.ACTIVE_JOURNEY_TRAIN] ?: "") to (prefs[Keys.ACTIVE_JOURNEY_DEST] ?: "")
+    cachedActiveJourney = pair
+    return pair
+  }
 
   suspend fun getDecryptedApiKey(): String {
     val prefs = context.railRadarDataStore.data.first()
-    return prefs[Keys.CUSTOM_API_KEY_ENC]?.let { ApiKeyCrypto.decrypt(it) }.orEmpty()
+    val enc = prefs[Keys.CUSTOM_API_KEY_ENC].orEmpty()
+    if (enc.isNotEmpty()) {
+      return ApiKeyCrypto.decrypt(enc)
+    }
+    val legacy = prefs[Keys.LEGACY_API_KEY].orEmpty()
+    if (legacy.isNotEmpty()) {
+      val encrypted = ApiKeyCrypto.encrypt(legacy)
+      context.railRadarDataStore.edit {
+        if (encrypted.isNotEmpty()) {
+          it[Keys.CUSTOM_API_KEY_ENC] = encrypted
+          it[Keys.CUSTOM_API_KEY_VERSION] = (it[Keys.CUSTOM_API_KEY_VERSION] ?: 0L) + 1L
+        }
+        it.remove(Keys.LEGACY_API_KEY)
+      }
+      return legacy
+    }
+    return ""
   }
 
   override fun observePreferences(): Flow<UserPreferencesState> =
     context.railRadarDataStore.data.map { prefs ->
       val modeName = prefs[Keys.LIGHTING_MODE] ?: LightingMode.AUTO_IST.name
       val mode = runCatching { LightingMode.valueOf(modeName) }.getOrDefault(LightingMode.AUTO_IST)
-      val decryptedKey = prefs[Keys.CUSTOM_API_KEY_ENC]?.let { ApiKeyCrypto.decrypt(it) } ?: ""
+      val encBlob = prefs[Keys.CUSTOM_API_KEY_ENC].orEmpty()
+      val keyHint = when {
+        encBlob.isBlank() -> {
+          cachedEncryptedBlob = ""
+          cachedKeyHint = ""
+          ""
+        }
+        encBlob == cachedEncryptedBlob -> cachedKeyHint
+        else -> {
+          val decrypted = ApiKeyCrypto.decrypt(encBlob)
+          val hint = maskKeyHint(decrypted)
+          if (decrypted.isNotEmpty()) {
+            cachedEncryptedBlob = encBlob
+            cachedKeyHint = hint
+          }
+          hint
+        }
+      }
       val activeTrain = prefs[Keys.ACTIVE_JOURNEY_TRAIN] ?: ""
       val activeDest = prefs[Keys.ACTIVE_JOURNEY_DEST] ?: ""
       cachedActiveJourney = activeTrain to activeDest
@@ -135,8 +194,8 @@ class PreferencesRepositoryImpl(private val context: Context) : PreferencesRepos
         lightingMode = mode,
         batterySaver30Fps = prefs[Keys.BATTERY_SAVER_30FPS] ?: false,
         customApiEndpoint = prefs[Keys.CUSTOM_API_ENDPOINT] ?: "",
-        customApiKeyHint = maskKeyHint(decryptedKey),
-        hasCustomApiKey = decryptedKey.isNotEmpty(),
+        customApiKeyHint = keyHint,
+        hasCustomApiKey = encBlob.isNotBlank(),
         mysteryStreak = prefs[Keys.MYSTERY_STREAK] ?: 0,
         lastSyncMillis = prefs[Keys.LAST_SYNC_MILLIS] ?: 0L,
         hasRequestedInitialLocation = prefs[Keys.HAS_REQUESTED_INITIAL_LOCATION] ?: false,
@@ -144,8 +203,9 @@ class PreferencesRepositoryImpl(private val context: Context) : PreferencesRepos
         activeJourneyTrainNumber = activeTrain,
         activeJourneyDestinationCode = activeDest,
         satelliteProvider = prefs[Keys.SATELLITE_PROVIDER]?.takeIf { it == "ESRI" || it == "EOX" } ?: "EOX",
+        customApiKeyVersion = prefs[Keys.CUSTOM_API_KEY_VERSION] ?: 0L,
       )
-    }
+    }.flowOn(kotlinx.coroutines.Dispatchers.IO)
 
   override suspend fun setLightingMode(mode: LightingMode) {
     context.railRadarDataStore.edit { it[Keys.LIGHTING_MODE] = mode.name }
@@ -164,7 +224,7 @@ class PreferencesRepositoryImpl(private val context: Context) : PreferencesRepos
         return Result.failure(IllegalArgumentException("Live API endpoint must be a valid https:// URL"))
       }
     }
-    val encryptedKey = if (cleanKey.isNotEmpty()) {
+    val encryptedKey = if (cleanUrl.isNotEmpty() && cleanKey.isNotEmpty()) {
       ApiKeyCrypto.encrypt(cleanKey).also { enc ->
         if (enc.isEmpty()) {
           return Result.failure(IllegalStateException("Android Keystore encryption unavailable on this device"))
@@ -173,14 +233,34 @@ class PreferencesRepositoryImpl(private val context: Context) : PreferencesRepos
     } else {
       null
     }
-    context.railRadarDataStore.edit {
-      it[Keys.CUSTOM_API_ENDPOINT] = cleanUrl
-      if (cleanUrl.isEmpty()) {
-        it[Keys.CUSTOM_API_KEY_ENC] = ""
-      } else if (encryptedKey != null) {
-        it[Keys.CUSTOM_API_KEY_ENC] = encryptedKey
+    context.railRadarDataStore.edit { prefs ->
+      val prevOrigin = extractOrigin(prefs[Keys.CUSTOM_API_ENDPOINT].orEmpty())
+      val nextOrigin = extractOrigin(cleanUrl)
+      val originChanged = prevOrigin != null && nextOrigin != null && prevOrigin != nextOrigin
+      prefs[Keys.CUSTOM_API_ENDPOINT] = cleanUrl
+      when {
+        cleanUrl.isEmpty() -> {
+          prefs[Keys.CUSTOM_API_KEY_ENC] = ""
+          prefs[Keys.CUSTOM_API_KEY_VERSION] = (prefs[Keys.CUSTOM_API_KEY_VERSION] ?: 0L) + 1L
+        }
+        encryptedKey != null -> {
+          prefs[Keys.CUSTOM_API_KEY_ENC] = encryptedKey
+          prefs[Keys.CUSTOM_API_KEY_VERSION] = (prefs[Keys.CUSTOM_API_KEY_VERSION] ?: 0L) + 1L
+        }
+        originChanged -> {
+          // Never send the old host's Bearer token to a different origin.
+          prefs[Keys.CUSTOM_API_KEY_ENC] = ""
+          prefs[Keys.CUSTOM_API_KEY_VERSION] = (prefs[Keys.CUSTOM_API_KEY_VERSION] ?: 0L) + 1L
+        }
       }
-      it.remove(Keys.LEGACY_API_KEY)
+      prefs.remove(Keys.LEGACY_API_KEY)
+    }
+    if (cleanUrl.isEmpty()) {
+      cachedEncryptedBlob = ""
+      cachedKeyHint = ""
+    } else if (encryptedKey != null) {
+      cachedEncryptedBlob = encryptedKey
+      cachedKeyHint = maskKeyHint(cleanKey)
     }
     return Result.success(Unit)
   }
@@ -230,12 +310,14 @@ class PreferencesRepositoryImpl(private val context: Context) : PreferencesRepos
       val lastSolved = lastSolvedStr?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
       val currentStreak = prefs[Keys.MYSTERY_STREAK] ?: 0
       val nextStreak = when {
-        lastSolved == todayIst -> currentStreak
+        lastSolved != null && (lastSolved == todayIst || lastSolved.isAfter(todayIst)) -> currentStreak
         lastSolved == todayIst.minusDays(1) -> currentStreak + 1
         else -> 1
       }
       prefs[Keys.MYSTERY_STREAK] = nextStreak
-      prefs[Keys.MYSTERY_LAST_SOLVED_DATE] = todayIst.toString()
+      if (lastSolved == null || !lastSolved.isAfter(todayIst)) {
+        prefs[Keys.MYSTERY_LAST_SOLVED_DATE] = todayIst.toString()
+      }
     }
   }
 }

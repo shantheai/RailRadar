@@ -33,6 +33,7 @@ data class UserPreferencesState(
   val activeJourneyTrainNumber: String = "",
   val activeJourneyDestinationCode: String = "",
   val satelliteProvider: String = "EOX", // "EOX" (CC BY 4.0) | "ESRI" (Dev-only)
+  val customApiKeyVersion: Long = 0L,
 )
 
 data class SavedBookmark(

@@ -146,7 +146,7 @@ jobs:
             --title "$TITLE" \
             --target "$GITHUB_SHA" \
             --latest \
-            --notes "Automatically generated debug APK.- Built by GitHub Actions- Workflow run number: ${GITHUB_RUN_NUMBER}- Workflow run attempt: ${GITHUB_RUN_ATTEMPT}- Source commit: ${GITHUB_SHA}This APK is intended for testing only. Not a Play Store production release. Signed only with a temporary debug keystore."
+            --notes "$(printf 'Automatically generated debug APK.\n\n- Built by GitHub Actions\n- Workflow run number: %s\n- Workflow run attempt: %s\n- Source commit: %s\n\nThis APK is intended for testing only. Not a Play Store production release. Signed only with a temporary debug keystore.' "${GITHUB_RUN_NUMBER}" "${GITHUB_RUN_ATTEMPT}" "${GITHUB_SHA}")"
           RELEASE_URL="$(gh release view "$TAG" --json url --jq .url)"
           echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "release_url=$RELEASE_URL" >> "$GITHUB_OUTPUT"

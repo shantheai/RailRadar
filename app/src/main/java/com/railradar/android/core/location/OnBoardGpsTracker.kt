@@ -208,10 +208,11 @@ class OnBoardGpsTracker(private val context: Context) {
         val loc = result.lastLocation ?: return
         val prev = lastLocation
         var computedSpeedKmh = if (loc.hasSpeed()) (loc.speed * 3.6f).toInt() else 0
-        if (prev != null) {
+        if (prev != null && loc.time > prev.time) {
           val deltaMeters = Haversine.distanceMeters(prev.latitude, prev.longitude, loc.latitude, loc.longitude)
           val deltaSec = ((loc.time - prev.time) / 1000.0).coerceAtLeast(0.5)
-          if (deltaMeters in 2.0..1500.0) {
+          val accurate = (!loc.hasAccuracy() || loc.accuracy <= 150f) && (!prev.hasAccuracy() || prev.accuracy <= 150f)
+          if (accurate && deltaMeters in 2.0..1500.0) {
             accumulatedMeters += deltaMeters
             if (!loc.hasSpeed()) {
               computedSpeedKmh = ((deltaMeters / deltaSec) * 3.6).toInt()
@@ -342,11 +343,14 @@ class OnBoardGpsTracker(private val context: Context) {
     }.getOrElse { "Cellular standby" to "" }
   }
 
-  private fun cellDbm(info: CellInfo): Int = when (info) {
-    is CellInfoNr -> info.cellSignalStrength.dbm
-    is CellInfoLte -> info.cellSignalStrength.dbm
-    is CellInfoWcdma -> info.cellSignalStrength.dbm
-    is CellInfoGsm -> info.cellSignalStrength.dbm
-    else -> Int.MIN_VALUE
+  private fun cellDbm(info: CellInfo): Int {
+    val raw = when (info) {
+      is CellInfoNr -> info.cellSignalStrength.dbm
+      is CellInfoLte -> info.cellSignalStrength.dbm
+      is CellInfoWcdma -> info.cellSignalStrength.dbm
+      is CellInfoGsm -> info.cellSignalStrength.dbm
+      else -> Int.MIN_VALUE
+    }
+    return if (raw in -150..0) raw else Int.MIN_VALUE
   }
 }

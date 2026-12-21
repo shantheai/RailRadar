@@ -8,6 +8,8 @@
 -keep,includedescriptorclasses class com.railradar.android.data.remote.**$$serializer { *; }
 -keep,includedescriptorclasses class com.railradar.android.data.local.**$$serializer { *; }
 -keep,includedescriptorclasses class com.railradar.android.domain.model.**$$serializer { *; }
+-keep,includedescriptorclasses class com.railradar.android.**$$serializer { *; }
+-keep @kotlinx.serialization.Serializable class com.railradar.android.*Route { *; }
 
 -dontwarn io.ktor.**
 -dontwarn org.slf4j.**

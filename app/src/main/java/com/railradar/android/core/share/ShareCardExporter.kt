@@ -35,7 +35,8 @@ object ShareCardExporter {
     journeys: List<JourneyLogEntry>,
     stations: List<StationInfo>,
     zonesUnlocked: Int,
-  ) {
+    zonesTotal: Int = 17,
+  ): Result<Unit> {
     val bmp = Bitmap.createBitmap(1080, 1440, Bitmap.Config.ARGB_8888)
     val c = Canvas(bmp)
     c.drawColor(Color.parseColor(BG))
@@ -46,7 +47,6 @@ object ShareCardExporter {
       style = Paint.Style.STROKE
       strokeWidth = 3f
     }
-    val amberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor(AMBER) }
     val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.parseColor(TEXT)
       textSize = 58f
@@ -107,7 +107,7 @@ object ShareCardExporter {
     })
 
     // Glowing Signal Amber travelled routes
-    val stByCode = stations.associateBy { it.code.uppercase() }
+    val stByCode = stations.associateBy { it.code.uppercase(java.util.Locale.US) }
     val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.argb(110, 245, 158, 11)
       style = Paint.Style.STROKE
@@ -122,8 +122,8 @@ object ShareCardExporter {
     }
     val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor(AMBER) }
     journeys.forEach { j ->
-      val a = stByCode[j.fromCode.uppercase()] ?: return@forEach
-      val b = stByCode[j.toCode.uppercase()] ?: return@forEach
+      val a = stByCode[j.fromCode.uppercase(java.util.Locale.US)] ?: return@forEach
+      val b = stByCode[j.toCode.uppercase(java.util.Locale.US)] ?: return@forEach
       val (ax, ay) = toScreen(a.latitude, a.longitude)
       val (bx, by) = toScreen(b.latitude, b.longitude)
       c.drawLine(ax, ay, bx, by, glowPaint)
@@ -134,14 +134,16 @@ object ShareCardExporter {
 
     // Stats Grid
     val totalKm = journeys.sumOf { it.distanceKm }
-    val uniqueStations = journeys.flatMap { listOf(it.fromCode.uppercase(), it.toCode.uppercase()) }.distinct().size
+    val uniqueStations = journeys.flatMap {
+      listOf(it.fromCode.uppercase(java.util.Locale.US), it.toCode.uppercase(java.util.Locale.US))
+    }.distinct().size
     val longest = journeys.maxByOrNull { it.distanceKm }
 
     val stats = listOf(
-      "TOTAL DISTANCE" to "%,d km".format(totalKm),
+      "TOTAL DISTANCE" to String.format(java.util.Locale.US, "%,d km", totalKm),
       "TRAINS RIDDEN" to journeys.size.toString(),
       "STATIONS VISITED" to uniqueStations.toString(),
-      "ZONES COVERED" to "$zonesUnlocked / 14",
+      "ZONES COVERED" to "$zonesUnlocked / $zonesTotal",
     )
     stats.forEachIndexed { idx, (lbl, v) ->
       val col = idx % 2
@@ -165,7 +167,7 @@ object ShareCardExporter {
       textSize = 24f
     })
 
-    shareBitmap(context, bmp, "railradar_year_by_rail.png", "My Year by Rail · $totalKm km across Indian Railways")
+    return shareBitmap(context, bmp, "railradar_year_by_rail.png", "My Year by Rail · $totalKm km across Indian Railways")
   }
 
   fun shareMysteryTicket(
@@ -174,7 +176,8 @@ object ShareCardExporter {
     attemptsUsed: Int,
     streak: Int,
     solved: Boolean,
-  ) {
+  ): Result<Unit> {
+    val safeDate = dateKey.replace(Regex("[^0-9A-Za-z_-]"), "_")
     val bmp = Bitmap.createBitmap(960, 540, Bitmap.Config.ARGB_8888)
     val c = Canvas(bmp)
     c.drawColor(Color.parseColor(BG))
@@ -206,12 +209,13 @@ object ShareCardExporter {
     c.drawText(if (solved) "STATION IDENTIFIED ✓" else "IN PROGRESS", 80f, 198f, big)
     c.drawText("Date: $dateKey  ·  Spoiler-Free Pass", 80f, 260f, sub)
 
+    val shownAttempts = attemptsUsed.coerceIn(0, 4)
     // Spoiler-free attempt pips
     for (i in 0 until 4) {
       val fill = when {
-        i < attemptsUsed - 1 -> "#EF4444"
-        i == attemptsUsed - 1 && solved -> EMERALD
-        i < attemptsUsed -> "#EF4444"
+        i < shownAttempts - 1 -> "#EF4444"
+        i == shownAttempts - 1 && solved -> EMERALD
+        i < shownAttempts -> "#EF4444"
         else -> "#1E293B"
       }
       c.drawRoundRect(RectF(80f + i * 96f, 308f, 156f + i * 96f, 384f), 14f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -219,20 +223,20 @@ object ShareCardExporter {
       })
     }
 
-    c.drawText("Attempts: $attemptsUsed   ·   Streak: $streak days", 80f, 448f, header.apply {
+    c.drawText("Attempts: $shownAttempts/4   ·   Streak: $streak days", 80f, 448f, header.apply {
       color = Color.parseColor(if (solved) EMERALD else MUTED)
     })
 
-    shareBitmap(
+    return shareBitmap(
       context,
       bmp,
-      "railradar_mystery_$dateKey.png",
-      "RailRadar Daily Mystery ($dateKey): ${if (solved) "Solved in $attemptsUsed" else "Playing"} · Streak $streak",
+      "railradar_mystery_$safeDate.png",
+      "RailRadar Daily Mystery ($dateKey): ${if (solved) "Solved in $shownAttempts" else "Playing"} · Streak $streak",
     )
   }
 
-  private fun shareBitmap(context: Context, bmp: Bitmap, filename: String, shareText: String) {
-    runCatching {
+  private fun shareBitmap(context: Context, bmp: Bitmap, filename: String, shareText: String): Result<Unit> {
+    return try {
       val dir = File(context.cacheDir, "shared").apply { mkdirs() }
       val outFile = File(dir, filename)
       FileOutputStream(outFile).use { fos -> bmp.compress(Bitmap.CompressFormat.PNG, 95, fos) }
@@ -241,9 +245,18 @@ object ShareCardExporter {
         type = "image/png"
         putExtra(Intent.EXTRA_STREAM, uri)
         putExtra(Intent.EXTRA_TEXT, shareText)
+        clipData = android.content.ClipData.newRawUri("RailRadar Card", uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
       }
-      context.startActivity(Intent.createChooser(intent, "Share RailRadar Card").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+      val chooser = Intent.createChooser(intent, "Share RailRadar Card").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      android.os.Handler(android.os.Looper.getMainLooper()).post {
+        runCatching { context.startActivity(chooser) }
+      }
+      Result.success(Unit)
+    } catch (e: Throwable) {
+      Result.failure(e)
+    } finally {
+      bmp.recycle()
     }
   }
 }

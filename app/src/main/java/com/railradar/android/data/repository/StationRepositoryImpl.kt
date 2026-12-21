@@ -94,11 +94,12 @@ class StationRepositoryImpl(
         val dayRollover = totalEtaMin / 1440
         val etaMinOfDay = ((totalEtaMin % 1440) + 1440) % 1440
 
-        // Delta ahead in minutes preserving overnight rollover (include up to 20 min recently arrived/due)
-        val signedDelta = if (dayRollover > 0) {
-          (dayRollover * 1440) + etaMinOfDay - nowMinutesOfDay
+        // Circular delta around nowMinutesOfDay so late trains crossing midnight stay visible.
+        val circularDelta = ((etaMinOfDay - nowMinutesOfDay + 1440 + 20) % 1440) - 20
+        val signedDelta = if (dayRollover > 1) {
+          ((dayRollover - 1) * 1440) + circularDelta
         } else {
-          ((etaMinOfDay - nowMinutesOfDay + 1440 + 20) % 1440) - 20
+          circularDelta
         }
         if (signedDelta < -20 || signedDelta > maxWindowMinutes) return@mapNotNull null
 
@@ -108,7 +109,7 @@ class StationRepositoryImpl(
           .getOrDefault(TrainExceptionType.NONE)
 
         val etaSuffix = when {
-          dayRollover > 0 -> " +${dayRollover}d"
+          dayRollover > 0 && etaMinOfDay < scheduledMin -> " +${dayRollover}d"
           halt.dayOffset > 0 && signedDelta > 60 && etaMinOfDay < nowMinutesOfDay -> " +1d"
           else -> ""
         }
@@ -128,8 +129,9 @@ class StationRepositoryImpl(
           TelemetryFreshness.STALE -> "Last known (stale)"
           else -> "Scheduled / Est"
         }
-        val platformDisplay = if (entryFreshness == TelemetryFreshness.LIVE || entryFreshness == TelemetryFreshness.STALE) {
-          live?.platformNumber ?: "--"
+        val isLiveNextHere = live != null && live.nextStationCode.equals(upper, ignoreCase = true)
+        val platformDisplay = if (isLiveNextHere && (entryFreshness == TelemetryFreshness.LIVE || entryFreshness == TelemetryFreshness.STALE)) {
+          live.platformNumber ?: "--"
         } else {
           halt.platformNumber
         }
@@ -167,7 +169,7 @@ class StationRepositoryImpl(
 
   private fun adjustTimeLabel(hhMm: String, delayMinutes: Int): String {
     val base = parseMinutesOfDay(hhMm) ?: return hhMm
-    val total = (base + delayMinutes + 1440) % (24 * 60)
+    val total = (((base + delayMinutes) % 1440) + 1440) % 1440
     return String.format(Locale.US, "%02d:%02d", total / 60, total % 60)
   }
 
@@ -217,7 +219,10 @@ class StationRepositoryImpl(
       }
     }
 
-  override suspend fun getLandmarks(): List<RailwayLandmark> = IndiaRailCatalog.landmarks
+  override suspend fun getLandmarks(): List<RailwayLandmark> {
+    trainRepository.ensureSeeded()
+    return IndiaRailCatalog.landmarks
+  }
 
   override suspend fun getMultiLegItineraries(
     fromCode: String,
@@ -228,7 +233,10 @@ class StationRepositoryImpl(
     val to = toCode.trim().uppercase(Locale.US)
     if (from.isBlank() || to.isBlank() || from == to) return@withContext emptyList()
 
-    val trains = trainDao.getAllTrainBoardRows()
+    val trains = trainDao.getAllTrainBoardRows().filter { row ->
+      val exc = runCatching { TrainExceptionType.valueOf(row.exceptionType) }.getOrDefault(TrainExceptionType.NONE)
+      !exc.stopsTrain
+    }
     val fromNeedle = "\"$from\""
     val toNeedle = "\"$to\""
 
@@ -316,8 +324,8 @@ class StationRepositoryImpl(
     }
 
     results
-      .distinctBy { it.viaCode }
       .sortedBy { it.totalDurationMinutes }
+      .distinctBy { it.viaCode }
       .take(6)
   }
 
@@ -403,7 +411,7 @@ class StationRepositoryImpl(
 
     val dateKey = todayIst.toString()
     val pool = IndiaRailCatalog.mysteryPool
-    val idx = abs(dateKey.hashCode()) % pool.size
+    val idx = Math.floorMod(dateKey.hashCode(), pool.size)
     val picked = pool[idx]
     val allStations = IndiaRailCatalog.stations
     val st = allStations.firstOrNull { it.code == picked.first } ?: allStations.first()
@@ -412,12 +420,12 @@ class StationRepositoryImpl(
     // Pick 3 diverse stations across the pan-India catalog (never fixed to the same 3 cities)
     val distractors = allStations
       .filter { it.code != st.code }
-      .sortedBy { abs((it.code + dateKey + st.code).hashCode()) }
+      .sortedBy { Math.floorMod((it.code + dateKey + st.code).hashCode(), Int.MAX_VALUE) }
       .take(3)
       .map { "${it.code} · ${it.name}" }
 
     val correctOption = "${st.code} · ${st.name}"
-    val options = (distractors + correctOption).sortedBy { abs((it + dateKey).hashCode()) }
+    val options = (distractors + correctOption).sortedBy { Math.floorMod((it + dateKey).hashCode(), Int.MAX_VALUE) }
 
     MysteryStationChallenge(
       dateKey = dateKey,
@@ -435,24 +443,28 @@ class StationRepositoryImpl(
 
   override suspend fun submitMysteryGuess(dateKey: String, guessedCode: String): MysteryStationChallenge {
     val challenge = getDailyMysteryChallenge()
+    // Guard against midnight IST rollover or repeated guesses after completion/exhaustion.
+    if (challenge.dateKey != dateKey || challenge.isSolved || challenge.attemptsUsed >= 4) {
+      return challenge
+    }
     val extractedCode = guessedCode.substringBefore(" · ").trim().uppercase(Locale.US)
     val solvedNow = extractedCode == challenge.stationCode
     val nextAttempts = challenge.attemptsUsed + 1
     withContext(Dispatchers.IO) {
       passportDao.upsertMysteryProgress(
         MysteryProgressEntity(
-          dateKey = dateKey,
+          dateKey = challenge.dateKey,
           stationCode = challenge.stationCode,
-          isSolved = challenge.isSolved || solvedNow,
+          isSolved = solvedNow,
           attemptsUsed = nextAttempts,
         ),
       )
-      if (solvedNow && !challenge.isSolved) {
-        preferencesRepository.recordMysterySolved(LocalDate.now(istZone))
+      if (solvedNow) {
+        preferencesRepository.recordMysterySolved(LocalDate.parse(challenge.dateKey))
       }
     }
     return challenge.copy(
-      isSolved = challenge.isSolved || solvedNow,
+      isSolved = solvedNow,
       attemptsUsed = nextAttempts,
     )
   }

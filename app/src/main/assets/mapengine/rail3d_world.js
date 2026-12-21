@@ -339,9 +339,9 @@
     },
 
     playDualToneHorn: function (isDiesel) {
-      if (!this.ensureContext() || this.muted || !this.enabled || this.ctx.state !== 'running') return;
+      if (!this.ensureContext() || this.muted || !this.enabled || this.ctx.state !== 'running') return false;
       const nowMs = Date.now();
-      if (nowMs - this.lastHornMs < 6500) return;
+      if (nowMs - this.lastHornMs < 6500) return false;
       this.lastHornMs = nowMs;
 
       const now = this.ctx.currentTime;
@@ -365,6 +365,7 @@
         osc.start(now);
         osc.stop(now + 1.4);
       });
+      return true;
     },
 
     tick: function (speedKmh, isOverWater) {

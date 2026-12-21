@@ -40,6 +40,13 @@ class DestinationAlarmScheduler(private val context: Context) {
         description = context.getString(R.string.alarm_channel_desc)
         enableVibration(true)
         vibrationPattern = longArrayOf(0L, 450L, 250L, 450L, 250L, 500L)
+        setSound(
+          RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM),
+          android.media.AudioAttributes.Builder()
+            .setUsage(android.media.AudioAttributes.USAGE_ALARM)
+            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build(),
+        )
       }
       manager.createNotificationChannel(channel)
     }
@@ -139,9 +146,12 @@ class DestinationAlarmScheduler(private val context: Context) {
       context,
       alarmId.toInt(),
       intent,
-      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
     )
-    alarmManager.cancel(pending)
+    if (pending != null) {
+      alarmManager.cancel(pending)
+      pending.cancel()
+    }
   }
 
   private fun buildPendingIntent(
@@ -192,7 +202,7 @@ internal fun postArrivalWakeNotification(
     if (!granted) return
   }
 
-  val notifId = alarmId.toInt().coerceAtLeast(101)
+  val notifId = 101 + (alarmId.toInt() and 0x7FFF)
   val openAppIntent = Intent(context, MainActivity::class.java).apply {
     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
   }
@@ -205,7 +215,7 @@ internal fun postArrivalWakeNotification(
 
   val dismissIntent = PendingIntent.getBroadcast(
     context,
-    notifId + 1000,
+    notifId + 100_000,
     Intent(context, AlarmDismissReceiver::class.java).apply {
       putExtra("notif_id", notifId)
     },

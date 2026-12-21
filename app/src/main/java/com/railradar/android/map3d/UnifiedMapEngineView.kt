@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -233,9 +234,6 @@ fun UnifiedMapEngineView(
                 Log.d("RailMapEngine", "Engine ready (style=$safeStyle)")
                 mapReady = true
                 controller.markReady()
-                controller.setMapStyle(currentMapStyle, currentIsNight)
-                controller.setAmbientHour(currentAmbientHour)
-                controller.setOnline(currentIsOnline)
               }
             }
           }
@@ -313,7 +311,7 @@ fun UnifiedMapEngineView(
     }
   }
 
-  LaunchedEffect(isActiveSurface) {
+  LaunchedEffect(webView, isActiveSurface) {
     webView.visibility = if (isActiveSurface) View.VISIBLE else View.INVISIBLE
     if (isActiveSurface) {
       webView.onResume()
@@ -352,26 +350,26 @@ fun UnifiedMapEngineView(
   }
 
   // Stream corridors GeoJSON (solid verified OSM tracks vs dashed unverified)
-  LaunchedEffect(mapReady, corridors) {
+  LaunchedEffect(mapReady, corridors, webViewEpoch) {
     if (!mapReady || corridors.isEmpty()) return@LaunchedEffect
     val jsonStr = withContext(Dispatchers.Default) {
       buildCorridorsGeoJson(corridors)
     }
     val quoted = JSONObject.quote(jsonStr)
-    webView.evaluateJavascript("window.RailMapEngine && window.RailMapEngine.setCorridors($quoted);", null)
+    controller.execJs("window.RailMapEngine && window.RailMapEngine.setCorridors($quoted);")
   }
 
   // V-8: Push station geometry once per catalog/language change, then mutate avgDelay in place
-  LaunchedEffect(mapReady, stations, showRegionalNames) {
+  LaunchedEffect(mapReady, stations, showRegionalNames, webViewEpoch) {
     if (!mapReady || stations.isEmpty()) return@LaunchedEffect
     val jsonStr = withContext(Dispatchers.Default) {
       buildStationsGeoJson(stations, stationDelays, showRegionalNames)
     }
     val quoted = JSONObject.quote(jsonStr)
-    webView.evaluateJavascript("window.RailMapEngine && window.RailMapEngine.setStations($quoted);", null)
+    controller.execJs("window.RailMapEngine && window.RailMapEngine.setStations($quoted);")
   }
 
-  LaunchedEffect(mapReady, stationDelays) {
+  LaunchedEffect(mapReady, stationDelays, webViewEpoch) {
     if (!mapReady || stationDelays.isEmpty()) return@LaunchedEffect
     val delaysJson = withContext(Dispatchers.Default) {
       JSONObject().apply {
@@ -382,15 +380,14 @@ fun UnifiedMapEngineView(
   }
 
   // Stream personal Rail Passport journeys overlay
-  LaunchedEffect(mapReady, passportJourneys, stations, showPassportOverlay) {
+  LaunchedEffect(mapReady, passportJourneys, stations, showPassportOverlay, webViewEpoch) {
     if (!mapReady) return@LaunchedEffect
     val jsonStr = withContext(Dispatchers.Default) {
       buildPassportGeoJson(passportJourneys, stations)
     }
     val quoted = JSONObject.quote(jsonStr)
-    webView.evaluateJavascript(
+    controller.execJs(
       "window.RailMapEngine && window.RailMapEngine.setPassportRoutes($quoted, $showPassportOverlay);",
-      null,
     )
   }
 
@@ -416,7 +413,7 @@ fun UnifiedMapEngineView(
       lastSentSelectedTrain.value = selectedTrainNumber
       sentFullTrainSnapshot.value = true
       val quoted = JSONObject.quote(jsonStr)
-      webView.evaluateJavascript("window.RailMapEngine && window.RailMapEngine.setTrains($quoted);", null)
+      controller.execJs("window.RailMapEngine && window.RailMapEngine.setTrains($quoted);")
     } else {
       val (deltaPayload, nextSigs) = withContext(Dispatchers.Default) {
         val arr = JSONArray()
@@ -446,26 +443,33 @@ fun UnifiedMapEngineView(
       lastSentSelectedTrain.value = selectedTrainNumber
       if (deltaPayload != null) {
         val quoted = JSONObject.quote(deltaPayload)
-        webView.evaluateJavascript("window.RailMapEngine && window.RailMapEngine.updateTrainsDelta($quoted);", null)
+        controller.execJs("window.RailMapEngine && window.RailMapEngine.updateTrainsDelta($quoted);")
       }
     }
   }
 
   // Stream selected train's curved route & active 3D articulated train telemetry
-  LaunchedEffect(mapReady, selectedTrainNumber, trains, trainRoutes) {
+  LaunchedEffect(mapReady, selectedTrainNumber, trains, trainRoutes, corridors, webViewEpoch) {
     if (!mapReady) return@LaunchedEffect
     val selected = selectedTrainNumber?.let { no -> trains.firstOrNull { it.trainNumber == no } }
     if (selected == null) {
       lastSentFollowedPolyTrain.value = null
-      webView.evaluateJavascript(
+      controller.execJs(
         "window.RailMapEngine && window.RailMapEngine.setSelectedRoute('{\"type\":\"FeatureCollection\",\"features\":[]}');",
-        null,
       )
+      controller.execJs("window.RailMapEngine && window.RailMapEngine.updateFollowedTrain(null);")
       return@LaunchedEffect
     }
     val poly = trainRoutes[selected.trainNumber].orEmpty()
+    val trainChanged = selected.trainNumber != lastSentFollowedPolyTrain.value
+    if (trainChanged && poly.isEmpty()) {
+      lastSentFollowedPolyTrain.value = null
+      controller.execJs(
+        "window.RailMapEngine && window.RailMapEngine.setSelectedRoute('{\"type\":\"FeatureCollection\",\"features\":[]}');",
+      )
+    }
     // N-5: Only re-serialize & re-send the full route polyline when the followed train changes
-    val includePoly = selected.trainNumber != lastSentFollowedPolyTrain.value && poly.isNotEmpty()
+    val includePoly = trainChanged && poly.isNotEmpty()
     val corridorElec = corridors.firstOrNull { it.corridorId == selected.corridorId }?.electrification ?: "AC_25KV"
     val (routeJson, followJson) = withContext(Dispatchers.Default) {
       val rJson = if (includePoly) buildSingleRouteGeoJson(poly, selected.isVerifiedTrack) else null
@@ -493,21 +497,21 @@ fun UnifiedMapEngineView(
       lastSentFollowedPolyTrain.value = selected.trainNumber
     }
     if (routeJson != null) {
-      webView.evaluateJavascript(
+      controller.execJs(
         "window.RailMapEngine && window.RailMapEngine.setSelectedRoute(${JSONObject.quote(routeJson)});",
-        null,
       )
     }
-    webView.evaluateJavascript(
+    controller.execJs(
       "window.RailMapEngine && window.RailMapEngine.updateFollowedTrain(${JSONObject.quote(followJson)});",
-      null,
     )
   }
 
-  AndroidView(
-    factory = { webView },
-    modifier = modifier.fillMaxSize(),
-  )
+  key(webViewEpoch) {
+    AndroidView(
+      factory = { webView },
+      modifier = modifier.fillMaxSize(),
+    )
+  }
 }
 
 private fun buildCorridorsGeoJson(corridors: List<CorridorTrackLine>): String {

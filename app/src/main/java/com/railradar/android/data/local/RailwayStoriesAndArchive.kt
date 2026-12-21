@@ -124,12 +124,15 @@ object RailwayStoriesAndArchive {
     "NWR" to "North Western",
     "NCR" to "North Central",
     "ECoR" to "East Coast",
+    "NER" to "North Eastern",
+    "SECR" to "South East Central",
+    "WCR" to "West Central",
   )
 
   fun inferZoneCode(stationCode: String, stations: List<StationInfo>): String {
     val st = stations.firstOrNull { it.code.equals(stationCode, ignoreCase = true) }
-    if (st != null && st.zone.isNotBlank()) return st.zone.uppercase()
-    return when (stationCode.uppercase()) {
+    if (st != null && st.zone.isNotBlank()) return st.zone.uppercase(java.util.Locale.US)
+    return when (stationCode.uppercase(java.util.Locale.US)) {
       "NDLS", "LKO", "CDG", "ASR", "JAT", "BSB", "UMB" -> "NR"
       "CSMT", "PUNE", "NGP", "KYN", "DR", "TNA" -> "CR"
       "BCT", "MMCT", "CCG", "ADI", "BRC", "ST", "BDTS" -> "WR"
@@ -143,14 +146,17 @@ object RailwayStoriesAndArchive {
       "JP", "JU", "AII" -> "NWR"
       "CNB", "PRYJ", "AGC", "GWL", "VGLJ" -> "NCR"
       "BBS", "PURI", "VSKP" -> "ECoR"
+      "GKP", "LJN", "CPR", "IZN" -> "NER"
+      "BSP", "R", "DURG" -> "SECR"
+      "JBP", "KOTA", "BPL", "RKMP" -> "WCR"
       else -> "IR"
     }
   }
 
   fun computeZoneBadges(loggedZones: List<String>): List<ZoneBadgeStatus> {
-    val counts = loggedZones.groupingBy { it.uppercase() }.eachCount()
+    val counts = loggedZones.groupingBy { it.uppercase(java.util.Locale.US) }.eachCount()
     return allZones.map { (code, name) ->
-      val c = counts[code] ?: 0
+      val c = counts[code.uppercase(java.util.Locale.US)] ?: 0
       ZoneBadgeStatus(zoneCode = code, zoneName = name, unlocked = c > 0, ridesCount = c)
     }
   }
@@ -159,7 +165,7 @@ object RailwayStoriesAndArchive {
     trains: List<LiveTrainTelemetry>,
     stations: List<StationInfo>,
   ): List<OnTheMoveHighlight> {
-    val stMap = stations.associateBy { it.code.uppercase() }
+    val stMap = stations.associateBy { it.code.uppercase(java.util.Locale.US) }
     return trains
       .filter { !it.isNotRunning && it.speedKmh >= 40 }
       .sortedByDescending {

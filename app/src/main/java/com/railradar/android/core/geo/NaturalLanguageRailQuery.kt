@@ -95,12 +95,12 @@ object NaturalLanguageRailQuery {
 
     // Detect region, river crossing, or station target
     val anchorText = when {
-      q.contains("crossing ") -> q.substringAfter("crossing ").trim()
-      q.contains("near ") -> q.substringAfter("near ").trim()
-      q.contains(" in ") -> q.substringAfter(" in ").trim()
-      q.contains(" at ") -> q.substringAfter(" at ").trim()
+      q.contains("crossing ") -> q.substringAfter("crossing ")
+      q.contains("near ") -> q.substringAfter("near ")
+      q.contains(" in ") -> q.substringAfter(" in ")
+      q.contains(" at ") -> q.substringAfter(" at ")
       else -> ""
-    }
+    }.trim().trimEnd('?', '.', '!', ',', ';', ':')
 
     var focusPoint: GeoPoint? = null
     var focusLabel: String? = null
@@ -127,10 +127,12 @@ object NaturalLanguageRailQuery {
           )
         }
       } else {
+        val genericPrefixes = setOf("new", "old", "east", "west", "north", "south", "upper", "lower", "city", "town", "road", "cantt", "junction")
         val st = stations.firstOrNull {
+          val firstWord = it.name.substringBefore(" ").lowercase(Locale.US)
           it.code.equals(anchorText, ignoreCase = true) ||
             it.name.lowercase(Locale.US).contains(anchorText) ||
-            anchorText.contains(it.name.substringBefore(" ").lowercase(Locale.US))
+            (firstWord.length >= 4 && firstWord !in genericPrefixes && Regex("\\b${Regex.escape(firstWord)}\\b").containsMatchIn(anchorText))
         }
         if (st != null) {
           focusPoint = GeoPoint(st.latitude, st.longitude)
@@ -140,14 +142,18 @@ object NaturalLanguageRailQuery {
     }
 
     var pool = trains
-    if (q.contains("rajdhani")) pool = pool.filter { it.rakeType == RakeType.RAJDHANI_LHB }
-    else if (q.contains("shatabdi")) pool = pool.filter { it.rakeType == RakeType.SHATABDI_LHB }
-    else if (q.contains("vande")) pool = pool.filter { it.rakeType == RakeType.VANDE_BHARAT }
-    else if (q.contains("freight")) pool = pool.filter { it.rakeType == RakeType.FREIGHT }
-    else if (filter == RadarFilter.DELAYED) pool = pool.filter { !it.isNotRunning && it.delayMinutes > 4 }
-    else if (filter == RadarFilter.NOT_RUNNING) pool = pool.filter { it.isNotRunning }
-    else if (filter == RadarFilter.EXCEPTIONS) {
-      pool = pool.filter { it.exceptionType != com.railradar.android.domain.model.TrainExceptionType.NONE }
+    when {
+      q.contains("rajdhani") -> pool = pool.filter { it.rakeType == RakeType.RAJDHANI_LHB }
+      q.contains("shatabdi") -> pool = pool.filter { it.rakeType == RakeType.SHATABDI_LHB }
+      q.contains("vande") -> pool = pool.filter { it.rakeType == RakeType.VANDE_BHARAT }
+      q.contains("freight") -> pool = pool.filter { it.rakeType == RakeType.FREIGHT }
+    }
+    when {
+      q.contains("not running") || q.contains("stopped") -> pool = pool.filter { it.isNotRunning }
+      q.contains("cancelled") || q.contains("diverted") || q.contains("exception") -> {
+        pool = pool.filter { it.exceptionType != com.railradar.android.domain.model.TrainExceptionType.NONE }
+      }
+      q.contains("delayed") || q.contains("late") -> pool = pool.filter { !it.isNotRunning && it.delayMinutes > 4 }
     }
 
     if (focusPoint != null) {

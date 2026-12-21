@@ -129,6 +129,7 @@ fun RadarFilterBottomSheet(
     Column(
       modifier = Modifier
         .fillMaxWidth()
+        .verticalScroll(rememberScrollState())
         .navigationBarsPadding()
         .padding(horizontal = 16.dp, vertical = 8.dp),
       verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -150,7 +151,9 @@ fun RadarFilterBottomSheet(
         }
       }
       RadarFilter.entries.forEach { filter ->
-        val count = allTrains.filteredBy(filter).size
+        val count = allTrains.filteredBy(filter).count { tr ->
+          (!movingOnly || (!tr.isNotRunning && !tr.isHalted && tr.speedKmh > 0)) && tr.speedKmh >= minSpeedKmh
+        }
         val active = selectedFilter == filter
         Surface(
           onClick = {
@@ -159,7 +162,7 @@ fun RadarFilterBottomSheet(
           },
           modifier = Modifier
             .fillMaxWidth()
-            .testTag("filter_option_${filter.name.lowercase()}"),
+            .testTag("filter_option_${filter.name.lowercase(Locale.US)}"),
           shape = RoundedCornerShape(12.dp),
           color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else ext.surfaceElevated,
           border = BorderStroke(
@@ -230,7 +233,7 @@ fun RadarFilterBottomSheet(
         }
         Slider(
           value = minSpeedKmh.toFloat(),
-          onValueChange = { onMinSpeedChange(((it / 10f).toInt()) * 10) },
+          onValueChange = { onMinSpeedChange((it / 10f).let { v -> kotlin.math.round(v).toInt() } * 10) },
           valueRange = 0f..140f,
           steps = 13,
           modifier = Modifier.testTag("filter_min_speed_slider"),
@@ -389,6 +392,7 @@ fun TelemetrySettingsBottomSheet(
   customApiKeyHint: String,
   hasCustomApiKey: Boolean,
   apiConfigError: String?,
+  statusMessage: String? = null,
   onSelectLighting: (LightingMode) -> Unit,
   onSelectSatelliteProvider: (String) -> Unit = {},
   onToggleBatterySaver: (Boolean) -> Unit,
@@ -418,6 +422,13 @@ fun TelemetrySettingsBottomSheet(
       verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
       Text("Map layers & telemetry settings", style = MaterialTheme.typography.titleLarge)
+      if (!statusMessage.isNullOrBlank()) {
+        Text(
+          text = statusMessage,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.primary,
+        )
+      }
 
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("Map & 3D cab lighting", style = MaterialTheme.typography.titleSmall)
@@ -574,13 +585,15 @@ fun OsmCreditsDialog(onDismiss: () -> Unit) {
     onDismissRequest = onDismiss,
     title = { Text("Map Data, Credits & Licenses") },
     text = {
-      Text(
-        "Vector tiles & railway geometry: © OpenStreetMap contributors (ODbL) and OpenFreeMap.\n\n" +
-          "Default Satellite 3D imagery: Sentinel-2 cloudless – https://s2maps.eu by EOX IT Services GmbH (CC BY 4.0, contains modified Copernicus Sentinel data 2025).\n\n" +
-          "Optional dev-only imagery: Tiles © Esri, Maxar, Earthstar Geographics (switch back to EOxCloudless before public distribution).\n\n" +
-          "Elevation relief DEM: AWS Terrain Tiles (Mapzen/Terrarium) with flat fallback.\n\n" +
-          "Live weather: Open-Meteo (CC BY 4.0). Photos: Wikimedia Commons (CC BY-SA / Public Domain). 3D rolling stock models rendered procedurally on device.",
-      )
+      Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+        Text(
+          "Vector tiles & railway geometry: © OpenStreetMap contributors (ODbL) and OpenFreeMap.\n\n" +
+            "Default Satellite 3D imagery: Sentinel-2 cloudless – https://s2maps.eu by EOX IT Services GmbH (CC BY 4.0, contains modified Copernicus Sentinel data 2025).\n\n" +
+            "Optional dev-only imagery: Tiles © Esri, Maxar, Earthstar Geographics (switch back to EOxCloudless before public distribution).\n\n" +
+            "Elevation relief DEM: AWS Terrain Tiles (Mapzen/Terrarium) with flat fallback.\n\n" +
+            "Live weather: Open-Meteo (CC BY 4.0). Photos: Wikimedia Commons (CC BY-SA / Public Domain). 3D rolling stock models rendered procedurally on device.",
+        )
+      }
     },
     confirmButton = {
       TextButton(onClick = onDismiss) {

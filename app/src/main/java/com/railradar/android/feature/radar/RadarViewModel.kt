@@ -67,11 +67,12 @@ import kotlinx.coroutines.withContext
 
 sealed interface RadarUiEvent {
   data class FlyToUserLocation(val point: GeoPoint, val nearestStationCode: String?) : RadarUiEvent
+  data class FlyToPoint(val point: GeoPoint, val zoom: Double = 11.2, val pitch: Double = 46.0, val bearing: Float = 0f) : RadarUiEvent
   data class RequestLocationSettings(val exception: ResolvableApiException) : RadarUiEvent
   data class OpenExactAlarmSettings(val intent: Intent) : RadarUiEvent
 }
 
-@OptIn(FlowPreview::class)
+@OptIn(FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class RadarViewModel(
   private val appContext: Application,
   private val container: RailRadarContainer,
@@ -98,17 +99,40 @@ class RadarViewModel(
   @Volatile
   private var lastUserPoint: GeoPoint? = null
   private var preFollowMapStyle: RealMapStyle = RealMapStyle.STREET_ATLAS
+  private var trainDetailJob: kotlinx.coroutines.Job? = null
+  private var weatherJob: kotlinx.coroutines.Job? = null
+  private var photoJob: kotlinx.coroutines.Job? = null
   private val istZone = ZoneId.of("Asia/Kolkata")
+
+  private data class MapFilterParams(
+    val filter: RadarFilter,
+    val scrubHour: Float?,
+    val minSpd: Int,
+    val movingOnly: Boolean,
+    val selectedTrainNo: String?,
+  )
 
   val mapTrainsFlow: StateFlow<List<LiveTrainTelemetry>> = combine(
     container.trainRepository.observeLiveTrains().sample(300L),
-    selectedFilter,
-    scrubbedHourFlow,
-    minSpeedFilterFlow,
-    movingOnlyFilterFlow,
-  ) { allTrains, filter, scrubHour, minSpd, movingOnly ->
-    val timeShifted = applyTimeScrub(allTrains, scrubHour)
-    applyRadarFilter(timeShifted, filter, minSpd, movingOnly)
+    combine(
+      selectedFilter,
+      scrubbedHourFlow,
+      minSpeedFilterFlow,
+      movingOnlyFilterFlow,
+      kotlinx.coroutines.flow.flow { _uiState.collect { emit(it.selectedTrainNumber) } }.distinctUntilChanged(),
+    ) { filter, scrubHour, minSpd, movingOnly, selNo ->
+      MapFilterParams(filter, scrubHour, minSpd, movingOnly, selNo)
+    },
+  ) { allTrains, params ->
+    val timeShifted = applyTimeScrub(allTrains, params.scrubHour)
+    val filtered = applyRadarFilter(timeShifted, params.filter, params.minSpd, params.movingOnly)
+    val selNo = params.selectedTrainNo
+    if (selNo != null && filtered.none { it.trainNumber == selNo }) {
+      val selected = timeShifted.firstOrNull { it.trainNumber == selNo }
+      if (selected != null) filtered + selected else filtered
+    } else {
+      filtered
+    }
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
 
   init {
@@ -130,9 +154,10 @@ class RadarViewModel(
 
   private fun observeMapTimePlayback() {
     viewModelScope.launch {
-      while (true) {
-        kotlinx.coroutines.delay(250L)
-        if (isMapTimePlayingFlow.value) {
+      isMapTimePlayingFlow.collectLatest { playing ->
+        if (!playing) return@collectLatest
+        while (true) {
+          kotlinx.coroutines.delay(250L)
           val mult = mapTimeSpeedMultFlow.value.coerceIn(1, 300)
           val base = scrubbedHourFlow.value ?: currentIstHourFloat()
           // Advance simulated IST clock proportional to speed multiplier
@@ -179,10 +204,11 @@ class RadarViewModel(
     scrubHour: Float?,
   ): List<LiveTrainTelemetry> {
     if (scrubHour == null) return allTrains
-    val deltaHours = scrubHour - currentIstHourFloat()
+    val rawDelta = scrubHour - currentIstHourFloat()
+    val deltaHours = ((rawDelta + 36f) % 24f) - 12f
     if (abs(deltaHours) < 0.05f) return allTrains
     return allTrains.map { tr ->
-      if (tr.isNotRunning) return@map tr
+      if (tr.isNotRunning || tr.isHalted) return@map tr
       val cached = routeDistancesCache[tr.trainNumber] ?: return@map tr
       val (poly, cum) = cached
       if (poly.size < 2 || cum.isEmpty()) return@map tr
@@ -247,8 +273,23 @@ class RadarViewModel(
     }
   }
 
+  private data class StreamFilterBundle(
+    val filter: RadarFilter,
+    val scrubHour: Float?,
+    val minSpd: Int,
+    val movingOnly: Boolean,
+  )
+
   private fun observeThrottledStreams() {
     viewModelScope.launch {
+      val filterFlow = combine(
+        selectedFilter,
+        scrubbedHourFlow,
+        minSpeedFilterFlow,
+        movingOnlyFilterFlow,
+      ) { filter, scrubHour, minSpd, movingOnly ->
+        StreamFilterBundle(filter, scrubHour, minSpd, movingOnly)
+      }
       combine(
         container.trainRepository.observeLiveTrains().sample(500L),
         container.trainRepository.observeDataSourceMode(),
@@ -257,15 +298,12 @@ class RadarViewModel(
         container.preferencesRepository.observePreferences(),
       ) { allTrains, mode, telemetryErr, stations, prefs ->
         SnapshotBundle(allTrains, mode, telemetryErr, stations, prefs)
-      }.combine(selectedFilter) { bundle, filter ->
-        bundle to filter
-      }.combine(container.networkMonitor.isOnline) { (bundle, filter), online ->
-        val scrubHour = scrubbedHourFlow.value
-        val minSpd = minSpeedFilterFlow.value
-        val movingOnly = movingOnlyFilterFlow.value
+      }.combine(filterFlow) { bundle, filterBundle ->
+        bundle to filterBundle
+      }.combine(container.networkMonitor.isOnline) { (bundle, fb), online ->
         val (filtered, enrichedAll, delayMap, nearMe) = withContext(Dispatchers.Default) {
-          val shiftedAll = applyTimeScrub(bundle.allTrains, scrubHour)
-          val f = applyRadarFilter(shiftedAll, filter, minSpd, movingOnly)
+          val shiftedAll = applyTimeScrub(bundle.allTrains, fb.scrubHour)
+          val f = applyRadarFilter(shiftedAll, fb.filter, fb.minSpd, fb.movingOnly)
           val dMap = HashMap<String, Int>(bundle.stations.size)
           val delayBuckets = HashMap<String, MutableList<Int>>()
           shiftedAll.forEach { tr ->
@@ -281,6 +319,9 @@ class RadarViewModel(
           }
           Quadruple(f, shiftedAll, dMap, nm)
         }
+        val highlights = withContext(Dispatchers.Default) {
+          RailwayStoriesAndArchive.buildOnTheMoveHighlights(enrichedAll, bundle.stations)
+        }
 
         _uiState.update { current ->
           val updatedDetail = current.selectedTrainDetail?.let { detail ->
@@ -290,7 +331,6 @@ class RadarViewModel(
           val crossing = current.selectedTrainNumber?.let { selectedNo ->
             computeCrossingAlert(selectedNo, enrichedAll)
           }
-          val highlights = RailwayStoriesAndArchive.buildOnTheMoveHighlights(enrichedAll, bundle.stations)
 
           current.copy(
             trains = filtered,
@@ -298,9 +338,9 @@ class RadarViewModel(
             onTheMoveHighlights = highlights,
             stations = bundle.stations,
             stationDelays = delayMap,
-            selectedFilter = filter,
-            minSpeedFilterKmh = minSpd,
-            movingOnlyFilter = movingOnly,
+            selectedFilter = selectedFilter.value,
+            minSpeedFilterKmh = minSpeedFilterFlow.value,
+            movingOnlyFilter = movingOnlyFilterFlow.value,
             selectedTrainDetail = updatedDetail,
             crossingAlert = crossing,
             nearMeSummary = nearMe,
@@ -368,12 +408,20 @@ class RadarViewModel(
 
     return allTrains
       .asSequence()
-      .filter { it.trainNumber != selectedTrainNo && !it.isNotRunning }
+      .filter { it.trainNumber != selectedTrainNo && !it.isNotRunning && !it.isHalted && it.speedKmh > 5 }
       .mapNotNull { other ->
         val bearingDiff = abs(((self.bearingDegrees - other.bearingDegrees + 540f) % 360f) - 180f)
-        if (bearingDiff < 115f) return@mapNotNull null
+        if (bearingDiff < 120f) return@mapNotNull null
         val distKm = Haversine.distanceMeters(self.latitude, self.longitude, other.latitude, other.longitude) / 1000.0
         if (distKm > 15.0) return@mapNotNull null
+        val bearingToOther = com.railradar.android.core.geo.BearingCalc.initialBearingDegrees(
+          self.latitude,
+          self.longitude,
+          other.latitude,
+          other.longitude,
+        )
+        val aheadAngle = abs(((bearingToOther - self.bearingDegrees + 540f) % 360f) - 180f)
+        if (aheadAngle > 45f) return@mapNotNull null
         CrossingAlert(
           otherTrainNumber = other.trainNumber,
           otherTrainName = other.trainName,
@@ -420,12 +468,10 @@ class RadarViewModel(
     }
     val distTrackKm = if (minTrackMeters == Double.MAX_VALUE) 0.0 else minTrackMeters / 1000.0
 
-    val passing = allTrains.filter { tr ->
+    val passing = allTrains.mapNotNull { tr ->
       val km = Haversine.distanceMeters(userPoint.latitude, userPoint.longitude, tr.latitude, tr.longitude) / 1000.0
-      km <= radiusKm
-    }.sortedBy { tr ->
-      Haversine.distanceMeters(userPoint.latitude, userPoint.longitude, tr.latitude, tr.longitude)
-    }
+      if (km <= radiusKm) km to tr else null
+    }.sortedBy { it.first }.map { it.second }
 
     return NearMeSummary(
       userPoint = userPoint,
@@ -444,7 +490,6 @@ class RadarViewModel(
     val snap = _uiState.value
     val parsed = NaturalLanguageRailQuery.parse(query, snap.stations, snap.allTrains)
     if (parsed != null) {
-      if (parsed.filter != null) selectedFilter.value = parsed.filter
       _uiState.update {
         it.copy(
           searchQuery = query,
@@ -453,7 +498,7 @@ class RadarViewModel(
         )
       }
       if (parsed.focusPoint != null) {
-        _uiEvents.tryEmit(RadarUiEvent.FlyToUserLocation(parsed.focusPoint, null))
+        _uiEvents.tryEmit(RadarUiEvent.FlyToPoint(parsed.focusPoint, zoom = 10.6, pitch = 42.0, bearing = 0f))
       }
     } else {
       _uiState.update { it.copy(searchQuery = query, nlpSearchSummary = null, nlpMatchedTrains = emptyList()) }
@@ -554,12 +599,19 @@ class RadarViewModel(
     pnrBerthNumber: Int? = null,
   ) {
     val openIn3D = enter3D && pnrCoachCode == null
+    trainDetailJob?.cancel()
+    weatherJob?.cancel()
+    photoJob?.cancel()
     _uiState.update {
-      if (openIn3D && it.mapStyle != RealMapStyle.SATELLITE_3D) {
+      if (openIn3D && !it.is3DSceneActive) {
         preFollowMapStyle = it.mapStyle
       }
       it.copy(
         selectedTrainNumber = trainNumber,
+        selectedTrainDetail = null,
+        liveWeather = WeatherSnapshot(),
+        followedTrainPhoto = null,
+        crossingAlert = null,
         selectedCoachCode = pnrCoachCode,
         selectedCoachLayout = null,
         highlightedPnrCoach = pnrCoachCode,
@@ -583,7 +635,7 @@ class RadarViewModel(
         nlpMatchedTrains = emptyList(),
       )
     }
-    viewModelScope.launch {
+    trainDetailJob = viewModelScope.launch {
       val rawDetail = container.trainRepository.getTrainDetail(trainNumber)
       val live = _uiState.value.allTrains.firstOrNull { it.trainNumber == trainNumber }
       val detail = if (rawDetail != null && live != null) recomputeDynamicHalts(rawDetail, live) else rawDetail
@@ -619,13 +671,15 @@ class RadarViewModel(
     _uiState.update {
       if (it.selectedTrainNumber == targetNo) it.copy(followedTrainPhoto = placeholderPhoto) else it
     }
-    viewModelScope.launch {
+    weatherJob?.cancel()
+    weatherJob = viewModelScope.launch {
       val weather = container.weatherClient.fetchWeather(train.latitude, train.longitude)
       _uiState.update {
         if (it.selectedTrainNumber == targetNo) it.copy(liveWeather = weather) else it
       }
     }
-    viewModelScope.launch {
+    photoJob?.cancel()
+    photoJob = viewModelScope.launch {
       val hydrated = container.photoClient.hydrateArchiveItem(placeholderPhoto)
       _uiState.update {
         if (it.selectedTrainNumber == targetNo) it.copy(followedTrainPhoto = hydrated) else it
@@ -800,7 +854,7 @@ class RadarViewModel(
   }
 
   fun toggleBookmark(itemType: String, codeOrNumber: String, label: String) {
-    val key = "${itemType.uppercase()}:${codeOrNumber.uppercase()}"
+    val key = "${itemType.uppercase(java.util.Locale.US)}:${codeOrNumber.uppercase(java.util.Locale.US)}"
     val saved = _uiState.value.savedBookmarks.any { it.bookmarkKey == key }
     viewModelScope.launch {
       container.passportRepository.toggleBookmark(itemType, codeOrNumber, label, saved)
@@ -813,11 +867,22 @@ class RadarViewModel(
   }
 
   fun startScenicReplay(landmark: RailwayLandmark) {
+    trainDetailJob?.cancel()
+    weatherJob?.cancel()
+    photoJob?.cancel()
     _uiState.update {
       if (!it.is3DSceneActive) preFollowMapStyle = it.mapStyle
       it.copy(
         selectedTrainNumber = null,
         selectedTrainDetail = null,
+        selectedCoachCode = null,
+        selectedCoachLayout = null,
+        highlightedPnrCoach = null,
+        highlightedPnrBerth = null,
+        crossingAlert = null,
+        showPhotoModal = false,
+        routeScrubberRatio = null,
+        cameraMode = CameraMode.FreeExplore,
         activeScenicReplay = landmark,
         mapStyle = RealMapStyle.SATELLITE_3D,
         followCameraAngle = FollowCameraAngle.TAIL,
@@ -885,11 +950,16 @@ class RadarViewModel(
 
   fun selectCoach(coach: CoachPosition) {
     val detail = _uiState.value.selectedTrainDetail ?: return
+    val targetTrainNumber = detail.trainNumber
     val isLhb = detail.rakeType != RakeType.EXPRESS_ICF
     viewModelScope.launch {
       val layout = container.trainRepository.getCoachLayout(coach.coachCode, coach.coachClass, isLhb)
-      _uiState.update {
-        it.copy(selectedCoachCode = coach.coachCode, selectedCoachLayout = layout)
+      _uiState.update { state ->
+        if (state.selectedTrainNumber == targetTrainNumber) {
+          state.copy(selectedCoachCode = coach.coachCode, selectedCoachLayout = layout)
+        } else {
+          state
+        }
       }
     }
   }
@@ -901,6 +971,9 @@ class RadarViewModel(
       else -> CameraMode.ScenicCabRide(trainNo, pitch = 68.0)
     }
     _uiState.update {
+      if (nextMode is CameraMode.ScenicCabRide && !it.is3DSceneActive) {
+        preFollowMapStyle = it.mapStyle
+      }
       it.copy(
         mapStyle = if (nextMode is CameraMode.ScenicCabRide) RealMapStyle.SATELLITE_3D else preFollowMapStyle,
         cameraMode = nextMode,
@@ -910,18 +983,21 @@ class RadarViewModel(
 
   fun setLockedFollow() {
     val trainNo = _uiState.value.selectedTrainNumber ?: return
-    _uiState.update { it.copy(cameraMode = CameraMode.LockedFollow(trainNo)) }
+    _uiState.update {
+      val restoreStyle = it.cameraMode is CameraMode.ScenicCabRide
+      it.copy(
+        cameraMode = CameraMode.LockedFollow(trainNo),
+        mapStyle = if (restoreStyle) preFollowMapStyle else it.mapStyle,
+      )
+    }
   }
 
   fun setFreeExplore() {
     val current = _uiState.value
+    if (current.is3DSceneActive) return
     if (current.cameraMode != CameraMode.FreeExplore) {
-      val restoreStyle = current.cameraMode is CameraMode.ScenicCabRide
       _uiState.update {
-        it.copy(
-          cameraMode = CameraMode.FreeExplore,
-          mapStyle = if (restoreStyle) preFollowMapStyle else it.mapStyle,
-        )
+        it.copy(cameraMode = CameraMode.FreeExplore)
       }
     }
   }
@@ -945,6 +1021,15 @@ class RadarViewModel(
   fun scheduleArrivalAlarm(halt: StationHalt, leadMinutes: Int) {
     val train = _uiState.value.selectedTrain ?: return
     val detail = _uiState.value.selectedTrainDetail
+    if (train.isNotRunning || train.exceptionType == com.railradar.android.domain.model.TrainExceptionType.TERMINATED) {
+      _uiState.update { it.copy(statusBannerMessage = "Cannot set an arrival alarm for a non-running or terminated train") }
+      return
+    }
+    if (halt.isPassed) {
+      _uiState.update { it.copy(statusBannerMessage = "${halt.stationCode} has already been passed") }
+      return
+    }
+    val safeLead = leadMinutes.coerceIn(1, 180)
     viewModelScope.launch {
       if (!container.alarmScheduler.hasNotificationPermission()) {
         _uiState.update {
@@ -965,11 +1050,10 @@ class RadarViewModel(
         val remainingKm = (halt.distanceKm - passedKm).coerceAtLeast(geoDistKm.toFloat()).toDouble()
         val effectiveSpeed = train.speedKmh.coerceAtLeast(detail?.averageSpeedKmh ?: 55).coerceAtLeast(35)
         val travelMs = ((remainingKm / effectiveSpeed) * 3_600_000.0).toLong()
-        val delayMs = halt.expectedDelayMinutes.coerceAtLeast(0) * 60_000L
-        now + travelMs + delayMs
+        now + travelMs
       }
 
-      val triggerAt = (haltEtaMillis - leadMinutes.coerceAtLeast(1) * 60_000L)
+      val triggerAt = (haltEtaMillis - safeLead * 60_000L)
         .coerceAtLeast(now + 5_000L)
 
       val alarm = DestinationAlarm(
@@ -977,25 +1061,23 @@ class RadarViewModel(
         trainName = train.trainName,
         targetStationCode = halt.stationCode,
         targetStationName = halt.stationName,
-        leadMinutes = leadMinutes,
+        leadMinutes = safeLead,
         triggerAtMillis = triggerAt,
-        isActive = true,
+        isActive = false,
         geofenceLatitude = halt.latitude,
         geofenceLongitude = halt.longitude,
         geofenceRadiusMeters = 10_000f,
       )
       val savedId = container.passportRepository.saveAlarm(alarm)
-      val result = container.alarmScheduler.scheduleWithStatus(alarm.copy(id = savedId))
-      if (result.scheduled && !result.isExact) {
-        container.alarmScheduler.buildExactAlarmSettingsIntent()?.let { intent ->
-          _uiEvents.tryEmit(RadarUiEvent.OpenExactAlarmSettings(intent))
-        }
+      val result = container.alarmScheduler.scheduleWithStatus(alarm.copy(id = savedId, isActive = true))
+      if (result.scheduled) {
+        container.passportRepository.toggleAlarm(savedId, active = true)
       }
 
       val message = when {
         !result.scheduled -> "Alarm could not be scheduled for ${halt.stationCode}: ${result.errorMessage ?: "system error"}"
-        result.isExact -> "Exact alarm set (GPS proximity needs active journey tracking) for ${halt.stationCode} ($leadMinutes min prior)"
-        else -> "Inexact alarm set — allow Exact Alarms in Settings for ${halt.stationCode} ($leadMinutes min prior)"
+        result.isExact -> "Exact alarm set (GPS proximity needs active journey tracking) for ${halt.stationCode} ($safeLead min prior)"
+        else -> "Inexact alarm set — allow Exact Alarms in Settings for ${halt.stationCode} ($safeLead min prior)"
       }
       _uiState.update { it.copy(statusBannerMessage = message) }
     }
@@ -1041,31 +1123,37 @@ class RadarViewModel(
     toCode: String,
     dateLabel: String,
   ) {
+    val cleanFrom = fromCode.trim().uppercase(java.util.Locale.US)
+    val cleanTo = toCode.trim().uppercase(java.util.Locale.US)
+    if (cleanFrom.isBlank() || cleanTo.isBlank() || cleanFrom == cleanTo) {
+      _uiState.update { it.copy(statusBannerMessage = "Select two different stations to log a journey") }
+      return
+    }
     val snap = _uiState.value
     val train = snap.allTrains.firstOrNull { it.trainNumber == trainNumber }
     val detail = snap.selectedTrainDetail?.takeIf { it.trainNumber == trainNumber }
-    val fromHalt = detail?.halts?.firstOrNull { it.stationCode.equals(fromCode, ignoreCase = true) }
-    val toHalt = detail?.halts?.firstOrNull { it.stationCode.equals(toCode, ignoreCase = true) }
+    val fromHalt = detail?.halts?.firstOrNull { it.stationCode.equals(cleanFrom, ignoreCase = true) }
+    val toHalt = detail?.halts?.firstOrNull { it.stationCode.equals(cleanTo, ignoreCase = true) }
+    val stA = snap.stations.firstOrNull { it.code.equals(cleanFrom, ignoreCase = true) }
+    val stB = snap.stations.firstOrNull { it.code.equals(cleanTo, ignoreCase = true) }
     val computedKm = when {
       fromHalt != null && toHalt != null && toHalt.distanceKm != fromHalt.distanceKm ->
         abs(toHalt.distanceKm - fromHalt.distanceKm)
-      detail != null -> detail.distanceKm
+      stA != null && stB != null ->
+        (Haversine.distanceMeters(stA.latitude, stA.longitude, stB.latitude, stB.longitude) / 1000.0).toInt().coerceAtLeast(5)
       else -> {
-        val stA = snap.stations.firstOrNull { it.code.equals(fromCode, ignoreCase = true) }
-        val stB = snap.stations.firstOrNull { it.code.equals(toCode, ignoreCase = true) }
-        if (stA != null && stB != null) {
-          (Haversine.distanceMeters(stA.latitude, stA.longitude, stB.latitude, stB.longitude) / 1000.0).toInt().coerceAtLeast(10)
-        } else 350
+        _uiState.update { it.copy(statusBannerMessage = "Could not compute distance for $cleanFrom → $cleanTo") }
+        return
       }
     }
-    val zoneCode = RailwayStoriesAndArchive.inferZoneCode(fromCode, snap.stations)
+    val zoneCode = RailwayStoriesAndArchive.inferZoneCode(cleanFrom, snap.stations)
     viewModelScope.launch {
       container.passportRepository.logJourney(
         JourneyLogEntry(
           trainNumber = trainNumber,
           trainName = train?.trainName ?: detail?.trainName ?: "Train $trainNumber",
-          fromCode = fromCode.uppercase(),
-          toCode = toCode.uppercase(),
+          fromCode = cleanFrom,
+          toCode = cleanTo,
           distanceKm = computedKm.coerceAtLeast(1),
           loggedAtMillis = System.currentTimeMillis(),
           isGpsVerified = false,
@@ -1075,7 +1163,7 @@ class RadarViewModel(
         ),
       )
       _uiState.update {
-        it.copy(statusBannerMessage = "Logged $trainNumber ($fromCode → $toCode · $computedKm km) to Passport")
+        it.copy(statusBannerMessage = "Logged $trainNumber ($cleanFrom → $cleanTo · $computedKm km) to Passport")
       }
     }
   }
@@ -1119,44 +1207,56 @@ class RadarViewModel(
     }
   }
 
-  fun exportOpenDataJson(context: android.content.Context) {
+  fun exportOpenDataJson(@Suppress("UNUSED_PARAMETER") context: android.content.Context) {
     viewModelScope.launch(Dispatchers.IO) {
-      val snap = _uiState.value
-      val root = org.json.JSONObject()
-      root.put("app", "RailRadar")
-      root.put("stationCount", snap.stations.size)
-      root.put("trainCount", snap.allTrains.size)
-      val stArr = org.json.JSONArray()
-      snap.stations.forEach { st ->
-        stArr.put(
-          org.json.JSONObject()
-            .put("code", st.code)
-            .put("name", st.name)
-            .put("regionalName", st.regionalName)
-            .put("zone", st.zone)
-            .put("lat", st.latitude)
-            .put("lon", st.longitude),
+      val result = runCatching {
+        val snap = _uiState.value
+        val root = org.json.JSONObject()
+        root.put("app", "RailRadar")
+        root.put("stationCount", snap.stations.size)
+        root.put("trainCount", snap.allTrains.size)
+        val stArr = org.json.JSONArray()
+        snap.stations.forEach { st ->
+          stArr.put(
+            org.json.JSONObject()
+              .put("code", st.code)
+              .put("name", st.name)
+              .put("regionalName", st.regionalName)
+              .put("zone", st.zone)
+              .put("lat", st.latitude)
+              .put("lon", st.longitude),
+          )
+        }
+        root.put("stations", stArr)
+        val dir = java.io.File(appContext.cacheDir, "shared").apply { mkdirs() }
+        val file = java.io.File(dir, "railradar_open_data.json")
+        file.writeText(root.toString(2))
+        val uri = androidx.core.content.FileProvider.getUriForFile(
+          appContext,
+          "${appContext.packageName}.fileprovider",
+          file,
         )
-      }
-      root.put("stations", stArr)
-      val file = java.io.File(context.cacheDir, "railradar_open_data.json")
-      file.writeText(root.toString(2))
-      val uri = androidx.core.content.FileProvider.getUriForFile(
-        context,
-        "${context.packageName}.fileprovider",
-        file,
-      )
-      val share = Intent(Intent.ACTION_SEND).apply {
-        type = "application/json"
-        putExtra(Intent.EXTRA_STREAM, uri)
-        putExtra(Intent.EXTRA_SUBJECT, "RailRadar Open-Data Catalog (${snap.stations.size} stations)")
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        Intent(Intent.ACTION_SEND).apply {
+          type = "application/json"
+          putExtra(Intent.EXTRA_STREAM, uri)
+          putExtra(Intent.EXTRA_SUBJECT, "RailRadar Open-Data Catalog (${snap.stations.size} stations)")
+          clipData = android.content.ClipData.newRawUri("RailRadar Open-Data JSON", uri)
+          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
       }
       withContext(Dispatchers.Main) {
-        runCatching {
-          context.startActivity(Intent.createChooser(share, "Export open-data JSON"))
-        }.onFailure {
-          _uiState.update { st -> st.copy(statusBannerMessage = "Unable to open share sheet") }
+        result.onSuccess { share ->
+          runCatching {
+            appContext.startActivity(
+              Intent.createChooser(share, "Export open-data JSON").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+          }.onFailure {
+            _uiState.update { st -> st.copy(statusBannerMessage = "Unable to open share sheet") }
+          }
+        }.onFailure { err ->
+          _uiState.update { st ->
+            st.copy(statusBannerMessage = "Export failed: ${err.message ?: "storage error"}")
+          }
         }
       }
     }

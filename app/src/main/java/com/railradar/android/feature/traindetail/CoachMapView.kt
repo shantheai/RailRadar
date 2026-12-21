@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.railradar.android.core.designsystem.LocalRailRadarColors
 import com.railradar.android.core.designsystem.RailRadarColors
@@ -103,7 +104,7 @@ fun CoachMapView(
       contentPadding = PaddingValues(vertical = 2.dp),
     ) {
       items(coaches, key = { "${it.positionIndex}_${it.coachCode}" }) { coach ->
-        val selected = coach.coachCode == selectedCoachCode
+        val selected = coach.coachCode.equals(selectedCoachCode, ignoreCase = true)
         val isPnrCoach = highlightedPnrCoach != null && coach.coachCode.equals(highlightedPnrCoach, ignoreCase = true)
         val accent = coachColor(coach.coachClass, rakeType)
         val shape = if (coach.coachClass == CoachClass.LOCO) {
@@ -200,7 +201,7 @@ fun CoachMapView(
               color = MaterialTheme.colorScheme.primary,
             )
           }
-          val selectedPos = coaches.firstOrNull { it.coachCode == selectedCoachLayout.coachCode }?.positionIndex ?: 0
+          val selectedPos = coaches.firstOrNull { it.coachCode.equals(selectedCoachLayout.coachCode, ignoreCase = true) }?.positionIndex ?: 0
           val distMeters = selectedPos * 22
           Text(
             text = "${selectedCoachLayout.rakeDesign} · ~$distMeters m from loco · $platformSideLabel",
@@ -343,6 +344,7 @@ private fun BerthCell(
       ),
       color = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
       maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
     )
     Spacer(Modifier.height(1.dp))
     Text(
@@ -350,6 +352,7 @@ private fun BerthCell(
       style = MaterialTheme.typography.labelSmall,
       color = if (highlighted) MaterialTheme.colorScheme.primary else ext.onSurfaceMuted,
       maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
     )
   }
 }
