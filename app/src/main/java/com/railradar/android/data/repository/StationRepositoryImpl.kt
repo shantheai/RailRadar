@@ -10,6 +10,7 @@ import com.railradar.android.data.local.TrainDao
 import com.railradar.android.data.remote.TelemetryDataSource
 import com.railradar.android.domain.model.MultiLegItinerary
 import com.railradar.android.domain.model.MysteryStationChallenge
+import com.railradar.android.domain.model.OvernightDestination
 import com.railradar.android.domain.model.PnrLookupSource
 import com.railradar.android.domain.model.PnrRecord
 import com.railradar.android.domain.model.PunctualityDayStat
@@ -327,6 +328,96 @@ class StationRepositoryImpl(
       .sortedBy { it.totalDurationMinutes }
       .distinctBy { it.viaCode }
       .take(6)
+  }
+
+  override suspend fun getOvernightDestinations(
+    originCode: String,
+    depStartMin: Int,
+    depEndMin: Int,
+    arrStartMin: Int,
+    arrEndMin: Int,
+  ): List<OvernightDestination> = withContext(Dispatchers.IO) {
+    trainRepository.ensureSeeded()
+    val origin = originCode.trim().uppercase(Locale.US)
+    if (origin.isBlank()) return@withContext emptyList()
+
+    val todayIst = LocalDate.now(istZone)
+    val todayDow = todayIst.dayOfWeek.value - 1 // 0=Mon..6=Sun
+    val stationByCode = trainDao.getAllStations().associateBy { it.code.uppercase(Locale.US) }
+    val originNeedle = "\"$origin\""
+
+    fun inWindow(minOfDay: Int, start: Int, end: Int): Boolean =
+      if (start <= end) {
+        minOfDay in start..end
+      } else {
+        minOfDay >= start || minOfDay <= end
+      }
+
+    val bestByDest = HashMap<String, OvernightDestination>()
+    val rows = trainDao.getAllTrainBoardRows()
+
+    for (row in rows) {
+      val exc = runCatching { TrainExceptionType.valueOf(row.exceptionType) }.getOrDefault(TrainExceptionType.NONE)
+      if (exc.stopsTrain) continue
+      if (!row.haltsJson.contains(originNeedle, ignoreCase = true)) continue
+
+      val halts = IndiaRailCatalog.decodeHalts(row.haltsJson, 0f)
+      val originIdx = halts.indexOfFirst { it.stationCode.equals(origin, ignoreCase = true) }
+      if (originIdx < 0 || originIdx >= halts.lastIndex) continue
+
+      val originHalt = halts[originIdx]
+      val depStr = originHalt.scheduledDeparture
+      val depMin = parseMinutesOfDay(depStr) ?: continue
+      if (!inWindow(depMin, depStartMin, depEndMin)) continue
+
+      // Account for wrap-around departure window (e.g., 22:00..02:00) and multi-day origin offsets.
+      val isAfterMidnightLeg = depStartMin > depEndMin && depMin <= depEndMin
+      val serviceDateShift = if (isAfterMidnightLeg) 1 else 0
+      val originStartDow = ((todayDow + serviceDateShift - originHalt.dayOffset) % 7 + 7) % 7
+      val mask = IndiaRailCatalog.runningDaysMaskForTrain(row.trainNumber)
+      if ((mask and (1 shl originStartDow)) == 0) continue
+
+      val depAbsMin = originHalt.dayOffset * 1440 + depMin
+      val rakeType = runCatching { RakeType.valueOf(row.rakeType) }.getOrDefault(RakeType.EXPRESS_LHB)
+
+      for (i in (originIdx + 1) until halts.size) {
+        val destHalt = halts[i]
+        val destCode = destHalt.stationCode.uppercase(Locale.US)
+        if (destCode == origin) continue
+        val arrStr = destHalt.scheduledArrival.takeIf { it != "--" } ?: destHalt.scheduledDeparture
+        val arrMin = parseMinutesOfDay(arrStr) ?: continue
+        if (!inWindow(arrMin, arrStartMin, arrEndMin)) continue
+
+        val rawDuration = (destHalt.dayOffset * 1440 + arrMin) - depAbsMin
+        val durationMin = if (rawDuration < 0) rawDuration + 1440 else rawDuration
+        // Keep genuine overnight journeys: 4 hours to 19 hours.
+        if (durationMin !in 240..1140) continue
+
+        val existing = bestByDest[destCode]
+        if (existing == null || durationMin < existing.durationMinutes) {
+          val st = stationByCode[destCode]
+          val distKm = (destHalt.distanceKm - originHalt.distanceKm).coerceAtLeast(50)
+          val dayDelta = (destHalt.dayOffset - originHalt.dayOffset).coerceAtLeast(if (arrMin < depMin) 1 else 0)
+          bestByDest[destCode] = OvernightDestination(
+            destinationCode = destCode,
+            destinationName = st?.name ?: destHalt.stationName,
+            state = st?.state.orEmpty(),
+            trainNumber = row.trainNumber,
+            trainName = row.trainName,
+            rakeType = rakeType,
+            departureTime = depStr,
+            arrivalTime = arrStr,
+            durationMinutes = durationMin,
+            distanceKm = distKm,
+            dayOffsetDelta = dayDelta,
+          )
+        }
+      }
+    }
+
+    bestByDest.values
+      .sortedWith(compareBy<OvernightDestination> { parseMinutesOfDay(it.arrivalTime) ?: 9999 }.thenBy { it.durationMinutes })
+      .take(40)
   }
 
   override suspend fun lookupPnr(pnrNumber: String): Result<PnrRecord> = withContext(Dispatchers.IO) {

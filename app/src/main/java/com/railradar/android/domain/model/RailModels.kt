@@ -509,3 +509,19 @@ data class OnTheMoveHighlight(
   val train: LiveTrainTelemetry,
   val regionContext: String,
 )
+
+@Immutable
+data class OvernightDestination(
+  val destinationCode: String,
+  val destinationName: String,
+  val state: String,
+  val trainNumber: String,
+  val trainName: String,
+  val rakeType: RakeType,
+  val departureTime: String,
+  val arrivalTime: String,
+  val durationMinutes: Int,
+  val distanceKm: Int,
+  val dayOffsetDelta: Int,
+)
+

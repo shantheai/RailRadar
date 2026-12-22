@@ -14,6 +14,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
@@ -44,8 +45,10 @@ import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.GpsFixed
 import androidx.compose.material.icons.outlined.Landscape
+import androidx.compose.material.icons.outlined.NightsStay
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.OpenInBrowser
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.ViewInAr
@@ -72,6 +75,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -128,6 +137,7 @@ fun TrainDetailSheet(
   isBookmarked: Boolean = false,
   onToggleBookmark: () -> Unit = {},
   allTrains: List<LiveTrainTelemetry> = emptyList(),
+  onSelectTrain: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -298,6 +308,48 @@ fun TrainDetailSheet(
           }
 
           Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+              onClick = {
+                val pct = (train.routeProgressRatio.coerceIn(0f, 1f) * 100).roundToInt()
+                val statusStr = when {
+                  train.isNotRunning -> train.exceptionType.label
+                  train.isHalted -> "Halted at ${train.nextStationCode}"
+                  train.delayMinutes <= 4 -> "On time"
+                  else -> "+${train.delayMinutes}m delay"
+                }
+                val midnights = detail?.let { computeMidnightCrossings(it.halts).size } ?: 0
+                val summary = buildString {
+                  append("${train.trainNumber} · ${train.trainName} (${train.rakeType.displayLabel})")
+                  if (train.originCode.isNotBlank() && train.destinationCode.isNotBlank()) {
+                    append("\nRoute: ${train.originCode} → ${train.destinationCode}")
+                  }
+                  append("\nStatus: $statusStr · ${train.speedKmh} km/h · $pct% complete")
+                  if (!train.isNotRunning && train.nextStationCode.isNotBlank()) {
+                    append("\nNext stop: ${train.nextStationCode} · ETA ${etaFormatter.formatEtaIst(train.nextStationEtaMillis)} IST")
+                  }
+                  if (midnights > 0) {
+                    append("\nOvernight crossings: $midnights midnight${if (midnights == 1) "" else "s"}")
+                  }
+                  append("\n\nShared via RailRadar")
+                }
+                val share = Intent(Intent.ACTION_SEND).apply {
+                  type = "text/plain"
+                  putExtra(Intent.EXTRA_SUBJECT, "${train.trainNumber} ${train.trainName}")
+                  putExtra(Intent.EXTRA_TEXT, summary)
+                }
+                runCatching {
+                  context.startActivity(Intent.createChooser(share, "Share Live Train Status"))
+                }
+              },
+              modifier = Modifier.testTag("train_share_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.Share,
+                contentDescription = "Share live journey",
+                tint = ext.onSurfaceMuted,
+                modifier = Modifier.size(22.dp),
+              )
+            }
             IconButton(
               onClick = onToggleBookmark,
               modifier = Modifier.testTag("train_bookmark_button"),
@@ -707,6 +759,15 @@ fun TrainDetailSheet(
           val halts = detail?.halts.orEmpty()
           val passedHalts = halts.filter { it.isPassed }
           val onTimeHalts = passedHalts.count { it.expectedDelayMinutes <= 4 }
+          val speedSegments = remember(halts, maxSpeed) {
+            computeSegmentSpeedProfile(halts, maxSpeed.coerceAtLeast(110))
+          }
+          val midnightCrossings = remember(halts) {
+            computeMidnightCrossings(halts)
+          }
+          val twinRuns = remember(train.trainNumber, train.originCode, train.destinationCode, allTrains.size) {
+            computeTwinRunEncounters(train, allTrains)
+          }
           val upcomingCrossings = remember(train.trainNumber, train.latitude, train.longitude, train.bearingDegrees, allTrains.size, remainingDist) {
             computeUpcomingCrossings(train, allTrains, remainingDist.toDouble())
           }
@@ -721,7 +782,7 @@ fun TrainDetailSheet(
               modifier = Modifier.padding(14.dp),
               verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-              Text("Speed & progress profile", style = MaterialTheme.typography.titleSmall)
+              Text("Segment speed & progress profile", style = MaterialTheme.typography.titleSmall)
               Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -734,56 +795,84 @@ fun TrainDetailSheet(
                 progress = { speedRatio },
                 modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
               )
-              if (halts.size >= 2) {
+              if (speedSegments.isNotEmpty()) {
                 val primaryColor = MaterialTheme.colorScheme.primary
                 val okColor = ext.statusOnTime
                 val trackColor = ext.glassStroke
-                androidx.compose.foundation.Canvas(
+                val fastestSeg = speedSegments.maxByOrNull { it.speedKmh }
+                val chartMaxSpeed = (speedSegments.maxOfOrNull { it.speedKmh } ?: maxSpeed).coerceAtLeast(maxSpeed)
+                val routeSpanKm = (speedSegments.last().endKm - speedSegments.first().startKm).coerceAtLeast(1)
+                val originKm = speedSegments.first().startKm
+
+                Canvas(
                   modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
+                    .height(68.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(ext.surfaceSubtle)
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                    .padding(horizontal = 8.dp, vertical = 8.dp)
+                    .testTag("speed_profile_chart"),
                 ) {
                   val w = size.width
                   val h = size.height
-                  val segments = (halts.size - 1).coerceAtLeast(1)
-                  val path = androidx.compose.ui.graphics.Path()
-                  val fillPath = androidx.compose.ui.graphics.Path()
-                  path.moveTo(0f, h)
-                  fillPath.moveTo(0f, h)
-                  for (s in 0 until segments) {
-                    val x0 = (s.toFloat() / segments) * w
-                    val x1 = ((s + 1).toFloat() / segments) * w
-                    val xm = (x0 + x1) / 2f
-                    val peakFactor = (0.72f + (((s * 37) % 25) / 100f)).coerceIn(0.65f, 0.96f)
-                    val peakY = h * (1f - peakFactor)
-                    path.cubicTo(x0 + (xm - x0) * 0.45f, peakY, x1 - (x1 - xm) * 0.45f, peakY, x1, h * 0.92f)
-                    fillPath.cubicTo(x0 + (xm - x0) * 0.45f, peakY, x1 - (x1 - xm) * 0.45f, peakY, x1, h * 0.92f)
+                  // Subtle mid-speed guide line (50% max)
+                  drawLine(
+                    color = trackColor.copy(alpha = 0.55f),
+                    start = Offset(0f, h * 0.5f),
+                    end = Offset(w, h * 0.5f),
+                    strokeWidth = 1f,
+                  )
+                  val fillPath = Path()
+                  val linePath = Path()
+                  var started = false
+                  speedSegments.forEach { seg ->
+                    val x0 = ((seg.startKm - originKm).toFloat() / routeSpanKm) * w
+                    val x1 = ((seg.endKm - originKm).toFloat() / routeSpanKm) * w
+                    val normSpd = (seg.speedKmh.toFloat() / chartMaxSpeed.toFloat()).coerceIn(0.08f, 1f)
+                    val topY = h * (1f - normSpd)
+                    val barW = (x1 - x0 - 2f).coerceAtLeast(2f)
+                    drawRoundRect(
+                      color = primaryColor.copy(alpha = if (seg == fastestSeg) 0.55f else 0.24f),
+                      topLeft = Offset(x0 + 1f, topY),
+                      size = Size(barW, h - topY),
+                      cornerRadius = CornerRadius(3f, 3f),
+                    )
+                    if (!started) {
+                      linePath.moveTo(x0, topY)
+                      fillPath.moveTo(x0, h)
+                      fillPath.lineTo(x0, topY)
+                      started = true
+                    } else {
+                      linePath.lineTo(x0, topY)
+                      fillPath.lineTo(x0, topY)
+                    }
+                    linePath.lineTo(x1, topY)
+                    fillPath.lineTo(x1, topY)
                   }
-                  fillPath.lineTo(w, h)
-                  fillPath.close()
-                  drawPath(fillPath, color = primaryColor.copy(alpha = 0.16f))
-                  drawPath(path, color = primaryColor, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3f))
+                  if (started) {
+                    fillPath.lineTo(w, h)
+                    fillPath.close()
+                    drawPath(fillPath, color = primaryColor.copy(alpha = 0.08f))
+                    drawPath(linePath, color = primaryColor, style = Stroke(width = 2.4f))
+                  }
                   val curX = (train.routeProgressRatio.coerceIn(0f, 1f)) * w
                   drawLine(
-                    color = trackColor,
-                    start = androidx.compose.ui.geometry.Offset(curX, 0f),
-                    end = androidx.compose.ui.geometry.Offset(curX, h),
+                    color = okColor.copy(alpha = 0.8f),
+                    start = Offset(curX, 0f),
+                    end = Offset(curX, h),
                     strokeWidth = 2f,
                   )
-                  drawCircle(
-                    color = okColor,
-                    radius = 5.5f,
-                    center = androidx.compose.ui.geometry.Offset(curX, h * (1f - speedRatio.coerceIn(0.1f, 0.9f))),
+                  val dotY = h * (1f - (train.speedKmh.toFloat() / chartMaxSpeed.toFloat()).coerceIn(0.08f, 0.96f))
+                  drawCircle(color = Color.White, radius = 7f, center = Offset(curX, dotY))
+                  drawCircle(color = okColor, radius = 4.5f, center = Offset(curX, dotY))
+                }
+                if (fastestSeg != null) {
+                  Text(
+                    text = "Fastest leg: ${fastestSeg.fromCode}→${fastestSeg.toCode} at ${fastestSeg.speedKmh} km/h avg (${fastestSeg.endKm - fastestSeg.startKm} km · ${fastestSeg.durationMin}m)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ext.onSurfaceMuted,
                   )
                 }
-                Text(
-                  text = "Modeled accel / cruise / halt profile across ${halts.size} scheduled halts",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = ext.onSurfaceMuted,
-                )
               }
               Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -804,6 +893,93 @@ fun TrainDetailSheet(
                   style = MaterialTheme.typography.labelMedium,
                   color = if (train.delayMinutes <= 4) ext.statusOnTime else ext.statusMinorDelay,
                 )
+              }
+            }
+          }
+
+          if (midnightCrossings.isNotEmpty()) {
+            Surface(
+              modifier = Modifier.fillMaxWidth().testTag("midnight_crossings_card"),
+              shape = MaterialTheme.shapes.medium,
+              color = ext.surfaceElevated,
+              border = BorderStroke(1.dp, ext.glassStroke),
+            ) {
+              Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Outlined.NightsStay,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                  )
+                  Text(
+                    text = "Overnight journey · ${midnightCrossings.size} midnight${if (midnightCrossings.size == 1) "" else "s"}",
+                    style = MaterialTheme.typography.titleSmall,
+                  )
+                }
+                midnightCrossings.forEach { mc ->
+                  Text(
+                    text = "• Day ${mc.dayNumber} begins after ${mc.beforeStationCode} → arrives ${mc.afterStationCode} (${mc.afterStationName})",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ext.onSurfaceMuted,
+                  )
+                }
+              }
+            }
+          }
+
+          if (twinRuns.isNotEmpty()) {
+            Surface(
+              modifier = Modifier.fillMaxWidth().testTag("twin_runs_card"),
+              shape = MaterialTheme.shapes.medium,
+              color = ext.surfaceElevated,
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+            ) {
+              Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Text("Return / twin-run services", style = MaterialTheme.typography.titleSmall)
+                twinRuns.forEach { other ->
+                  Row(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .clip(RoundedCornerShape(8.dp))
+                      .background(ext.surfaceSubtle)
+                      .clickable { onSelectTrain(other.trainNumber) }
+                      .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                  ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                      Text(
+                        text = "${other.trainNumber} · ${other.trainName}",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                      Text(
+                        text = "${other.originCode} → ${other.destinationCode} · ${other.speedKmh} km/h · Next ${other.nextStationCode}",
+                        style = TelemetryNumericStyle,
+                        color = ext.onSurfaceMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                      text = "Follow",
+                      style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                      color = MaterialTheme.colorScheme.primary,
+                    )
+                  }
+                }
               }
             }
           }
@@ -829,13 +1005,29 @@ fun TrainDetailSheet(
                 color = MaterialTheme.colorScheme.primary,
               )
               upcomingCrossings.take(3).forEach { (other, distKm) ->
-                Text(
-                  text = String.format(Locale.US, "• %s %s · ~%.0f km ahead · %d km/h", other.trainNumber, other.trainName, distKm, other.speedKmh),
-                  style = TelemetryNumericStyle,
-                  color = ext.onSurfaceMuted,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSelectTrain(other.trainNumber) }
+                    .padding(vertical = 2.dp),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Text(
+                    text = String.format(Locale.US, "• %s %s · ~%.0f km ahead · %d km/h", other.trainNumber, other.trainName, distKm, other.speedKmh),
+                    style = TelemetryNumericStyle,
+                    color = ext.onSurfaceMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                  )
+                  Text(
+                    text = "Track",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 6.dp),
+                  )
+                }
               }
             }
           }
@@ -1071,3 +1263,119 @@ private fun computeUpcomingCrossings(
     .take(12)
     .toList()
 }
+
+internal data class SpeedProfileSegment(
+  val fromCode: String,
+  val toCode: String,
+  val startKm: Int,
+  val endKm: Int,
+  val speedKmh: Int,
+  val durationMin: Int,
+)
+
+internal data class MidnightCrossing(
+  val dayNumber: Int,
+  val beforeStationCode: String,
+  val afterStationCode: String,
+  val afterStationName: String,
+)
+
+private fun parseHaltMinutes(hhMm: String): Int? {
+  val trimmed = hhMm.trim()
+  if (trimmed == "--" || !trimmed.contains(":")) return null
+  val parts = trimmed.split(":")
+  if (parts.size != 2) return null
+  val h = parts[0].toIntOrNull() ?: return null
+  val m = parts[1].toIntOrNull() ?: return null
+  return h.coerceIn(0, 23) * 60 + m.coerceIn(0, 59)
+}
+
+internal fun computeSegmentSpeedProfile(
+  halts: List<StationHalt>,
+  maxSpeedCapKmh: Int = 160,
+): List<SpeedProfileSegment> {
+  if (halts.size < 2) return emptyList()
+  val cap = maxSpeedCapKmh.coerceIn(80, 200)
+  val segments = ArrayList<SpeedProfileSegment>(halts.size - 1)
+  for (i in 0 until halts.size - 1) {
+    val a = halts[i]
+    val b = halts[i + 1]
+    val distKm = (b.distanceKm - a.distanceKm)
+    if (distKm <= 0) continue
+    val depMin = parseHaltMinutes(a.scheduledDeparture) ?: parseHaltMinutes(a.scheduledArrival)
+    val arrMin = parseHaltMinutes(b.scheduledArrival) ?: parseHaltMinutes(b.scheduledDeparture)
+    if (depMin == null || arrMin == null) continue
+    var durMin = (b.dayOffset * 1440 + arrMin) - (a.dayOffset * 1440 + depMin)
+    if (durMin <= 0) durMin += 1440
+    if (durMin <= 0 || durMin > 1440) continue
+    val rawSpeed = (distKm.toDouble() / (durMin.toDouble() / 60.0)).roundToInt()
+    segments.add(
+      SpeedProfileSegment(
+        fromCode = a.stationCode,
+        toCode = b.stationCode,
+        startKm = a.distanceKm,
+        endKm = b.distanceKm,
+        speedKmh = rawSpeed.coerceIn(15, cap),
+        durationMin = durMin,
+      ),
+    )
+  }
+  return segments
+}
+
+internal fun computeMidnightCrossings(halts: List<StationHalt>): List<MidnightCrossing> {
+  if (halts.size < 2) return emptyList()
+  val crossings = mutableListOf<MidnightCrossing>()
+  var prevDay = halts.first().dayOffset
+  for (i in 1 until halts.size) {
+    val cur = halts[i]
+    if (cur.dayOffset > prevDay) {
+      for (day in (prevDay + 1)..cur.dayOffset) {
+        crossings.add(
+          MidnightCrossing(
+            dayNumber = day + 1,
+            beforeStationCode = halts[i - 1].stationCode,
+            afterStationCode = cur.stationCode,
+            afterStationName = cur.stationName,
+          ),
+        )
+      }
+      prevDay = cur.dayOffset
+    }
+  }
+  return crossings
+}
+
+internal fun computeTwinRunEncounters(
+  train: LiveTrainTelemetry,
+  allTrains: List<LiveTrainTelemetry>,
+): List<LiveTrainTelemetry> {
+  if (allTrains.isEmpty()) return emptyList()
+  val selfNum = train.trainNumber.trim().toIntOrNull()
+  val selfOrig = train.originCode.trim().uppercase(Locale.US)
+  val selfDest = train.destinationCode.trim().uppercase(Locale.US)
+  return allTrains
+    .asSequence()
+    .filter { other ->
+      if (other.trainNumber == train.trainNumber) return@filter false
+      val otherNum = other.trainNumber.trim().toIntOrNull()
+      val oOrig = other.originCode.trim().uppercase(Locale.US)
+      val oDest = other.destinationCode.trim().uppercase(Locale.US)
+      val isSwappedEndpoints = selfOrig.isNotBlank() && selfDest.isNotBlank() &&
+        oOrig == selfDest && oDest == selfOrig
+      val sharesAnyEndpoint = (selfOrig.isNotBlank() && (oOrig == selfOrig || oDest == selfOrig)) ||
+        (selfDest.isNotBlank() && (oOrig == selfDest || oDest == selfDest))
+      val isAdjacentPair = selfNum != null && otherNum != null && abs(selfNum - otherNum) == 1 && sharesAnyEndpoint
+      isSwappedEndpoints || isAdjacentPair
+    }
+    .sortedWith(
+      compareByDescending<LiveTrainTelemetry> { other ->
+        val oOrig = other.originCode.trim().uppercase(Locale.US)
+        val oDest = other.destinationCode.trim().uppercase(Locale.US)
+        selfOrig.isNotBlank() && selfDest.isNotBlank() && oOrig == selfDest && oDest == selfOrig
+      }.thenByDescending { !it.isNotRunning },
+    )
+    .take(3)
+    .toList()
+}
+

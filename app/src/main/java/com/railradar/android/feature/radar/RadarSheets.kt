@@ -2,7 +2,9 @@ package com.railradar.android.feature.radar
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,24 +17,31 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.FilterList
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Train
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -53,22 +62,26 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.railradar.android.core.designsystem.DelaySignalBadge
 import com.railradar.android.core.designsystem.ExceptionSignalBadge
+import com.railradar.android.core.designsystem.IstAtmosphere
 import com.railradar.android.core.designsystem.LightingMode
 import com.railradar.android.core.designsystem.LocalRailRadarColors
 import com.railradar.android.core.designsystem.StationCodeChip
 import com.railradar.android.core.designsystem.TactileFilterPill
 import com.railradar.android.core.designsystem.TelemetryNumericStyle
+import com.railradar.android.domain.model.DataSourceMode
 import com.railradar.android.domain.model.LiveTrainTelemetry
 import com.railradar.android.domain.model.NearMeSummary
 import com.railradar.android.domain.model.RadarFilter
@@ -784,3 +797,470 @@ fun AllLiveTrainsBottomSheet(
     }
   }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NetworkUpdatesBottomSheet(
+  allTrains: List<LiveTrainTelemetry>,
+  stationCount: Int,
+  dataSourceMode: DataSourceMode,
+  isOnline: Boolean,
+  hasCustomApiEndpoint: Boolean,
+  lastSyncMillis: Long,
+  lastTelemetryError: String?,
+  weatherConditionLabel: String,
+  onRefreshNow: () -> Unit,
+  onOpenSettings: () -> Unit,
+  onOpenFilter: () -> Unit,
+  onOpenAllTrains: () -> Unit,
+  onSelectTrain: (String) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val ext = LocalRailRadarColors.current
+  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+  val summary = remember(allTrains) {
+    val total = allTrains.size
+    val running = allTrains.count { !it.isNotRunning && !it.isHalted }
+    val halted = allTrains.count { !it.isNotRunning && it.isHalted }
+    val notRunning = allTrains.count { it.isNotRunning }
+    val delayed = allTrains.count { !it.isNotRunning && it.delayMinutes > 4 }
+    val cancelled = allTrains.count {
+      it.exceptionType == TrainExceptionType.CANCELLED || it.exceptionType == TrainExceptionType.PART_CANCELLED
+    }
+    val diverted = allTrains.count {
+      it.exceptionType == TrainExceptionType.DIVERTED || it.exceptionType == TrainExceptionType.RESCHEDULED
+    }
+    val terminated = allTrains.count { it.exceptionType == TrainExceptionType.TERMINATED }
+    val verifiedTrack = allTrains.count { it.isVerifiedTrack }
+    val liveReported = allTrains.count { it.isStrictlyLive }
+    val topAlerts = allTrains
+      .filter { it.exceptionType != TrainExceptionType.NONE || it.delayMinutes >= 15 }
+      .sortedWith(
+        compareByDescending<LiveTrainTelemetry> { it.exceptionType.isSevere }
+          .thenByDescending { it.exceptionType != TrainExceptionType.NONE }
+          .thenByDescending { it.delayMinutes },
+      )
+      .take(6)
+    NetworkSummaryStats(
+      total = total,
+      running = running,
+      halted = halted,
+      notRunning = notRunning,
+      delayed = delayed,
+      cancelled = cancelled,
+      diverted = diverted,
+      terminated = terminated,
+      verifiedTrack = verifiedTrack,
+      liveReported = liveReported,
+      topAlerts = topAlerts,
+    )
+  }
+
+  val verifiedFraction = if (summary.total > 0) {
+    (summary.verifiedTrack.toFloat() / summary.total.toFloat()).coerceIn(0f, 1f)
+  } else {
+    0f
+  }
+  val syncLabel = remember(lastSyncMillis) {
+    if (lastSyncMillis <= 0L) {
+      "Bundled IST schedule"
+    } else {
+      val ageSec = ((System.currentTimeMillis() - lastSyncMillis) / 1000L).coerceAtLeast(0L)
+      when {
+        ageSec < 60L -> "Synced ${ageSec}s ago"
+        ageSec < 3600L -> "Synced ${ageSec / 60L}m ago"
+        else -> "Synced ${ageSec / 3600L}h ago"
+      }
+    }
+  }
+
+  ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    sheetState = sheetState,
+    containerColor = MaterialTheme.colorScheme.surface,
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .navigationBarsPadding()
+        .padding(horizontal = 16.dp, vertical = 8.dp)
+        .verticalScroll(rememberScrollState())
+        .testTag("network_updates_sheet"),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text("Network Updates & Coverage", style = MaterialTheme.typography.titleLarge)
+          Text(
+            text = String.format(
+              Locale.US,
+              "IST %s · %,d trains · %,d stations",
+              IstAtmosphere.formattedIstShort(),
+              summary.total,
+              stationCount,
+            ),
+            style = TelemetryNumericStyle,
+            color = MaterialTheme.colorScheme.primary,
+          )
+        }
+        IconButton(onClick = onDismiss) {
+          Icon(Icons.Outlined.Close, contentDescription = "Close network updates")
+        }
+      }
+
+      // Fleet KPI grid (2 rows x 3 cards)
+      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        NetworkMetricTile(
+          label = "Running",
+          value = String.format(Locale.US, "%,d", summary.running),
+          accent = ext.statusOnTime,
+          modifier = Modifier.weight(1f),
+        )
+        NetworkMetricTile(
+          label = "Halted",
+          value = String.format(Locale.US, "%,d", summary.halted),
+          accent = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.weight(1f),
+        )
+        NetworkMetricTile(
+          label = "Not Run",
+          value = String.format(Locale.US, "%,d", summary.notRunning),
+          accent = ext.onSurfaceMuted,
+          modifier = Modifier.weight(1f),
+        )
+      }
+      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        NetworkMetricTile(
+          label = "Delayed",
+          value = String.format(Locale.US, "%,d", summary.delayed),
+          accent = ext.statusMinorDelay,
+          modifier = Modifier.weight(1f),
+        )
+        NetworkMetricTile(
+          label = "Cancelled",
+          value = String.format(Locale.US, "%,d", summary.cancelled),
+          accent = ext.statusDelayed,
+          modifier = Modifier.weight(1f),
+        )
+        NetworkMetricTile(
+          label = "Divert/Arr",
+          value = String.format(Locale.US, "%,d", summary.diverted + summary.terminated),
+          accent = MaterialTheme.colorScheme.secondary,
+          modifier = Modifier.weight(1f),
+        )
+      }
+
+      // OSM-Verified Track Coverage Card
+      Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = ext.surfaceElevated,
+        border = BorderStroke(1.dp, ext.glassStroke),
+      ) {
+        Column(
+          modifier = Modifier.padding(12.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text("OSM-verified track coverage", style = MaterialTheme.typography.titleSmall)
+            Text(
+              text = String.format(
+                Locale.US,
+                "%.1f%% (%,d / %,d)",
+                verifiedFraction * 100f,
+                summary.verifiedTrack,
+                summary.total,
+              ),
+              style = TelemetryNumericStyle,
+              color = ext.statusOnTime,
+            )
+          }
+          LinearProgressIndicator(
+            progress = { verifiedFraction },
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(6.dp)
+              .clip(RoundedCornerShape(3.dp)),
+            color = ext.statusOnTime,
+            trackColor = ext.surfaceSubtle,
+          )
+          Text(
+            text = "Curated mainlines use OpenStreetMap track geometry; remaining services interpolate along station coordinates.",
+            style = MaterialTheme.typography.bodySmall,
+            color = ext.onSurfaceMuted,
+          )
+        }
+      }
+
+      // Data Sources & Sync Status
+      Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = ext.surfaceElevated,
+        border = BorderStroke(1.dp, ext.glassStroke),
+      ) {
+        Column(
+          modifier = Modifier.padding(12.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Text("Data feeds & sync health", style = MaterialTheme.typography.titleSmall)
+          StatusDotRow(
+            label = "Network status",
+            value = if (isOnline) "Online · $syncLabel" else "Offline · Room DB cache",
+            dotColor = if (isOnline) ext.statusOnTime else ext.statusMinorDelay,
+          )
+          StatusDotRow(
+            label = "Live GPS feed",
+            value = when {
+              summary.liveReported > 0 -> "${summary.liveReported} provider-confirmed live"
+              hasCustomApiEndpoint -> "HTTPS endpoint configured"
+              else -> "Unconfigured (IST timetable active)"
+            },
+            dotColor = when {
+              summary.liveReported > 0 -> ext.statusOnTime
+              hasCustomApiEndpoint -> MaterialTheme.colorScheme.primary
+              else -> ext.statusMinorDelay
+            },
+          )
+          StatusDotRow(
+            label = "Weather layer",
+            value = if (isOnline) "Open-Meteo (5-min) · $weatherConditionLabel" else "Offline fallback",
+            dotColor = if (isOnline) ext.statusOnTime else ext.onSurfaceMuted,
+          )
+          StatusDotRow(
+            label = "Operating mode",
+            value = dataSourceMode.label,
+            dotColor = MaterialTheme.colorScheme.primary,
+          )
+          if (!lastTelemetryError.isNullOrBlank()) {
+            Text(
+              text = "Last sync note: $lastTelemetryError",
+              style = MaterialTheme.typography.labelSmall,
+              color = ext.statusMinorDelay,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+      }
+
+      if (summary.topAlerts.isNotEmpty()) {
+        HorizontalDivider(color = ext.glassStroke)
+        Text("Active exceptions & major delays", style = MaterialTheme.typography.titleSmall)
+        summary.topAlerts.forEach { tr ->
+          Surface(
+            onClick = {
+              onDismiss()
+              onSelectTrain(tr.trainNumber)
+            },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            color = ext.surfaceElevated,
+            border = BorderStroke(1.dp, ext.glassStroke),
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                  text = "${tr.trainNumber} · ${tr.trainName}",
+                  style = MaterialTheme.typography.titleSmall,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                  text = tr.exceptionSummary.ifBlank {
+                    "${tr.originCode} → ${tr.destinationCode} · Next ${tr.nextStationCode}"
+                  },
+                  style = MaterialTheme.typography.bodySmall,
+                  color = ext.onSurfaceMuted,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+              Spacer(Modifier.width(8.dp))
+              if (tr.exceptionType != TrainExceptionType.NONE) {
+                ExceptionSignalBadge(
+                  label = tr.exceptionType.label,
+                  isCritical = tr.exceptionType.isSevere,
+                )
+              } else {
+                DelaySignalBadge(delayMinutes = tr.delayMinutes)
+              }
+            }
+          }
+        }
+      }
+
+      // Action buttons
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Button(
+          onClick = {
+            onRefreshNow()
+          },
+          modifier = Modifier
+            .weight(1f)
+            .heightIn(min = 48.dp)
+            .testTag("network_updates_refresh_button"),
+        ) {
+          Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(6.dp))
+          Text("Refresh")
+        }
+        OutlinedButton(
+          onClick = {
+            onDismiss()
+            onOpenSettings()
+          },
+          modifier = Modifier
+            .weight(1f)
+            .heightIn(min = 48.dp)
+            .testTag("network_updates_settings_button"),
+        ) {
+          Icon(Icons.Outlined.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(6.dp))
+          Text("Live API")
+        }
+      }
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        OutlinedButton(
+          onClick = {
+            onDismiss()
+            onOpenFilter()
+          },
+          modifier = Modifier
+            .weight(1f)
+            .heightIn(min = 48.dp)
+            .testTag("network_updates_filter_button"),
+        ) {
+          Icon(Icons.Outlined.FilterList, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(6.dp))
+          Text("Filter fleet")
+        }
+        OutlinedButton(
+          onClick = {
+            onDismiss()
+            onOpenAllTrains()
+          },
+          modifier = Modifier
+            .weight(1f)
+            .heightIn(min = 48.dp)
+            .testTag("network_updates_directory_button"),
+        ) {
+          Icon(Icons.Outlined.Train, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(6.dp))
+          Text("All trains")
+        }
+      }
+      Spacer(Modifier.height(10.dp))
+    }
+  }
+}
+
+private data class NetworkSummaryStats(
+  val total: Int,
+  val running: Int,
+  val halted: Int,
+  val notRunning: Int,
+  val delayed: Int,
+  val cancelled: Int,
+  val diverted: Int,
+  val terminated: Int,
+  val verifiedTrack: Int,
+  val liveReported: Int,
+  val topAlerts: List<LiveTrainTelemetry>,
+)
+
+@Composable
+private fun NetworkMetricTile(
+  label: String,
+  value: String,
+  accent: Color,
+  modifier: Modifier = Modifier,
+) {
+  val ext = LocalRailRadarColors.current
+  Surface(
+    modifier = modifier,
+    shape = RoundedCornerShape(12.dp),
+    color = ext.surfaceElevated,
+    border = BorderStroke(1.dp, accent.copy(alpha = 0.28f)),
+  ) {
+    Column(
+      modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+      verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+      Text(
+        text = value,
+        style = TelemetryNumericStyle.copy(fontWeight = FontWeight.Bold),
+        color = accent,
+        maxLines = 1,
+      )
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall,
+        color = ext.onSurfaceMuted,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+  }
+}
+
+@Composable
+private fun StatusDotRow(
+  label: String,
+  value: String,
+  dotColor: Color,
+) {
+  val ext = LocalRailRadarColors.current
+  Row(
+    modifier = Modifier.fillMaxWidth(),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.SpaceBetween,
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Box(
+        modifier = Modifier
+          .size(7.dp)
+          .clip(CircleShape)
+          .background(dotColor),
+      )
+      Text(
+        text = label,
+        style = MaterialTheme.typography.bodySmall,
+        color = ext.onSurfaceMuted,
+      )
+    }
+    Text(
+      text = value,
+      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+      color = MaterialTheme.colorScheme.onSurface,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.padding(start = 8.dp),
+    )
+  }
+}
+

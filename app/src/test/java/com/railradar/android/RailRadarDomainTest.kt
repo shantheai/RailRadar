@@ -7,6 +7,12 @@ import com.railradar.android.core.geo.TrackInterpolator
 import com.railradar.android.data.local.IndiaRailCatalog
 import com.railradar.android.domain.model.CoachClass
 import com.railradar.android.domain.model.GeoPoint
+import com.railradar.android.domain.model.LiveTrainTelemetry
+import com.railradar.android.domain.model.RakeType
+import com.railradar.android.domain.model.StationHalt
+import com.railradar.android.feature.traindetail.computeMidnightCrossings
+import com.railradar.android.feature.traindetail.computeSegmentSpeedProfile
+import com.railradar.android.feature.traindetail.computeTwinRunEncounters
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import org.junit.Assert.assertEquals
@@ -94,5 +100,53 @@ class RailRadarDomainTest {
     assertEquals("Aisle", ecLayout.berths[1].berthType)
     assertEquals("Aisle", ecLayout.berths[2].berthType)
     assertEquals("Window", ecLayout.berths[3].berthType)
+  }
+
+  @Test
+  fun trainDetailAnalytics_computesSpeedProfileMidnightsAndTwins() {
+    val halts = listOf(
+      StationHalt("NDLS", "New Delhi", "--", "22:00", 0, "1", 0, 0, 28.64, 77.22, true),
+      StationHalt("AGC", "Agra Cantt", "00:30", "00:35", 0, "1", 200, 1, 27.15, 77.99, false),
+      StationHalt("ET", "Itarsi Jn", "08:35", "08:45", 0, "3", 800, 1, 22.61, 77.76, false),
+      StationHalt("SBC", "KSR Bengaluru", "06:45", "--", 0, "1", 2200, 2, 12.97, 77.57, false),
+    )
+
+    val speeds = computeSegmentSpeedProfile(halts, maxSpeedCapKmh = 130)
+    assertEquals(3, speeds.size)
+    assertEquals("NDLS", speeds[0].fromCode)
+    assertEquals("AGC", speeds[0].toCode)
+    assertEquals(80, speeds[0].speedKmh) // 200 km / 2.5h = 80 km/h
+    assertEquals(75, speeds[1].speedKmh) // 600 km / 8.0h = 75 km/h
+
+    val midnights = computeMidnightCrossings(halts)
+    assertEquals(2, midnights.size)
+    assertEquals(2, midnights[0].dayNumber)
+    assertEquals("AGC", midnights[0].afterStationCode)
+    assertEquals(3, midnights[1].dayNumber)
+    assertEquals("SBC", midnights[1].afterStationCode)
+
+    fun dummyTrain(no: String, orig: String, dest: String) = LiveTrainTelemetry(
+      trainNumber = no,
+      trainName = "Train $no",
+      rakeType = RakeType.RAJDHANI_LHB,
+      latitude = 20.0,
+      longitude = 77.0,
+      bearingDegrees = 180f,
+      speedKmh = 100,
+      delayMinutes = 0,
+      nextStationCode = dest,
+      nextStationEtaMillis = 0L,
+      platformNumber = "1",
+      routeProgressRatio = 0.5f,
+      lastUpdatedMillis = 0L,
+      originCode = orig,
+      destinationCode = dest,
+    )
+
+    val self = dummyTrain("22691", "SBC", "NZM")
+    val twin = dummyTrain("22692", "NZM", "SBC")
+    val unrelated = dummyTrain("22690", "MAS", "CBE")
+    val matches = computeTwinRunEncounters(self, listOf(self, twin, unrelated))
+    assertEquals(listOf("22692"), matches.map { it.trainNumber })
   }
 }

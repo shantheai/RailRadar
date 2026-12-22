@@ -9,6 +9,7 @@ import com.railradar.android.domain.model.JourneyLogEntry
 import com.railradar.android.domain.model.LiveTrainTelemetry
 import com.railradar.android.domain.model.MultiLegItinerary
 import com.railradar.android.domain.model.MysteryStationChallenge
+import com.railradar.android.domain.model.OvernightDestination
 import com.railradar.android.domain.model.PnrRecord
 import com.railradar.android.domain.model.PunctualityDayStat
 import com.railradar.android.domain.model.RailwayLandmark
@@ -67,6 +68,13 @@ interface StationRepository {
   suspend fun getSevenDayPunctuality(stationCode: String): List<PunctualityDayStat>
   suspend fun getLandmarks(): List<RailwayLandmark>
   suspend fun getMultiLegItineraries(fromCode: String, toCode: String): List<MultiLegItinerary>
+  suspend fun getOvernightDestinations(
+    originCode: String,
+    depStartMin: Int,
+    depEndMin: Int,
+    arrStartMin: Int,
+    arrEndMin: Int,
+  ): List<OvernightDestination>
   suspend fun lookupPnr(pnrNumber: String): Result<PnrRecord>
   suspend fun getSavedPnrs(): Flow<List<PnrRecord>>
   suspend fun getDailyMysteryChallenge(): MysteryStationChallenge

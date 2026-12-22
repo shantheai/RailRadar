@@ -90,6 +90,7 @@ data class RadarUiState(
   val showNearMeSheet: Boolean = false,
   val showSettingsSheet: Boolean = false,
   val showFilterSheet: Boolean = false,
+  val showNetworkUpdatesSheet: Boolean = false,
   val showAlongTheWaySheet: Boolean = false,
   val statusBannerMessage: String? = null,
 ) {

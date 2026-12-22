@@ -286,7 +286,7 @@ fun RadarScreen(
         ) {
           LiquidGlassSurface(
             shape = RoundedCornerShape(16.dp),
-            onClick = { viewModel.openFilterSheet(true) },
+            onClick = { viewModel.openNetworkUpdatesSheet(true) },
             modifier = Modifier
               .weight(1f, fill = false)
               .padding(end = 8.dp)
@@ -331,7 +331,7 @@ fun RadarScreen(
               }
               Icon(
                 imageVector = Icons.Outlined.KeyboardArrowDown,
-                contentDescription = "Filter live trains",
+                contentDescription = "Network updates and coverage",
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(18.dp),
               )
@@ -1316,6 +1316,9 @@ fun RadarScreen(
           }
         },
         allTrains = state.allTrains,
+        onSelectTrain = { trainNo ->
+          viewModel.selectTrain(trainNo, lockFollow = true, enter3D = true)
+        },
         modifier = Modifier.align(Alignment.BottomCenter),
       )
     }
@@ -1330,6 +1333,27 @@ fun RadarScreen(
         Text(msg)
       }
     }
+  }
+
+  if (state.showNetworkUpdatesSheet) {
+    NetworkUpdatesBottomSheet(
+      allTrains = state.allTrains,
+      stationCount = state.stations.size,
+      dataSourceMode = state.dataSourceMode,
+      isOnline = state.isOnline,
+      hasCustomApiEndpoint = state.customApiEndpoint.isNotBlank(),
+      lastSyncMillis = state.lastSyncMillis,
+      lastTelemetryError = state.lastTelemetryError,
+      weatherConditionLabel = state.liveWeather.conditionLabel,
+      onRefreshNow = viewModel::syncCacheNow,
+      onOpenSettings = { viewModel.openSettings(true) },
+      onOpenFilter = { viewModel.openFilterSheet(true) },
+      onOpenAllTrains = { showAllLiveTrainsSheet = true },
+      onSelectTrain = { trainNo ->
+        viewModel.selectTrain(trainNo, lockFollow = true, enter3D = true)
+      },
+      onDismiss = { viewModel.openNetworkUpdatesSheet(false) },
+    )
   }
 
   if (state.showFilterSheet) {

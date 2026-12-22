@@ -9,6 +9,7 @@ import com.railradar.android.data.local.RailwayStoriesAndArchive
 import com.railradar.android.domain.model.LiveTrainTelemetry
 import com.railradar.android.domain.model.MultiLegItinerary
 import com.railradar.android.domain.model.MysteryStationChallenge
+import com.railradar.android.domain.model.OvernightDestination
 import com.railradar.android.domain.model.PhotoCategory
 import com.railradar.android.domain.model.PnrRecord
 import com.railradar.android.domain.model.RailPhotoItem
@@ -30,10 +31,51 @@ import kotlinx.coroutines.launch
 enum class ExploreSection(val label: String) {
   PNR("PNR Status"),
   TRIP_PLANNER("Multi-Leg Trip"),
+  BY_BREAKFAST("By Breakfast"),
   LANDMARKS_FASTEST("Landmarks & Fastest"),
   PHOTO_ARCHIVE("Photo Archive"),
   MYSTERY("Daily Mystery"),
 }
+
+data class OvernightWindowPreset(
+  val id: String,
+  val label: String,
+  val subtitle: String,
+  val depStartMin: Int,
+  val depEndMin: Int,
+  val arrStartMin: Int,
+  val arrEndMin: Int,
+)
+
+val OvernightWindowPresets = listOf(
+  OvernightWindowPreset(
+    id = "tonight",
+    label = "Tonight · 05–09",
+    subtitle = "Depart 20:00–23:59 · Wake 05:00–09:00",
+    depStartMin = 20 * 60,
+    depEndMin = 23 * 60 + 59,
+    arrStartMin = 5 * 60,
+    arrEndMin = 9 * 60,
+  ),
+  OvernightWindowPreset(
+    id = "evening",
+    label = "Evening · 05–10",
+    subtitle = "Depart 17:00–22:00 · Wake 05:00–10:00",
+    depStartMin = 17 * 60,
+    depEndMin = 22 * 60,
+    arrStartMin = 5 * 60,
+    arrEndMin = 10 * 60,
+  ),
+  OvernightWindowPreset(
+    id = "late",
+    label = "Late Night · 06–12",
+    subtitle = "Depart 22:00–02:00 · Arrive 06:00–12:00",
+    depStartMin = 22 * 60,
+    depEndMin = 2 * 60,
+    arrStartMin = 6 * 60,
+    arrEndMin = 12 * 60,
+  ),
+)
 
 @Immutable
 data class ExploreUiState(
@@ -46,6 +88,11 @@ data class ExploreUiState(
   val tripToCode: String = "BSB",
   val itineraries: List<MultiLegItinerary> = emptyList(),
   val hasSearchedTrips: Boolean = false,
+  val breakfastOriginCode: String = "NDLS",
+  val breakfastPresetIndex: Int = 0,
+  val overnightDestinations: List<OvernightDestination> = emptyList(),
+  val isLoadingOvernight: Boolean = false,
+  val hasSearchedOvernight: Boolean = false,
   val landmarks: List<RailwayLandmark> = emptyList(),
   val fastestTrains: List<LiveTrainTelemetry> = emptyList(),
   val mysteryChallenge: MysteryStationChallenge? = null,
@@ -77,6 +124,7 @@ class ExploreViewModel(
   private var hydrationJob: kotlinx.coroutines.Job? = null
   private var photoSearchJob: kotlinx.coroutines.Job? = null
   private var connectionsJob: kotlinx.coroutines.Job? = null
+  private var overnightJob: kotlinx.coroutines.Job? = null
   private var isCheckingPnr = false
   private var isSubmittingGuess = false
 
@@ -169,6 +217,49 @@ class ExploreViewModel(
     _uiState.update { it.copy(section = section) }
     if (section == ExploreSection.PHOTO_ARCHIVE) {
       hydrateArchiveVisible()
+    } else if (section == ExploreSection.BY_BREAKFAST && !_uiState.value.hasSearchedOvernight) {
+      loadOvernightDestinations()
+    }
+  }
+
+  fun setBreakfastOrigin(originCode: String) {
+    val clean = originCode.trim().uppercase(java.util.Locale.US)
+    if (clean.isBlank()) return
+    _uiState.update { it.copy(breakfastOriginCode = clean) }
+    loadOvernightDestinations(originOverride = clean)
+  }
+
+  fun setBreakfastPreset(presetIndex: Int) {
+    val safeIdx = presetIndex.coerceIn(0, OvernightWindowPresets.lastIndex)
+    _uiState.update { it.copy(breakfastPresetIndex = safeIdx) }
+    loadOvernightDestinations(presetOverride = safeIdx)
+  }
+
+  fun loadOvernightDestinations(
+    originOverride: String? = null,
+    presetOverride: Int? = null,
+  ) {
+    overnightJob?.cancel()
+    val snap = _uiState.value
+    val origin = originOverride ?: snap.breakfastOriginCode
+    val presetIdx = (presetOverride ?: snap.breakfastPresetIndex).coerceIn(0, OvernightWindowPresets.lastIndex)
+    val preset = OvernightWindowPresets[presetIdx]
+    _uiState.update { it.copy(isLoadingOvernight = true) }
+    overnightJob = viewModelScope.launch {
+      val list = container.stationRepository.getOvernightDestinations(
+        originCode = origin,
+        depStartMin = preset.depStartMin,
+        depEndMin = preset.depEndMin,
+        arrStartMin = preset.arrStartMin,
+        arrEndMin = preset.arrEndMin,
+      )
+      _uiState.update {
+        it.copy(
+          overnightDestinations = list,
+          isLoadingOvernight = false,
+          hasSearchedOvernight = true,
+        )
+      }
     }
   }
 

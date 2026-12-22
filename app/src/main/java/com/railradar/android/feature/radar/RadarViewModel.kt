@@ -951,6 +951,10 @@ class RadarViewModel(
     _uiState.update { it.copy(showFilterSheet = show) }
   }
 
+  fun openNetworkUpdatesSheet(show: Boolean) {
+    _uiState.update { it.copy(showNetworkUpdatesSheet = show) }
+  }
+
   fun selectCoach(coach: CoachPosition) {
     val detail = _uiState.value.selectedTrainDetail ?: return
     val targetTrainNumber = detail.trainNumber

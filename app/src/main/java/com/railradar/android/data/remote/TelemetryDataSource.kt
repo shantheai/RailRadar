@@ -664,6 +664,7 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
         }
         list
       }
+      null -> emptyList()
       else -> emptyList()
     }
   }

@@ -1,5 +1,6 @@
 package com.railradar.android.feature.explore
 
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -26,10 +28,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.NightsStay
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Train
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -108,7 +112,7 @@ fun ExploreScreen(
         color = MaterialTheme.colorScheme.onSurface,
       )
       Text(
-        text = "PNR, transfers, Photo Archive, 7-day delay compare & Daily Mystery",
+        text = "PNR, By Breakfast, transfers, Photo Archive & Daily Mystery",
         style = MaterialTheme.typography.bodySmall,
         color = ext.onSurfaceMuted,
       )
@@ -377,6 +381,229 @@ fun ExploreScreen(
                     text = "Layover ${trip.layoverMinutes} min · Total ${trip.totalDurationMinutes / 60}h ${trip.totalDurationMinutes % 60}m · ${trip.totalDistanceKm} km",
                     style = TelemetryNumericStyle,
                     color = ext.onSurfaceMuted,
+                  )
+                }
+              }
+            }
+          }
+        }
+
+        ExploreSection.BY_BREAKFAST -> {
+          val activePreset = OvernightWindowPresets[state.breakfastPresetIndex.coerceIn(0, OvernightWindowPresets.lastIndex)]
+          val majorHubs = listOf("NDLS", "CSMT", "SBC", "HWH", "MAS", "HYB", "ADI", "PNBE")
+
+          item(key = "breakfast_controls") {
+            Surface(
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("by_breakfast_card"),
+              shape = MaterialTheme.shapes.medium,
+              color = ext.surfaceElevated,
+              border = BorderStroke(1.dp, ext.glassStroke),
+            ) {
+              Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Outlined.NightsStay,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                  )
+                  Column {
+                    Text("Where could I wake up tomorrow?", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                      text = "Scans all real overnight trains running today in IST",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = ext.onSurfaceMuted,
+                    )
+                  }
+                }
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  OutlinedButton(
+                    onClick = { stationPickerTarget = "BREAKFAST_ORIGIN" },
+                    modifier = Modifier
+                      .weight(1f)
+                      .heightIn(min = 48.dp)
+                      .testTag("breakfast_pick_origin"),
+                  ) {
+                    Text("Departing: ${state.breakfastOriginCode}", style = TelemetryNumericStyle)
+                  }
+                  if (state.overnightDestinations.isNotEmpty()) {
+                    OutlinedButton(
+                      onClick = {
+                        val lines = state.overnightDestinations.take(10).joinToString("\n") { d ->
+                          "• ${d.destinationName} (${d.destinationCode}) — ${d.trainNumber} dep ${d.departureTime} → arr ${d.arrivalTime} (${d.durationMinutes / 60}h ${d.durationMinutes % 60}m)"
+                        }
+                        val shareText = "By Breakfast from ${state.breakfastOriginCode} (${activePreset.subtitle}):\n$lines\n\nShared via RailRadar"
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                          type = "text/plain"
+                          putExtra(Intent.EXTRA_SUBJECT, "Overnight trains from ${state.breakfastOriginCode}")
+                          putExtra(Intent.EXTRA_TEXT, shareText)
+                        }
+                        runCatching {
+                          context.startActivity(Intent.createChooser(intent, "Share Overnight Destinations"))
+                        }
+                      },
+                      modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("breakfast_share_button"),
+                    ) {
+                      Icon(Icons.Outlined.Share, contentDescription = "Share overnight destinations", modifier = Modifier.size(18.dp))
+                    }
+                  }
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                  items(majorHubs, key = { "hub_$it" }) { hub ->
+                    TactileFilterPill(
+                      label = hub,
+                      selected = state.breakfastOriginCode.equals(hub, ignoreCase = true),
+                      onClick = { viewModel.setBreakfastOrigin(hub) },
+                      modifier = Modifier.testTag("breakfast_hub_$hub"),
+                    )
+                  }
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                  items(OvernightWindowPresets.indices.toList(), key = { "preset_$it" }) { idx ->
+                    val preset = OvernightWindowPresets[idx]
+                    TactileFilterPill(
+                      label = preset.label,
+                      selected = state.breakfastPresetIndex == idx,
+                      onClick = { viewModel.setBreakfastPreset(idx) },
+                      modifier = Modifier.testTag("breakfast_preset_${preset.id}"),
+                    )
+                  }
+                }
+                Text(
+                  text = activePreset.subtitle,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = ext.onSurfaceMuted,
+                )
+              }
+            }
+          }
+
+          if (state.isLoadingOvernight) {
+            item(key = "breakfast_loading") {
+              LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+          } else if (state.hasSearchedOvernight && state.overnightDestinations.isEmpty()) {
+            item(key = "breakfast_empty") {
+              Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+                color = ext.surfaceElevated,
+                border = BorderStroke(1.dp, ext.glassStroke),
+              ) {
+                Text(
+                  text = "No overnight departures found from ${state.breakfastOriginCode} for ${activePreset.label} today. Try the Evening or Late Night window, or pick a nearby junction.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = ext.onSurfaceMuted,
+                  modifier = Modifier.padding(14.dp),
+                )
+              }
+            }
+          } else if (state.overnightDestinations.isNotEmpty()) {
+            item(key = "breakfast_count") {
+              Text(
+                text = "${state.overnightDestinations.size} cities reachable by morning from ${state.breakfastOriginCode}",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+              )
+            }
+            items(state.overnightDestinations, key = { "bf_${it.destinationCode}_${it.trainNumber}" }) { dest ->
+              Surface(
+                onClick = { onInspectTrainWithPnr(dest.trainNumber, null, null) },
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .testTag("breakfast_dest_${dest.destinationCode}"),
+                shape = MaterialTheme.shapes.medium,
+                color = ext.surfaceElevated,
+                border = BorderStroke(1.dp, ext.glassStroke),
+              ) {
+                Column(
+                  modifier = Modifier.padding(14.dp),
+                  verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(8.dp),
+                      modifier = Modifier.weight(1f),
+                    ) {
+                      StationCodeChip(code = dest.destinationCode, highlighted = true)
+                      Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                          text = dest.destinationName,
+                          style = MaterialTheme.typography.titleSmall,
+                          maxLines = 1,
+                          overflow = TextOverflow.Ellipsis,
+                        )
+                        if (dest.state.isNotBlank()) {
+                          Text(
+                            text = dest.state,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ext.onSurfaceMuted,
+                            maxLines = 1,
+                          )
+                        }
+                      }
+                    }
+                    Text(
+                      text = "Arr ${dest.arrivalTime}",
+                      style = TelemetryNumericStyle.copy(fontWeight = FontWeight.Bold),
+                      color = ext.statusOnTime,
+                    )
+                  }
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(6.dp),
+                      modifier = Modifier.weight(1f),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Outlined.Train,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(15.dp),
+                      )
+                      Text(
+                        text = "${dest.trainNumber} · ${dest.trainName}",
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                      text = "Track",
+                      style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                      color = MaterialTheme.colorScheme.primary,
+                    )
+                  }
+                  Text(
+                    text = "Dep ${dest.departureTime} → Arr ${dest.arrivalTime}${if (dest.dayOffsetDelta > 0) " (+${dest.dayOffsetDelta}d)" else ""} · ${dest.durationMinutes / 60}h ${dest.durationMinutes % 60}m · ${dest.distanceKm} km · ${dest.rakeType.displayLabel}",
+                    style = TelemetryNumericStyle,
+                    color = ext.onSurfaceMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                   )
                 }
               }
@@ -932,16 +1159,25 @@ fun ExploreScreen(
   }
 
   stationPickerTarget?.let { target ->
-    val oppositeCode = if (target == "FROM") state.tripToCode else state.tripFromCode
+    val oppositeCode = when (target) {
+      "FROM" -> state.tripToCode
+      "TO" -> state.tripFromCode
+      else -> ""
+    }
+    val sheetTitle = when (target) {
+      "FROM" -> "Select Origin Station"
+      "TO" -> "Select Destination Station"
+      else -> "Select Departure Station"
+    }
     StationPickerSheet(
-      title = if (target == "FROM") "Select Origin Station" else "Select Destination Station",
+      title = sheetTitle,
       stations = state.stations,
       excludedCode = oppositeCode,
       onSelect = { st ->
-        if (target == "FROM") {
-          viewModel.setTripEndpoints(st.code, state.tripToCode)
-        } else {
-          viewModel.setTripEndpoints(state.tripFromCode, st.code)
+        when (target) {
+          "FROM" -> viewModel.setTripEndpoints(st.code, state.tripToCode)
+          "TO" -> viewModel.setTripEndpoints(state.tripFromCode, st.code)
+          else -> viewModel.setBreakfastOrigin(st.code)
         }
         stationPickerTarget = null
       },

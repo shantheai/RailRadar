@@ -1,8 +1,11 @@
 package com.railradar.android.feature.station
 
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,10 +19,12 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -33,10 +38,15 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -267,6 +277,7 @@ fun StationBoardScreen(
 ) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
   val ext = LocalRailRadarColors.current
+  val context = LocalContext.current
   val selectedStation = state.stations.firstOrNull { it.code == state.selectedStationCode }
   val visibleStations = state.filteredStations
 
@@ -279,7 +290,7 @@ fun StationBoardScreen(
   ) {
     Column(
       modifier = Modifier.padding(horizontal = 16.dp),
-      verticalArrangement = Arrangement.spacedBy(4.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -322,33 +333,57 @@ fun StationBoardScreen(
           }
         }
         if (selectedStation != null) {
-          val isBookmarked = state.savedBookmarks.any {
-            it.bookmarkKey == "STATION:${selectedStation.code.uppercase(Locale.US)}"
-          }
-          IconButton(
-            onClick = { viewModel.toggleStationBookmark(selectedStation) },
-            modifier = Modifier.testTag("station_bookmark_button"),
-          ) {
-            Icon(
-              imageVector = if (isBookmarked) Icons.Filled.Star else Icons.Outlined.StarBorder,
-              contentDescription = if (isBookmarked) "Remove station bookmark" else "Bookmark station",
-              tint = if (isBookmarked) MaterialTheme.colorScheme.primary else ext.onSurfaceMuted,
-            )
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+              onClick = {
+                val topLines = state.entries.take(6).joinToString("\n") { e ->
+                  val delayTxt = if (e.delayMinutes <= 4) "On time" else "+${e.delayMinutes}m"
+                  "• ${e.trainNumber} ${e.trainName} | ${e.scheduledTimeLabel} → ${e.etaLabel} | PF ${e.platformNumber} ($delayTxt)"
+                }.ifBlank { "No trains in current ${state.windowHours}h window." }
+                val boardText = buildString {
+                  append("${selectedStation.name} (${selectedStation.code})")
+                  if (selectedStation.regionalName.isNotBlank()) append(" · ${selectedStation.regionalName}")
+                  append("\n${selectedStation.zone} Zone · ${selectedStation.state} · MSL ${selectedStation.elevationMeters}m · ${selectedStation.platformsCount} PF")
+                  append("\n\nUpcoming (${state.windowHours}h board):\n$topLines")
+                  append("\n\nShared via RailRadar")
+                }
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                  type = "text/plain"
+                  putExtra(Intent.EXTRA_SUBJECT, "${selectedStation.code} Live Station Board")
+                  putExtra(Intent.EXTRA_TEXT, boardText)
+                }
+                runCatching {
+                  context.startActivity(Intent.createChooser(intent, "Share Station Board"))
+                }
+              },
+              modifier = Modifier.testTag("station_share_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.Share,
+                contentDescription = "Share station board",
+                tint = ext.onSurfaceMuted,
+              )
+            }
+            val isBookmarked = state.savedBookmarks.any {
+              it.bookmarkKey == "STATION:${selectedStation.code.uppercase(Locale.US)}"
+            }
+            IconButton(
+              onClick = { viewModel.toggleStationBookmark(selectedStation) },
+              modifier = Modifier.testTag("station_bookmark_button"),
+            ) {
+              Icon(
+                imageVector = if (isBookmarked) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                contentDescription = if (isBookmarked) "Remove station bookmark" else "Bookmark station",
+                tint = if (isBookmarked) MaterialTheme.colorScheme.primary else ext.onSurfaceMuted,
+              )
+            }
           }
         }
       }
       if (selectedStation != null) {
-        val regional = if (state.showRegionalNames && selectedStation.regionalName.isNotBlank()) {
-          " · ${selectedStation.regionalName}"
-        } else {
-          ""
-        }
-        Text(
-          text = "${selectedStation.code}$regional · ${selectedStation.name} (${selectedStation.platformsCount} PF · ${selectedStation.zone})",
-          style = MaterialTheme.typography.bodySmall,
-          color = ext.onSurfaceMuted,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
+        IndianRailwaysNameboard(
+          station = selectedStation,
+          showRegionalName = state.showRegionalNames,
         )
       }
     }
@@ -702,3 +737,87 @@ fun StationBoardScreen(
     }
   }
 }
+
+@Composable
+private fun IndianRailwaysNameboard(
+  station: StationInfo,
+  showRegionalName: Boolean,
+  modifier: Modifier = Modifier,
+) {
+  val enamelYellow = Color(0xFFFACC15)
+  val enamelBlack = Color(0xFF111827)
+  Box(
+    modifier = modifier
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(8.dp))
+      .background(enamelYellow)
+      .border(2.dp, enamelBlack, RoundedCornerShape(8.dp))
+      .padding(4.dp)
+      .testTag("indian_railways_nameboard"),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .border(1.5.dp, enamelBlack, RoundedCornerShape(5.dp))
+        .padding(horizontal = 12.dp, vertical = 8.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+      if (showRegionalName && station.regionalName.isNotBlank()) {
+        Text(
+          text = station.regionalName,
+          color = enamelBlack,
+          fontSize = 14.sp,
+          fontWeight = FontWeight.Bold,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          textAlign = TextAlign.Center,
+        )
+      }
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Text(
+          text = station.name.uppercase(Locale.US),
+          color = enamelBlack,
+          fontSize = 18.sp,
+          fontWeight = FontWeight.ExtraBold,
+          letterSpacing = 0.8.sp,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f, fill = false),
+        )
+        Box(
+          modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(enamelBlack)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        ) {
+          Text(
+            text = station.code.uppercase(Locale.US),
+            color = enamelYellow,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = 0.6.sp,
+          )
+        }
+      }
+      Text(
+        text = buildString {
+          if (station.elevationMeters > 0) append("MSL ${station.elevationMeters}m · ")
+          append("${station.zone} · ")
+          if (station.state.isNotBlank()) append("${station.state} · ")
+          append("${station.platformsCount} PF")
+        },
+        color = enamelBlack.copy(alpha = 0.86f),
+        fontSize = 10.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.3.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+  }
+}
+

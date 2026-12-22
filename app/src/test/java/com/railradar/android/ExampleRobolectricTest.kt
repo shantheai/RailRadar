@@ -744,4 +744,38 @@ class ExampleRobolectricTest {
     assertEquals("Attempts must cap at 4", 4, afterExhaust.attemptsUsed)
     innerSource.close()
   }
+
+  @Test
+  fun byBreakfast_returnsUniqueOvernightDestinationsFromRealCatalog() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val roomDb = Room.inMemoryDatabaseBuilder(context, RailDatabase::class.java)
+      .allowMainThreadQueries()
+      .build()
+    db = roomDb
+    val prefs = PreferencesRepositoryImpl(context)
+    val dataSource = KtorAndSimulatedTelemetryDataSource()
+    val netMonitor = NetworkMonitor(context)
+    val trainRepo = TrainRepositoryImpl(context, roomDb.trainDao(), dataSource, prefs, netMonitor)
+    val stationRepo = StationRepositoryImpl(roomDb.trainDao(), roomDb.passportDao(), trainRepo, prefs, dataSource, netMonitor)
+    trainRepo.ensureSeeded()
+
+    // Evening 17:00-22:00 -> Morning 05:00-10:00 from NDLS
+    val destinations = stationRepo.getOvernightDestinations(
+      originCode = "NDLS",
+      depStartMin = 17 * 60,
+      depEndMin = 22 * 60,
+      arrStartMin = 5 * 60,
+      arrEndMin = 10 * 60,
+    )
+    assertTrue("Expected real overnight destinations from NDLS, got ${destinations.size}", destinations.isNotEmpty())
+    val codes = destinations.map { it.destinationCode }
+    assertEquals("Destinations must be deduplicated", codes.size, codes.toSet().size)
+    assertTrue("Origin must not appear in destinations", "NDLS" !in codes)
+    assertTrue(
+      "All durations must be 4h..19h overnight trips",
+      destinations.all { it.durationMinutes in 240..1140 },
+    )
+    dataSource.close()
+  }
 }
+
