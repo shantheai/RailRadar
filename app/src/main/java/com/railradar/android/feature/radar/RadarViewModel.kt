@@ -266,7 +266,10 @@ class RadarViewModel(
           )
         }
       }
-      val lines = uniqueCorridors.values.toList()
+      val allLines = uniqueCorridors.values.toList()
+      val verifiedLines = allLines.filter { it.isVerifiedTrack }
+      val fallbackLines = allLines.filter { !it.isVerifiedTrack }.take(220)
+      val lines = verifiedLines + fallbackLines
       withContext(Dispatchers.Main) {
         _uiState.update { it.copy(corridors = lines, trainRoutes = routes) }
       }

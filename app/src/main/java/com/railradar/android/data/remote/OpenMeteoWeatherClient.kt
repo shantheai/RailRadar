@@ -80,7 +80,7 @@ class OpenMeteoWeatherClient {
   }
 
   companion object {
-    private const val CACHE_TTL_MS = 15 * 60 * 1000L
+    private const val CACHE_TTL_MS = 5 * 60 * 1000L
 
     fun mapWmoToWeather(wmoCode: Int, tempC: Int?, precipitationMm: Double, visibilityMeters: Double): WeatherSnapshot {
       val (label, baseFog, baseRain) = when (wmoCode) {

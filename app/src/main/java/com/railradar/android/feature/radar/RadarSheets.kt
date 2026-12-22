@@ -587,11 +587,11 @@ fun OsmCreditsDialog(onDismiss: () -> Unit) {
     text = {
       Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
         Text(
-          "Vector tiles & railway geometry: © OpenStreetMap contributors (ODbL) and OpenFreeMap.\n\n" +
-            "Default Satellite 3D imagery: Sentinel-2 cloudless – https://s2maps.eu by EOX IT Services GmbH (CC BY 4.0, contains modified Copernicus Sentinel data 2025).\n\n" +
-            "Optional dev-only imagery: Tiles © Esri, Maxar, Earthstar Geographics (switch back to EOxCloudless before public distribution).\n\n" +
-            "Elevation relief DEM: AWS Terrain Tiles (Mapzen/Terrarium) with flat fallback.\n\n" +
-            "Live weather: Open-Meteo (CC BY 4.0). Photos: Wikimedia Commons (CC BY-SA / Public Domain). 3D rolling stock models rendered procedurally on device.",
+          "Railway network & timetables: 5,100+ real Indian Railways trains and 8,500+ stations from MIT-licensed open dataset (prasenjit-27/Indian-Railway-Data) + curated OSM-verified corridors. Synchronized live to Indian Standard Time (IST).\n\n" +
+            "Vector tiles & railway geometry: © OpenStreetMap contributors (ODbL) and OpenFreeMap.\n\n" +
+            "High-resolution Satellite imagery: Tiles © Esri, Maxar, Earthstar Geographics. Alternate Satellite layer: Sentinel-2 cloudless – https://s2maps.eu by EOX IT Services GmbH (CC BY 4.0, Copernicus Sentinel 2025).\n\n" +
+            "Elevation relief DEM (Terrain 3D): AWS Terrain Tiles (Mapzen/Terrarium) with flat fallback.\n\n" +
+            "Live weather: Open-Meteo (CC BY 4.0, 5-min refresh). Photos: Wikimedia Commons (CC BY-SA / Public Domain). Optional live GPS/delay sync supports RailRadar API (https://api.railradar.in/v1) or any HTTPS JSON feed. 3D rolling stock rendered procedurally on device.",
         )
       }
     },

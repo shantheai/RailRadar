@@ -139,6 +139,23 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
     val totalMeters: Double,
     val haltCodes: List<String>,
     val haltDistancesMeters: List<Double>,
+    val runningDaysMask: Int,
+    val haltArrAbsMin: IntArray,
+    val haltDepAbsMin: IntArray,
+    val haltRatios: FloatArray,
+    val firstDepMinOfDay: Int,
+    val totalDurationMin: Int,
+    val hasScheduleTimes: Boolean,
+    val isInitiallyTerminated: Boolean,
+  )
+
+  internal data class IstSchedulePosition(
+    val progressRatio: Float,
+    val speedKmh: Int,
+    val isHalted: Boolean,
+    val isRunning: Boolean,
+    val nextHaltIdx: Int,
+    val etaMillis: Long,
   )
 
   internal data class CachedRealObservation(
@@ -153,6 +170,15 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
     if (url.isBlank()) return false
     val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
     return uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()
+  }
+
+  private fun parseClockMin(hhMm: String): Int? {
+    if (hhMm.isBlank() || hhMm == "--" || !hhMm.contains(':')) return null
+    val colon = hhMm.indexOf(':')
+    val h = hhMm.substring(0, colon).trim().toIntOrNull() ?: return null
+    val m = hhMm.substring(colon + 1).take(2).trim().toIntOrNull() ?: return null
+    if (h !in 0..23 || m !in 0..59) return null
+    return h * 60 + m
   }
 
   override fun streamTelemetry(
@@ -183,6 +209,30 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
       val maxKm = halts.lastOrNull()?.distanceKm?.coerceAtLeast(1) ?: 1
       val exceptionType = runCatching { TrainExceptionType.valueOf(entity.exceptionType) }
         .getOrDefault(TrainExceptionType.NONE)
+      val haltArrAbs = IntArray(halts.size) { -1 }
+      val haltDepAbs = IntArray(halts.size) { -1 }
+      val haltRatios = FloatArray(halts.size)
+      var prevAbs = -1
+      halts.forEachIndexed { idx, h ->
+        haltRatios[idx] = (h.distanceKm.toFloat() / maxKm.toFloat()).coerceIn(0f, 1f)
+        val arrBase = parseClockMin(h.scheduledArrival)?.let { h.dayOffset * 1440 + it }
+        val rawDepBase = parseClockMin(h.scheduledDeparture)?.let { h.dayOffset * 1440 + it }
+        val depBase = if (arrBase != null && rawDepBase != null && rawDepBase < arrBase) rawDepBase + 1440 else rawDepBase
+        var arrAdj = arrBase
+        var depAdj = depBase
+        if (prevAbs >= 0) {
+          if (arrAdj != null && arrAdj < prevAbs) arrAdj += 1440
+          if (depAdj != null && depAdj < (arrAdj ?: prevAbs)) depAdj += 1440
+        }
+        haltArrAbs[idx] = arrAdj ?: depAdj ?: -1
+        haltDepAbs[idx] = depAdj ?: arrAdj ?: -1
+        val last = haltDepAbs[idx].takeIf { it >= 0 } ?: haltArrAbs[idx]
+        if (last >= 0) prevAbs = last
+      }
+      val firstDep = if (halts.size >= 2) haltDepAbs[0] else -1
+      val lastArr = if (halts.size >= 2) haltArrAbs[halts.lastIndex] else -1
+      val totalDur = if (firstDep >= 0 && lastArr > firstDep) lastArr - firstDep else 0
+      val hasSchedule = halts.size >= 2 && firstDep in 0..1439 && totalDur in 10..5760
       CachedCorridor(
         train = entity,
         rakeType = runCatching { RakeType.valueOf(entity.rakeType) }.getOrDefault(RakeType.EXPRESS_LHB),
@@ -194,6 +244,14 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
         totalMeters = totalMeters,
         haltCodes = halts.map { it.stationCode },
         haltDistancesMeters = halts.map { (it.distanceKm.toDouble() / maxKm.toDouble()) * totalMeters },
+        runningDaysMask = IndiaRailCatalog.runningDaysMaskForTrain(entity.trainNumber),
+        haltArrAbsMin = haltArrAbs,
+        haltDepAbsMin = haltDepAbs,
+        haltRatios = haltRatios,
+        firstDepMinOfDay = firstDep,
+        totalDurationMin = totalDur,
+        hasScheduleTimes = hasSchedule,
+        isInitiallyTerminated = entity.initialProgressRatio >= 0.999f,
       )
     }
 
@@ -228,7 +286,7 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
             if (!response.status.isSuccess()) {
               error("Telemetry HTTP ${response.status.value}")
             }
-            Result.success(response.body<List<RemoteTrainTelemetryDto>>())
+            Result.success(decodeTelemetryPayload(response.bodyAsText()))
           } catch (ce: CancellationException) {
             throw ce
           } catch (t: Throwable) {
@@ -316,15 +374,29 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
         }
       }
 
+      val nowIst = java.time.ZonedDateTime.now(IST_ZONE)
+      val istMinOfDay = nowIst.hour * 60.0 + nowIst.minute + nowIst.second / 60.0
       val frame = corridors.map { corridor ->
         val cachedReal = lastRealByTrain[corridor.train.trainNumber]
         val isRealFresh = cachedReal != null && isOnline &&
           isObservationFresh(cachedReal.observedAtMillis, cachedReal.receivedAtMillis, now)
         val remote = cachedReal?.dto
 
-        val exceptionType = remote?.exceptionType?.let {
+        val baseExceptionType = remote?.exceptionType?.let {
           runCatching { TrainExceptionType.valueOf(it) }.getOrNull()
         } ?: corridor.exceptionType
+
+        // Synchronized real-time IST schedule lookup across all 5,177+ real Indian Railways trains
+        val istPos = if (cachedReal == null && !baseExceptionType.stopsTrain && !corridor.isInitiallyTerminated && corridor.hasScheduleTimes) {
+          computeIstPosition(corridor, istMinOfDay, nowIst.dayOfWeek.value, now)
+        } else {
+          null
+        }
+        val exceptionType = when {
+          baseExceptionType.stopsTrain -> baseExceptionType
+          istPos != null && !istPos.isRunning -> TrainExceptionType.NOT_RUNNING
+          else -> baseExceptionType
+        }
 
         val currentRatio = progressByTrain[corridor.train.trainNumber] ?: corridor.train.initialProgressRatio
         val speedVariation = Math.floorMod(now / 9000L + corridor.train.trainNumber.hashCode().toLong(), 7L).toInt() - 3
@@ -334,15 +406,16 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
         val candidateSpeed = when {
           exceptionType.stopsTrain -> 0
           reportedSpeed != null -> reportedSpeed.coerceIn(0, corridor.train.maxSpeedKmh.coerceAtLeast(160))
-          cachedReal != null -> 0 // Do not invent motion speed for a real record that omits speed
+          cachedReal != null -> 0
+          istPos != null -> istPos.speedKmh
           else -> (corridor.train.averageSpeedKmh + speedVariation).coerceIn(12, corridor.train.maxSpeedKmh.coerceAtLeast(12))
         }
 
-        // Advance simulated progress ONLY for trains without a cached real observation.
-        // Real observations keep their last known snapped position between polls and while STALE.
         val nextRatio = when {
           cachedReal != null -> cachedReal.snappedRatio
-          exceptionType.stopsTrain || currentRatio >= 0.999f -> currentRatio
+          baseExceptionType.stopsTrain || corridor.isInitiallyTerminated -> currentRatio
+          istPos != null -> istPos.progressRatio
+          currentRatio >= 0.999f -> currentRatio
           else -> TrackInterpolator.advanceProgress(
             currentProgressRatio = currentRatio,
             speedKmh = candidateSpeed,
@@ -352,9 +425,9 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
         }
         progressByTrain[corridor.train.trainNumber] = nextRatio
 
-        val arrived = !exceptionType.stopsTrain && nextRatio >= 0.999f
+        val arrived = !baseExceptionType.stopsTrain && (corridor.isInitiallyTerminated || (istPos == null && nextRatio >= 0.999f))
         val effectiveExceptionType = if (arrived) TrainExceptionType.TERMINATED else exceptionType
-        val liveSpeed = if (arrived) 0 else candidateSpeed
+        val liveSpeed = if (arrived || effectiveExceptionType.stopsTrain) 0 else candidateSpeed
 
         val activePolyline = if (effectiveExceptionType == TrainExceptionType.DIVERTED && corridor.reroutePolyline.size >= 2) {
           corridor.reroutePolyline
@@ -389,21 +462,22 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
         )
 
         val coveredMeters = nextRatio.toDouble() * corridor.totalMeters
-        val defaultNextIdx = corridor.haltDistancesMeters.indexOfFirst { it > coveredMeters }
+        val defaultNextIdx = istPos?.nextHaltIdx ?: corridor.haltDistancesMeters.indexOfFirst { it > coveredMeters }
           .let { if (it < 0) corridor.haltCodes.lastIndex else it }
           .coerceAtLeast(0)
         val overrideIdx = remote?.nextStationCode?.takeIf { it.isNotBlank() }?.let { code ->
           corridor.haltCodes.indexOfFirst { it.equals(code, ignoreCase = true) }.takeIf { it >= 0 }
         }
-        val nextIdx = overrideIdx ?: defaultNextIdx
+        val nextIdx = (overrideIdx ?: defaultNextIdx).coerceIn(0, (corridor.haltCodes.size - 1).coerceAtLeast(0))
         val nextCode = remote?.nextStationCode?.takeIf { it.isNotBlank() }
           ?: corridor.haltCodes.getOrElse(nextIdx) { corridor.train.destinationCode }
         val remainingMeters = (corridor.haltDistancesMeters.getOrElse(nextIdx) { corridor.totalMeters } - coveredMeters)
           .coerceAtLeast(200.0)
-        val etaMillis = if (arrived || liveSpeed <= 0) {
+        val etaMillis = if (arrived || effectiveExceptionType.stopsTrain || liveSpeed <= 0) {
           0L
         } else {
           remote?.nextStationEtaMillis?.takeIf { it > 0L }
+            ?: istPos?.etaMillis?.takeIf { it > 0L }
             ?: (now + ((remainingMeters / (liveSpeed / 3.6)) * 1000.0).toLong())
         }
 
@@ -440,10 +514,11 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
           destinationCode = corridor.train.destinationCode,
           corridorId = corridor.train.corridorId,
           exceptionType = effectiveExceptionType,
-          exceptionSummary = if (arrived) {
-            "Arrived at ${corridor.train.destinationCode} · Terminated"
-          } else {
-            remote?.exceptionSummary?.ifBlank { corridor.train.exceptionSummary } ?: corridor.train.exceptionSummary
+          exceptionSummary = when {
+            arrived -> "Arrived at ${corridor.train.destinationCode} · Terminated"
+            effectiveExceptionType == TrainExceptionType.NOT_RUNNING && !baseExceptionType.stopsTrain ->
+              "Next scheduled run at ${formatHhMm(corridor.firstDepMinOfDay)} IST"
+            else -> remote?.exceptionSummary?.ifBlank { corridor.train.exceptionSummary } ?: corridor.train.exceptionSummary
           },
           reroutePolyline = corridor.reroutePolyline,
           isLiveApiFeed = trainSource == TelemetrySource.LIVE_API && trainFreshness == TelemetryFreshness.LIVE,
@@ -556,7 +631,121 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
     runCatching { httpClient.close() }
   }
 
+  private fun decodeTelemetryPayload(rawBody: String): List<RemoteTrainTelemetryDto> {
+    val trimmed = rawBody.trim()
+    if (trimmed.isEmpty()) return emptyList()
+    if (trimmed.startsWith("[")) {
+      return jsonConfig.decodeFromString<List<RemoteTrainTelemetryDto>>(trimmed)
+    }
+    val obj = runCatching { org.json.JSONObject(trimmed) }.getOrNull() ?: return emptyList()
+    val dataNode = obj.opt("data")
+    return when (dataNode) {
+      is org.json.JSONArray -> jsonConfig.decodeFromString<List<RemoteTrainTelemetryDto>>(dataNode.toString())
+      is org.json.JSONObject -> {
+        val list = ArrayList<RemoteTrainTelemetryDto>(1)
+        val tNo = dataNode.optString("trainNumber").ifBlank { obj.optString("trainNumber") }
+        if (tNo.isNotBlank()) {
+          val lat = dataNode.optDouble("latitude", dataNode.optDouble("lat", 0.0))
+          val lon = dataNode.optDouble("longitude", dataNode.optDouble("lon", dataNode.optDouble("lng", 0.0)))
+          list.add(
+            RemoteTrainTelemetryDto(
+              trainNumber = tNo,
+              trainName = dataNode.optString("trainName").ifBlank { tNo },
+              latitude = if (lat.isFinite()) lat else 0.0,
+              longitude = if (lon.isFinite()) lon else 0.0,
+              speedKmh = if (dataNode.has("speedKmh") && !dataNode.isNull("speedKmh")) dataNode.optInt("speedKmh") else null,
+              delayMinutes = dataNode.optInt("delayMinutes", dataNode.optInt("delay", 0)),
+              nextStationCode = dataNode.optString("nextStationCode"),
+              observedAtMillis = dataNode.optLong("observedAtMillis", 0L),
+              lastUpdatedMillis = dataNode.optLong("lastUpdatedMillis", 0L),
+              providerId = dataNode.optString("providerId", "railradar-api"),
+            ),
+          )
+        }
+        list
+      }
+      else -> emptyList()
+    }
+  }
+
+  private fun formatHhMm(minOfDay: Int): String {
+    val mod = ((minOfDay % 1440) + 1440) % 1440
+    return String.format(java.util.Locale.US, "%02d:%02d", mod / 60, mod % 60)
+  }
+
+  private fun computeIstPosition(
+    corridor: CachedCorridor,
+    istMinOfDay: Double,
+    isoDayOfWeek: Int, // 1=Mon..7=Sun
+    nowMillis: Long,
+  ): IstSchedulePosition {
+    val startMin = corridor.firstDepMinOfDay
+    val totalDur = corridor.totalDurationMin
+    val mask = corridor.runningDaysMask
+    val arr = corridor.haltArrAbsMin
+    val dep = corridor.haltDepAbsMin
+    val ratios = corridor.haltRatios
+    val dists = corridor.haltDistancesMeters
+
+    for (dayAgo in 0..3) {
+      val dow = ((isoDayOfWeek - 1 - dayAgo) % 7 + 7) % 7 // 0=Mon..6=Sun
+      if ((mask and (1 shl dow)) == 0) continue
+      val elapsedSinceDepMin = dayAgo * 1440.0 + istMinOfDay - startMin
+      if (elapsedSinceDepMin < 0.0 || elapsedSinceDepMin > totalDur.toDouble()) continue
+
+      val absMin = startMin + elapsedSinceDepMin
+      for (i in 0 until arr.size - 1) {
+        val segDep = dep[i].toDouble()
+        val segArr = arr[i + 1].toDouble()
+        val arrHere = arr[i].toDouble()
+        if (absMin in arrHere..segDep && i > 0) {
+          return IstSchedulePosition(
+            progressRatio = ratios[i],
+            speedKmh = 0,
+            isHalted = true,
+            isRunning = true,
+            nextHaltIdx = i + 1,
+            etaMillis = nowMillis + ((segArr - absMin).coerceAtLeast(1.0) * 60_000.0).toLong(),
+          )
+        }
+        if (absMin >= segDep && absMin <= segArr) {
+          val segDur = (segArr - segDep).coerceAtLeast(1.0)
+          val frac = ((absMin - segDep) / segDur).coerceIn(0.0, 1.0)
+          val ratio = (ratios[i] + (ratios[i + 1] - ratios[i]) * frac.toFloat()).coerceIn(0f, 0.998f)
+          val segDistKm = ((dists[i + 1] - dists[i]).coerceAtLeast(500.0)) / 1000.0
+          val segSpeed = ((segDistKm / (segDur / 60.0)).toInt()).coerceIn(24, corridor.train.maxSpeedKmh.coerceAtLeast(95))
+          return IstSchedulePosition(
+            progressRatio = ratio,
+            speedKmh = segSpeed,
+            isHalted = false,
+            isRunning = true,
+            nextHaltIdx = i + 1,
+            etaMillis = nowMillis + ((segArr - absMin).coerceAtLeast(0.5) * 60_000.0).toLong(),
+          )
+        }
+      }
+      val fallbackRatio = (elapsedSinceDepMin / totalDur.toDouble()).toFloat().coerceIn(0f, 0.998f)
+      return IstSchedulePosition(
+        progressRatio = fallbackRatio,
+        speedKmh = corridor.train.averageSpeedKmh.coerceIn(24, corridor.train.maxSpeedKmh.coerceAtLeast(95)),
+        isHalted = false,
+        isRunning = true,
+        nextHaltIdx = (arr.size - 1).coerceAtLeast(0),
+        etaMillis = nowMillis + (((totalDur - elapsedSinceDepMin).coerceAtLeast(1.0)) * 60_000.0).toLong(),
+      )
+    }
+    return IstSchedulePosition(
+      progressRatio = 0f,
+      speedKmh = 0,
+      isHalted = true,
+      isRunning = false,
+      nextHaltIdx = 1.coerceAtMost((arr.size - 1).coerceAtLeast(0)),
+      etaMillis = 0L,
+    )
+  }
+
   companion object {
+    private val IST_ZONE: java.time.ZoneId = java.time.ZoneId.of("Asia/Kolkata")
     const val DEFAULT_POLL_INTERVAL_MS = 15_000L
     const val LIVE_FRESHNESS_THRESHOLD_MS = 45_000L
 

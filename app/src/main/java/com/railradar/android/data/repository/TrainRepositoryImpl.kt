@@ -70,8 +70,8 @@ class TrainRepositoryImpl(
         if (trainDao.countTrains() != trains.size || trainDao.countStations() < stations.size || flagshipPolyLen < 1200) {
           trainDao.clearTrains()
           trainDao.clearStations()
-          trainDao.insertTrains(trains)
-          trainDao.insertStations(stations)
+          trains.chunked(500).forEach { trainDao.insertTrains(it) }
+          stations.chunked(500).forEach { trainDao.insertStations(it) }
           trainDao.clearFtsEntries()
           val ftsEntries = buildList {
             trains.forEach { t ->
@@ -96,7 +96,7 @@ class TrainRepositoryImpl(
               )
             }
           }
-          trainDao.insertFtsEntries(ftsEntries)
+          ftsEntries.chunked(500).forEach { trainDao.insertFtsEntries(it) }
         }
         isCatalogSeeded = true
       }
@@ -128,7 +128,7 @@ class TrainRepositoryImpl(
         val trains = withContext(Dispatchers.IO) { trainDao.getAllTrains() }
         val apiKey = if (config.hasApiKey) preferencesRepository.getDecryptedApiKey() else ""
         val intervalMs = when {
-          trains.size > 1500 -> if (config.batterySaver30Fps) 550L else 320L
+          trains.size > 1500 -> if (config.batterySaver30Fps) 2_500L else 1_500L
           trains.size > 300 -> if (config.batterySaver30Fps) 320L else 180L
           config.batterySaver30Fps -> 33L
           else -> 16L

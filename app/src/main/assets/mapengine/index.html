@@ -386,13 +386,16 @@
           if (!l || l.source !== 'openmaptiles') return false;
           const id = (l.id || '').toLowerCase();
           const sl = l['source-layer'] || '';
-          // Keep ALL labels (villages, hamlets, towns, cities, rivers, water names, peaks, roads)
-          if (l.type === 'symbol') return true;
-          // Keep real OSM railway tracks, bridges, tunnels, major boundaries, rivers/waterways, subtle roads
+          // Keep ONLY clean geographic/place/water labels — drop noisy commercial POI icons (ATM/momo/gates)
+          if (l.type === 'symbol') {
+            return sl === 'place' || sl === 'water_name' || sl === 'mountain_peak' ||
+              (sl === 'transportation_name' && (id.includes('motorway') || id.includes('trunk') || id.includes('primary')));
+          }
+          // Keep subtle real OSM rail, waterway, boundary, and major road context
           if (id.includes('rail')) return true;
           if (sl === 'waterway') return true;
           if (sl === 'boundary' && !id.includes('maritime')) return true;
-          if (sl === 'transportation' && (id.includes('motorway') || id.includes('trunk') || id.includes('primary') || id.includes('secondary') || id.includes('tertiary') || id.includes('minor') || id.includes('street') || id.includes('bridge'))) {
+          if (sl === 'transportation' && (id.includes('motorway') || id.includes('trunk') || id.includes('primary') || id.includes('secondary'))) {
             return true;
           }
           return false;
@@ -406,16 +409,16 @@
             clone.paint['text-halo-width'] = 1.6;
           } else if (id.includes('rail')) {
             if (!id.includes('hatching')) {
-              clone.paint['line-color'] = '#F8FAFC';
-              clone.paint['line-opacity'] = 0.82;
+              clone.paint['line-color'] = '#E2E8F0';
+              clone.paint['line-opacity'] = 0.45;
             }
           } else if (clone['source-layer'] === 'transportation') {
-            clone.paint['line-opacity'] = (id.includes('minor') || id.includes('street') || id.includes('tertiary')) ? 0.34 : 0.56;
+            clone.paint['line-opacity'] = 0.32;
           } else if (clone['source-layer'] === 'waterway') {
             clone.paint['line-color'] = '#38BDF8';
-            clone.paint['line-opacity'] = 0.65;
+            clone.paint['line-opacity'] = 0.48;
           } else if (clone['source-layer'] === 'boundary') {
-            clone.paint['line-opacity'] = 0.65;
+            clone.paint['line-opacity'] = 0.55;
           }
           return clone;
         });
@@ -436,23 +439,8 @@
             tileSize: 256,
             maxzoom: isEsri ? 19 : 15,
             attribution: isEsri
-              ? 'Tiles © Esri, Maxar, Earthstar Geographics (Dev-only) · © OpenStreetMap contributors · OpenFreeMap'
+              ? 'Tiles © Esri, Maxar, Earthstar Geographics · © OpenStreetMap contributors · OpenFreeMap'
               : 'Sentinel-2 cloudless – https://s2maps.eu by EOX IT Services GmbH (CC BY 4.0, Copernicus Sentinel 2025) · © OpenStreetMap contributors'
-          },
-          'terrarium': {
-            type: 'raster-dem',
-            tiles: [AWS_TERRARIUM_TILES],
-            tileSize: 256,
-            maxzoom: 15,
-            encoding: 'terrarium',
-            attribution: 'Elevation © Mapzen/AWS Terrarium'
-          },
-          'terrarium-hs': {
-            type: 'raster-dem',
-            tiles: [AWS_TERRARIUM_TILES],
-            tileSize: 256,
-            maxzoom: 15,
-            encoding: 'terrarium'
           },
           'openmaptiles': vectorSrc
         },
@@ -463,21 +451,10 @@
             type: 'raster',
             source: 'esri-satellite',
             paint: {
-              'raster-fade-duration': 180,
+              'raster-fade-duration': 150,
               'raster-brightness-max': nightFlag ? 0.82 : 1.0,
-              'raster-contrast': 0.08,
-              'raster-saturation': 0.06
-            }
-          },
-          {
-            id: 'sat-hillshade',
-            type: 'hillshade',
-            source: 'terrarium-hs',
-            minzoom: 5,
-            paint: {
-              'hillshade-exaggeration': 0.35,
-              'hillshade-shadow-color': 'rgba(10, 15, 26, 0.55)',
-              'hillshade-highlight-color': 'rgba(255, 255, 255, 0.20)'
+              'raster-contrast': 0.06,
+              'raster-saturation': 0.05
             }
           }
         ].concat(overlayLayers)
@@ -652,7 +629,7 @@
       horizonColor = isDarkSky ? '#334155' : '#E2E8F0';
     }
     try {
-      if (typeof map.setSky === 'function') {
+      if (currentStyleKey !== 'SATELLITE_3D' && typeof map.setSky === 'function') {
         map.setSky({
           'sky-color': skyColor,
           'horizon-color': horizonColor,
@@ -723,9 +700,9 @@
     const sources = (style && style.sources) || {};
     const beforeSym = firstSymbolLayerId();
 
-    // Activate REAL 3D DEM terrain in SATELLITE_3D (gentle 1.0 relief prevents slicing trains) and TERRAIN_3D
-    if (!demDisabledFallback && sources['terrarium'] && (currentStyleKey === 'SATELLITE_3D' || currentStyleKey === 'TERRAIN_3D')) {
-      const exag = currentStyleKey === 'TERRAIN_3D' ? 1.4 : 1.0;
+    // Activate REAL 3D DEM terrain only in non-satellite TERRAIN_3D (prevents Terrarium fog/tile void in SATELLITE_3D)
+    if (!demDisabledFallback && sources['terrarium'] && currentStyleKey === 'TERRAIN_3D') {
+      const exag = 1.4;
       try {
         map.setTerrain({ source: 'terrarium', exaggeration: exag });
       } catch (e) {
@@ -735,8 +712,8 @@
       try { map.setTerrain(null); } catch (e) {}
     }
 
-    // Real OSM 3D extruded buildings (zoom >= 13) enabled in ALL modes including SATELLITE_3D
-    if (sources['openmaptiles'] && !map.getLayer(LYR_BUILDINGS_3D)) {
+    // Real OSM 3D extruded buildings (zoom >= 13) in Street/Terrain maps only (keeps Satellite roofs & 3D trains unobstructed)
+    if (sources['openmaptiles'] && currentStyleKey !== 'SATELLITE_3D' && !map.getLayer(LYR_BUILDINGS_3D)) {
       try {
         const bLayer = {
           id: LYR_BUILDINGS_3D,
@@ -885,11 +862,16 @@
         source: SRC_STATIONS,
         minzoom: 4.5,
         paint: {
-          'circle-radius': ['case', ['boolean', ['get', 'major'], false], 3.8, 2.4],
+          'circle-radius': ['case', ['boolean', ['get', 'major'], false], 3.8, 2.2],
           'circle-color': '#0A0F1A',
           'circle-stroke-color': '#F59E0B',
-          'circle-stroke-width': 1.3,
-          'circle-opacity': 0.92
+          'circle-stroke-width': 1.2,
+          'circle-opacity': [
+            'step', ['zoom'],
+            ['case', ['boolean', ['get', 'major'], false], 0.88, 0.0],
+            8.2,
+            0.88
+          ]
         }
       });
     }
@@ -956,19 +938,19 @@
       map.addImage('rr-arrow', { width: sz, height: sz, data: ctx.getImageData(0, 0, sz, sz).data }, { sdf: true });
     }
 
-    // Trains — subtle aura glow beneath isometric mini-train sprites
+    // Trains — crisp enlarged halo + isometric mini-train sprites for easy mobile tapping
     if (!map.getLayer(LYR_TRAINS_CIRCLE)) {
       map.addLayer({
         id: LYR_TRAINS_CIRCLE,
         type: 'circle',
         source: SRC_TRAINS,
-        maxzoom: 6.4,
+        maxzoom: 8.5,
         paint: {
-          'circle-radius': ['interpolate', ['linear'], ['zoom'], 3.8, 3.6, 6.2, 6.0],
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 3.2, 5.2, 6.2, 8.2, 8.4, 10.5],
           'circle-color': ['get', 'color'],
           'circle-stroke-color': ['case', ['boolean', ['get', 'selected'], false], '#FFFFFF', '#0A0F1A'],
-          'circle-stroke-width': ['case', ['boolean', ['get', 'selected'], false], 2.2, 1.0],
-          'circle-opacity': ['case', ['boolean', ['get', 'notRunning'], false], 0.55, 0.90]
+          'circle-stroke-width': ['case', ['boolean', ['get', 'selected'], false], 2.5, 1.4],
+          'circle-opacity': ['case', ['boolean', ['get', 'notRunning'], false], 0.58, 0.94]
         }
       });
     }
@@ -978,7 +960,7 @@
         id: LYR_TRAINS_DIR,
         type: 'symbol',
         source: SRC_TRAINS,
-        minzoom: 4.0,
+        minzoom: 4.8,
         layout: {
           'icon-image': [
             'case',
@@ -992,20 +974,19 @@
             ['==', ['get', 'color'], '#94A3B8'], 'rr-iso-freight',
             'rr-iso-explhb'
           ],
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 4.0, 0.28, 6.5, 0.44, 9.5, 0.62, 13.0, 0.78],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 4.8, 0.50, 6.5, 0.68, 9.5, 0.86, 13.0, 1.05],
           'icon-rotate': ['get', 'bearing'],
           'icon-rotation-alignment': 'map',
-          'icon-allow-overlap': true,
-          'icon-ignore-placement': true
+          'symbol-sort-key': ['case', ['boolean', ['get', 'selected'], false], 0, ['boolean', ['get', 'notRunning'], false], 9, 2],
+          'icon-allow-overlap': false,
+          'icon-ignore-placement': false
         },
         paint: {
           'icon-opacity': [
-            'case',
-            ['all', ['boolean', ['get', 'selected'], false], ['>=', ['zoom'], 13.0]],
-            0.0,
-            ['boolean', ['get', 'notRunning'], false],
-            0.72,
-            0.98
+            'step', ['zoom'],
+            ['case', ['boolean', ['get', 'notRunning'], false], 0.72, 0.98],
+            13.0,
+            ['case', ['boolean', ['get', 'selected'], false], 0.0, ['boolean', ['get', 'notRunning'], false], 0.72, 0.98]
           ]
         }
       });
@@ -1020,19 +1001,19 @@
         layout: {
           'text-field': ['get', 'label'],
           'text-font': ['Noto Sans Regular'],
-          'text-size': 10.0,
-          'text-offset': [0, 1.35],
+          'text-size': 10.5,
+          'text-offset': [0, 1.55],
           'text-allow-overlap': false
         },
         paint: {
           'text-color': '#F8FAFC',
           'text-halo-color': '#0A0F1A',
-          'text-halo-width': 1.5,
+          'text-halo-width': 1.6,
           'text-opacity': [
-            'case',
-            ['all', ['boolean', ['get', 'selected'], false], ['>=', ['zoom'], 13.4]],
-            0.0,
-            0.96
+            'step', ['zoom'],
+            0.96,
+            13.4,
+            ['case', ['boolean', ['get', 'selected'], false], 0.0, 0.96]
           ]
         }
       });
@@ -1878,7 +1859,8 @@
           ? (0.55 + (zoom - 12.0) * 1.15)
           : (zoom < 15.6 ? (1.70 - (zoom - 13.0) * 0.27) : 1.0);
 
-        const leadElev = queryRealTerrainElevation(activeTarget.lon, activeTarget.lat);
+        const useFlatSatGround = currentStyleKey === 'SATELLITE_3D';
+        const leadElev = useFlatSatGround ? 0 : queryRealTerrainElevation(activeTarget.lon, activeTarget.lat);
         const originMerc = maplibregl.MercatorCoordinate.fromLngLat([activeTarget.lon, activeTarget.lat], leadElev);
         const mercScale = originMerc.meterInMercatorCoordinateUnits();
         threeOriginMercator = originMerc;
@@ -1914,19 +1896,20 @@
             cLat = back.lat; cLon = back.lon;
           }
 
-          const cElev = queryRealTerrainElevation(cLon, cLat);
+          const cElev = useFlatSatGround ? 0 : queryRealTerrainElevation(cLon, cLat);
           const frontPt = offsetLatLon(cLat, cLon, cBrg, 10.0);
           const backPt = offsetLatLon(cLat, cLon, (cBrg + 180) % 360, 10.0);
-          const eF = queryRealTerrainElevation(frontPt.lon, frontPt.lat);
-          const eB = queryRealTerrainElevation(backPt.lon, backPt.lat);
-          const slopePitch = Math.atan2(eF - eB, 20.0);
-          const safeElev = Math.max(cElev, (eF + eB) * 0.5);
+          const eF = useFlatSatGround ? 0 : queryRealTerrainElevation(frontPt.lon, frontPt.lat);
+          const eB = useFlatSatGround ? 0 : queryRealTerrainElevation(backPt.lon, backPt.lat);
+          const slopePitch = useFlatSatGround ? 0 : Math.atan2(eF - eB, 20.0);
+          const safeElev = useFlatSatGround ? 0 : Math.max(cElev, (eF + eB) * 0.5);
           const swayRoll = activeSpeedMps > 4.0 ? Math.sin(swayPhase + i * 0.9) * 0.0085 : 0.0;
           const bobY = activeSpeedMps > 4.0 ? Math.abs(Math.sin(swayPhase * 1.6 + i * 0.7)) * 0.018 * visualScale : 0.0;
           const cMerc = maplibregl.MercatorCoordinate.fromLngLat([cLon, cLat], safeElev);
+          const baseLift = useFlatSatGround ? 0.28 : 0.58;
           car.position.set(
             (cMerc.x - originMerc.x) / mercScale,
-            (safeElev - leadElev) + 0.58 * visualScale + bobY,
+            (safeElev - leadElev) + baseLift * visualScale + bobY,
             (cMerc.y - originMerc.y) / mercScale
           );
           car.rotation.order = 'YXZ';
@@ -2154,42 +2137,40 @@
     let centerLat = target.lat, centerLon = target.lon;
     switch (followCamMode) {
       case 'TAIL':
-        zoom = 17.3; pitch = 62.0; bearing = (target.bearing + 38.0) % 360.0;
+        zoom = 16.5; pitch = 58.0; bearing = (target.bearing + 38.0) % 360.0;
         break;
       case 'LOCO':
         if (cabDriverView) {
-          // True forward driver-eye camera peering right down the rails through twin wipers toward signals
           const cabAhead = offsetLatLon(target.lat, target.lon, target.bearing, 8.5);
           centerLat = cabAhead.lat;
           centerLon = cabAhead.lon;
-          zoom = 18.2; pitch = 79.0; bearing = target.bearing;
+          zoom = 17.2; pitch = 74.0; bearing = target.bearing;
         } else {
-          // Heroic front three-quarter angle showcasing sculpted nose, wire-mesh glass & red/blue livery
-          zoom = 17.6; pitch = 73.0; bearing = (target.bearing + 152.0) % 360.0;
+          zoom = 16.8; pitch = 66.0; bearing = (target.bearing + 152.0) % 360.0;
         }
         break;
       case 'WINDOW': {
-        // Passenger berth camera looking sideways out of Left or Right window past OHE, bridges & scenery
         const sideDeg = windowSide === 'RIGHT' ? 80.0 : -80.0;
         const winOff = offsetLatLon(target.lat, target.lon, (target.bearing + sideDeg + 360) % 360, 2.8);
         centerLat = winOff.lat;
         centerLon = winOff.lon;
-        zoom = 17.5; pitch = 76.0; bearing = (target.bearing + sideDeg + 360.0) % 360.0;
+        zoom = 16.6; pitch = 70.0; bearing = (target.bearing + sideDeg + 360.0) % 360.0;
         break;
       }
       case 'TRACKSIDE':
-        zoom = 17.0; pitch = 66.0; bearing = (target.bearing + 90.0) % 360.0;
+        zoom = 16.3; pitch = 60.0; bearing = (target.bearing + 90.0) % 360.0;
         break;
       case 'ORBIT360':
-        zoom = 16.6; pitch = 64.0; bearing = (target.bearing + orbitAngleOffset) % 360.0;
+        zoom = 16.2; pitch = 60.0; bearing = (target.bearing + orbitAngleOffset) % 360.0;
         break;
       case 'DRONE':
-        zoom = 15.2; pitch = 56.0; bearing = (target.bearing + 32.0) % 360.0;
+        zoom = 15.0; pitch = 54.0; bearing = (target.bearing + 32.0) % 360.0;
         break;
       case 'MAP':
         zoom = 12.8; pitch = 24.0; bearing = 0.0;
         break;
     }
+    const prevLat = camCurLat, prevLon = camCurLon, prevZ = camCurZoom, prevP = camCurPitch, prevB = camCurBearing;
     if (immediate || camCurLat === null || camCurLon === null) {
       camCurLat = centerLat;
       camCurLon = centerLon;
@@ -2204,12 +2185,20 @@
       camCurPitch = camCurPitch + (pitch - camCurPitch) * alpha;
       camCurBearing = angleLerpDeg(camCurBearing, bearing, alpha);
     }
-    map.jumpTo({
-      center: [camCurLon, camCurLat],
-      zoom: camCurZoom,
-      pitch: camCurPitch,
-      bearing: camCurBearing
-    });
+    const moved = immediate || prevLat === null ||
+      Math.abs(camCurLat - prevLat) > 0.000003 ||
+      Math.abs(camCurLon - prevLon) > 0.000003 ||
+      Math.abs(camCurZoom - prevZ) > 0.005 ||
+      Math.abs(camCurPitch - prevP) > 0.08 ||
+      Math.abs((((camCurBearing - prevB) % 360) + 540) % 360 - 180) > 0.08;
+    if (moved) {
+      map.jumpTo({
+        center: [camCurLon, camCurLat],
+        zoom: camCurZoom,
+        pitch: camCurPitch,
+        bearing: camCurBearing
+      });
+    }
   }
 
   function startFollowCameraLoop() {
@@ -2252,7 +2241,8 @@
         for (let i = 0; i < layers.length; i++) {
           const l = layers[i];
           const lid = (l.id || '').toLowerCase();
-          const isRouteLine = l.id === LYR_SELECTED_ROUTE_CASING || l.id === LYR_SELECTED_ROUTE_CORE;
+          const isRouteLine = l.id === LYR_SELECTED_ROUTE_CASING || l.id === LYR_SELECTED_ROUTE_CORE ||
+            l.id === LYR_CORRIDOR_VERIFIED || l.id === LYR_CORRIDOR_UNVERIFIED;
           const isRoadShield = lid.includes('shield') || lid.includes('highway_ref') || lid.includes('road_ref') ||
             (l.type === 'symbol' && (l['source-layer'] === 'transportation_name') && (lid.includes('highway') || lid.includes('road')));
           if (isRouteLine || isRoadShield) {
@@ -2462,8 +2452,22 @@
       antialias: true,
       attributionControl: false
     });
-    // M-1: Restore compliant compact OSM / OpenFreeMap / Esri attribution control
+    // M-1: Restore compliant compact OSM / OpenFreeMap / Esri attribution control (collapsed by default so map stays unobstructed)
     map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
+    setTimeout(function () {
+      try {
+        const attrEl = document.querySelector('.maplibregl-ctrl-attrib.maplibregl-compact');
+        if (attrEl) attrEl.classList.remove('maplibregl-compact-show');
+      } catch (e) {}
+    }, 50);
+
+    // Silence missing OpenFreeMap icon sprite warnings cleanly
+    map.on('styleimagemissing', function (e) {
+      if (!e || !e.id || map.hasImage(e.id)) return;
+      try {
+        map.addImage(e.id, { width: 1, height: 1, data: new Uint8Array([0, 0, 0, 0]) });
+      } catch (err) {}
+    });
 
     map.on('style.load', function () {
       cachedPassingLayerIds = null;
@@ -2494,22 +2498,41 @@
         suppressClickAfterLongPress = false;
         return;
       }
-      const hits = map.queryRenderedFeatures(e.point, {
-        layers: [LYR_TRAINS_CIRCLE, LYR_TRAINS_DIR, LYR_STATIONS_DOT].filter(function (id) {
-          return !!map.getLayer(id);
-        })
+      // Generous 56x56 px mobile touch hitbox, selecting closest train (preferred) or station
+      const pad = 28;
+      const bbox = [
+        [e.point.x - pad, e.point.y - pad],
+        [e.point.x + pad, e.point.y + pad]
+      ];
+      const hitLayers = [LYR_TRAINS_DIR, LYR_TRAINS_CIRCLE, LYR_STATIONS_DOT].filter(function (id) {
+        return !!map.getLayer(id);
       });
+      const hits = map.queryRenderedFeatures(bbox, { layers: hitLayers });
       if (hits && hits.length > 0) {
-        const top = hits[0];
-        const lid = top.layer && top.layer.id;
-        if (lid === LYR_TRAINS_CIRCLE || lid === LYR_TRAINS_DIR) {
-          const tNo = top.properties && top.properties.trainNumber;
-          if (tNo) bridgeCall('onTrainSelected', String(tNo));
+        let bestTrain = null, bestTrainDist = Infinity;
+        let bestStation = null, bestStationDist = Infinity;
+        for (let i = 0; i < hits.length; i++) {
+          const f = hits[i];
+          const lid = f.layer && f.layer.id;
+          let d = 9999;
+          if (f.geometry && f.geometry.type === 'Point' && Array.isArray(f.geometry.coordinates)) {
+            const p = map.project(f.geometry.coordinates);
+            d = Math.hypot(p.x - e.point.x, p.y - e.point.y);
+          }
+          if (lid === LYR_TRAINS_CIRCLE || lid === LYR_TRAINS_DIR) {
+            const tNo = f.properties && f.properties.trainNumber;
+            if (tNo && d < bestTrainDist) { bestTrain = String(tNo); bestTrainDist = d; }
+          } else if (lid === LYR_STATIONS_DOT) {
+            const code = f.properties && f.properties.code;
+            if (code && d < bestStationDist) { bestStation = String(code); bestStationDist = d; }
+          }
+        }
+        if (bestTrain && bestTrainDist <= Math.min(34, bestStationDist + 10)) {
+          bridgeCall('onTrainSelected', bestTrain);
           return;
         }
-        if (lid === LYR_STATIONS_DOT) {
-          const code = top.properties && top.properties.code;
-          if (code) bridgeCall('onStationSelected', String(code));
+        if (bestStation) {
+          bridgeCall('onStationSelected', bestStation);
           return;
         }
       }
@@ -2865,25 +2888,37 @@
           try {
             if (map.getLayer(LYR_TRAINS_DIR)) {
               map.setPaintProperty(LYR_TRAINS_DIR, 'icon-opacity', [
-                'case',
-                ['all', ['boolean', ['get', 'selected'], false], ['>=', ['zoom'], 13.0]], 0.0,
-                ['boolean', ['get', 'selected'], false], 1.0,
-                hasSelection ? 0.28 : ['case', ['boolean', ['get', 'notRunning'], false], 0.72, 0.98]
+                'step', ['zoom'],
+                ['case',
+                  ['boolean', ['get', 'selected'], false], 1.0,
+                  hasSelection ? 0.30 : ['case', ['boolean', ['get', 'notRunning'], false], 0.72, 0.98]
+                ],
+                13.0,
+                ['case',
+                  ['boolean', ['get', 'selected'], false], 0.0,
+                  hasSelection ? 0.30 : ['case', ['boolean', ['get', 'notRunning'], false], 0.72, 0.98]
+                ]
               ]);
             }
             if (map.getLayer(LYR_TRAINS_CIRCLE)) {
               map.setPaintProperty(LYR_TRAINS_CIRCLE, 'circle-opacity', [
                 'case',
                 ['boolean', ['get', 'selected'], false], 1.0,
-                hasSelection ? 0.26 : ['case', ['boolean', ['get', 'notRunning'], false], 0.55, 0.90]
+                hasSelection ? 0.28 : ['case', ['boolean', ['get', 'notRunning'], false], 0.58, 0.94]
               ]);
             }
             if (map.getLayer(LYR_TRAINS_LABEL)) {
               map.setPaintProperty(LYR_TRAINS_LABEL, 'text-opacity', [
-                'case',
-                ['all', ['boolean', ['get', 'selected'], false], ['>=', ['zoom'], 13.4]], 0.0,
-                ['boolean', ['get', 'selected'], false], 1.0,
-                hasSelection ? 0.24 : 0.96
+                'step', ['zoom'],
+                ['case',
+                  ['boolean', ['get', 'selected'], false], 1.0,
+                  hasSelection ? 0.24 : 0.96
+                ],
+                13.4,
+                ['case',
+                  ['boolean', ['get', 'selected'], false], 0.0,
+                  hasSelection ? 0.24 : 0.96
+                ]
               ]);
             }
           } catch (err) {}
