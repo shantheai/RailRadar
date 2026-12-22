@@ -28,14 +28,30 @@
     .maplibregl-ctrl-attrib a {
       color: #FBBF24 !important;
     }
+    #rr-cinema-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 4;
+      display: none;
+      touch-action: none;
+      background: #141B2D;
+    }
+    body.rr-cinema-active .maplibregl-ctrl-attrib {
+      opacity: 0.72;
+      margin: 0 8px 10px 0 !important;
+    }
   </style>
 </head>
 <body>
 <div id="map"></div>
+<canvas id="rr-cinema-canvas"></canvas>
 <script src="./maplibre-gl.js"></script>
 <script src="./three.min.js"></script>
 <script src="./rail3d_textures.js"></script>
 <script src="./rail3d_world.js"></script>
+<script src="./rail3d_cinema.js"></script>
 <script>
 (function () {
   'use strict';
@@ -188,6 +204,15 @@
   let threeOncomingGroup = null;
   let threeOncomingMeshes = [];
   let threeBuiltOncomingRake = null;
+
+  // Dedicated full-viewport Cinema 3D Ride Engine state
+  let cinemaEngine = null;
+  let cinemaCanvas = null;
+  let cinemaModeEnabled = true;
+  let cinemaRafId = null;
+  let cinemaLastMs = 0;
+  let cinemaImmediateCam = true;
+  let hiddenClutterLayerIds = [];
   let threeWorld = null;
   let threeSunLight = null;
   let threeAmbientLight = null;
@@ -1040,6 +1065,9 @@
 
     applySkyAndAtmosphere();
     styleReady = true;
+    if (isFollowActive || isReplayActive) {
+      setFollowMapClutterHidden(true);
+    }
     if (!initialBootReadySent) {
       initialBootReadySent = true;
       bridgeCall('onMapReady', currentStyleKey);
@@ -1260,7 +1288,7 @@
     const darkMat = new THREE.MeshStandardMaterial({ color: 0x0F172A, metalness: 0.48, roughness: 0.55 });
     const bogieMat = new THREE.MeshStandardMaterial({ color: 0x1F2937, metalness: 0.58, roughness: 0.52 });
     const springMat = new THREE.MeshStandardMaterial({ color: 0x64748B, metalness: 0.72, roughness: 0.35 });
-    const bellowsMat = new THREE.MeshStandardMaterial({ color: 0x1E293B, roughness: 0.88 });
+    const bellowsMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.86 });
     const steelMat = new THREE.MeshStandardMaterial({ color: 0xCBD5E1, metalness: 0.88, roughness: 0.20 });
     const wiperMat = new THREE.MeshStandardMaterial({ color: 0x090D16, roughness: 0.4 });
     const ledMat = new THREE.MeshBasicMaterial({ color: 0xFEF9C3 });
@@ -1490,8 +1518,8 @@
           car.add(topLight);
         }
 
-        // Volumetric additive headlight beam cone + ballast ground light pool (main train only)
-        if (isMainTrain) {
+        // Volumetric additive headlight beam cone + ballast ground light pool (main train & cinema train)
+        if (isMainTrain || (targetGroup.userData && targetGroup.userData.isCinemaMain)) {
           const beamMat = new THREE.MeshBasicMaterial({
             color: 0xFEF9C3,
             transparent: true,
@@ -1505,8 +1533,9 @@
           const beamCone = new THREE.Mesh(coneGeo, beamMat);
           beamCone.position.set(0, 1.85, coachLen * 0.50 + 17.0);
           beamCone.visible = effMode !== 'DAY';
+          beamCone.userData = { isHeadlightBeam: true };
           car.add(beamCone);
-          activeHeadlightBeam = beamCone;
+          if (isMainTrain) activeHeadlightBeam = beamCone;
 
           const poolGeo = new THREE.PlaneGeometry(7.2, 32.0);
           poolGeo.rotateX(-Math.PI / 2);
@@ -1520,8 +1549,9 @@
           const groundPool = new THREE.Mesh(poolGeo, poolMat);
           groundPool.position.set(0, 0.14, coachLen * 0.50 + 16.0);
           groundPool.visible = effMode !== 'DAY';
+          groundPool.userData = { isHeadlightBeam: true };
           car.add(groundPool);
-          activeGroundBeam = groundPool;
+          if (isMainTrain) activeGroundBeam = groundPool;
         }
 
         // True Twin-Arm Diamond Pantograph kissing 5.25 m contact wire (+ contact arc spark!)
@@ -1896,7 +1926,7 @@
           const cMerc = maplibregl.MercatorCoordinate.fromLngLat([cLon, cLat], cElev);
           car.position.set(
             (cMerc.x - originMerc.x) / mercScale,
-            (cElev - leadElev) + 0.2675 * visualScale + bobY,
+            (cElev - leadElev) + 0.4075 * visualScale + bobY,
             (cMerc.y - originMerc.y) / mercScale
           );
           car.rotation.order = 'YXZ';
@@ -1911,7 +1941,7 @@
           const isNearMajor = Boolean(nearStation);
           const biome = resolveBiome(activeTarget.lat, activeTarget.lon, activeTarget.biome);
 
-          // Main 600 m trapezoidal ballast + close-up grass skirt + sleepers + I-profile steel rails
+          // Main 600 m trapezoidal ballast + sleepers + I-profile steel rails (slope-aligned!)
           const SEG_STEP = 20.0 * visualScale;
           for (let i = 0; i < threeWorld.trackSegments.length; i++) {
             const seg = threeWorld.trackSegments[i];
@@ -1927,13 +1957,20 @@
             const lon = sPt ? sPt.lon : offsetLatLon(activeTarget.lat, activeTarget.lon, activeTarget.bearing, distOffset).lon;
             const brg = sPt ? sPt.bearing : activeTarget.bearing;
             const el = queryRealTerrainElevation(lon, lat);
+            const segF = offsetLatLon(lat, lon, brg, 10.0);
+            const segB = offsetLatLon(lat, lon, (brg + 180) % 360, 10.0);
+            const segSlope = Math.atan2(
+              queryRealTerrainElevation(segF.lon, segF.lat) - queryRealTerrainElevation(segB.lon, segB.lat),
+              20.0
+            );
             const mc = maplibregl.MercatorCoordinate.fromLngLat([lon, lat], el);
-            seg.position.set((mc.x - originMerc.x) / mercScale, el - leadElev, (mc.y - originMerc.y) / mercScale);
-            seg.rotation.set(0, Math.PI - (brg * Math.PI / 180.0), 0);
+            seg.position.set((mc.x - originMerc.x) / mercScale, (el - leadElev) + 0.14 * visualScale, (mc.y - originMerc.y) / mercScale);
+            seg.rotation.order = 'YXZ';
+            seg.rotation.set(-segSlope, Math.PI - (brg * Math.PI / 180.0), 0);
             seg.scale.set(visualScale, visualScale, visualScale);
           }
 
-          // Multi-track yards (with sleepers!)
+          // Multi-track yards (with sleepers, slope-aligned!)
           const showExtraTracks = isNearMajor || Boolean(oncomingTrain);
           for (let k = 0; k < threeWorld.yardSegments.length; k++) {
             const lane = threeWorld.yardSegments[k];
@@ -1951,9 +1988,16 @@
               const bBrg = basePt ? basePt.bearing : activeTarget.bearing;
               const sidePt = offsetLatLon(bLat, bLon, (bBrg + 90) % 360, seg.userData.lateralOffset * visualScale);
               const el = queryRealTerrainElevation(sidePt.lon, sidePt.lat);
+              const yF = offsetLatLon(sidePt.lat, sidePt.lon, bBrg, 10.0);
+              const yB = offsetLatLon(sidePt.lat, sidePt.lon, (bBrg + 180) % 360, 10.0);
+              const ySlope = Math.atan2(
+                queryRealTerrainElevation(yF.lon, yF.lat) - queryRealTerrainElevation(yB.lon, yB.lat),
+                20.0
+              );
               const mc = maplibregl.MercatorCoordinate.fromLngLat([sidePt.lon, sidePt.lat], el);
-              seg.position.set((mc.x - originMerc.x) / mercScale, el - leadElev, (mc.y - originMerc.y) / mercScale);
-              seg.rotation.set(0, Math.PI - (bBrg * Math.PI / 180.0), 0);
+              seg.position.set((mc.x - originMerc.x) / mercScale, (el - leadElev) + 0.14 * visualScale, (mc.y - originMerc.y) / mercScale);
+              seg.rotation.order = 'YXZ';
+              seg.rotation.set(-ySlope, Math.PI - (bBrg * Math.PI / 180.0), 0);
               seg.scale.set(visualScale, visualScale, visualScale);
             }
           }
@@ -2389,6 +2433,134 @@
     camCurLon = null;
   }
 
+  function setFollowMapClutterHidden(hidden) {
+    if (!map || !styleReady) return;
+    try {
+      const style = map.getStyle();
+      const layers = (style && style.layers) || [];
+      if (hidden) {
+        hiddenClutterLayerIds = [];
+        for (let i = 0; i < layers.length; i++) {
+          const l = layers[i];
+          const lid = (l.id || '').toLowerCase();
+          const isRouteLine = l.id === LYR_SELECTED_ROUTE_CASING || l.id === LYR_SELECTED_ROUTE_CORE;
+          const isRoadShield = lid.includes('shield') || lid.includes('highway_ref') || lid.includes('road_ref') ||
+            (l.type === 'symbol' && (l['source-layer'] === 'transportation_name') && (lid.includes('highway') || lid.includes('road')));
+          if (isRouteLine || isRoadShield) {
+            try {
+              const cur = map.getLayoutProperty(l.id, 'visibility');
+              if (cur !== 'none') {
+                map.setLayoutProperty(l.id, 'visibility', 'none');
+                hiddenClutterLayerIds.push(l.id);
+              }
+            } catch (err) {}
+          }
+        }
+      } else if (hiddenClutterLayerIds.length > 0) {
+        for (let i = 0; i < hiddenClutterLayerIds.length; i++) {
+          try {
+            if (map.getLayer(hiddenClutterLayerIds[i])) {
+              map.setLayoutProperty(hiddenClutterLayerIds[i], 'visibility', 'visible');
+            }
+          } catch (err) {}
+        }
+        hiddenClutterLayerIds = [];
+      }
+    } catch (e) {}
+  }
+
+  function isCinemaVisibleNow() {
+    return (isFollowActive || isReplayActive) && followCamMode !== 'MAP' && cinemaModeEnabled && typeof window.Rail3DCinema !== 'undefined';
+  }
+
+  function ensureCinemaEngine() {
+    if (cinemaEngine) return cinemaEngine;
+    cinemaCanvas = document.getElementById('rr-cinema-canvas');
+    if (!cinemaCanvas || !window.Rail3DCinema) return null;
+    try {
+      cinemaEngine = window.Rail3DCinema.buildCinemaEngine(cinemaCanvas, buildRakeIntoGroup);
+      if (cinemaEngine && batterySaver30Fps) {
+        cinemaEngine.setBatterySaver(true);
+      }
+    } catch (e) {
+      console.warn('Rail3DCinema init error:', e);
+      cinemaEngine = null;
+    }
+    return cinemaEngine;
+  }
+
+  function syncCinemaVisibility() {
+    const show = isCinemaVisibleNow();
+    if (!cinemaCanvas) cinemaCanvas = document.getElementById('rr-cinema-canvas');
+    if (show && ensureCinemaEngine()) {
+      cinemaCanvas.style.display = 'block';
+      document.body.classList.add('rr-cinema-active');
+      cinemaEngine.resize();
+      startCinemaLoop();
+    } else {
+      stopCinemaLoop();
+      if (cinemaCanvas) cinemaCanvas.style.display = 'none';
+      document.body.classList.remove('rr-cinema-active');
+    }
+  }
+
+  function startCinemaLoop() {
+    if (cinemaRafId !== null) return;
+    cinemaLastMs = performance.now();
+    function tick(nowMs) {
+      if (!isCinemaVisibleNow() || !cinemaEngine) {
+        cinemaRafId = null;
+        return;
+      }
+      const dtSec = Math.min(0.1, Math.max(0.008, (nowMs - cinemaLastMs) / 1000.0));
+      cinemaLastMs = nowMs;
+      const tgt = getActive3DTrainState();
+      if (tgt) {
+        const effMode = resolveEffectiveLighting();
+        const nearSt = findNearestStation(tgt.lat, tgt.lon, 600);
+        const speedKmh = scrubberRatio !== null ? 0 : (tgt.isNotRunning ? 0 : (tgt.speedKmh || 0));
+        // Advance scenic replay smoothly even when Cinema Engine drives the screen!
+        if (isReplayActive && replayPlaying && replayTrack.length >= 2) {
+          const totalM = replayCumMeters[replayCumMeters.length - 1] || 1;
+          replayRatio = (replayRatio + (28.0 * replaySpeedMult * dtSec) / totalM) % 1.0;
+        }
+        cinemaEngine.updateAndRender({
+          lightingMode: effMode,
+          biome: resolveBiome(tgt.lat, tgt.lon, tgt.biome),
+          rakeType: tgt.rakeType || 'EXPRESS_LHB',
+          variantKey: resolveVariant(tgt),
+          speedKmh: speedKmh,
+          isPaused: isReplayActive ? !replayPlaying : (tgt.isNotRunning || scrubberRatio !== null),
+          camMode: followCamMode,
+          cabDriverView: cabDriverView,
+          windowSide: windowSide,
+          fogDensity: weatherFogDensity,
+          rainIntensity: weatherRainIntensity,
+          batterySaver30Fps: batterySaver30Fps,
+          nearStationCode: nearSt ? nearSt.code : '',
+          nearStationName: nearSt ? nearSt.name : '',
+          overWater: Boolean(lastWaterName),
+          hasCrossing: Boolean(oncomingTrain),
+          crossingRakeType: oncomingTrain ? oncomingTrain.rakeType : 'EXPRESS_LHB',
+          immediateCam: cinemaImmediateCam
+        }, dtSec);
+        cinemaImmediateCam = false;
+        if (window.RailAudioEngine) {
+          window.RailAudioEngine.tick(speedKmh, Boolean(lastWaterName));
+        }
+      }
+      cinemaRafId = window.requestAnimationFrame(tick);
+    }
+    cinemaRafId = window.requestAnimationFrame(tick);
+  }
+
+  function stopCinemaLoop() {
+    if (cinemaRafId !== null) {
+      window.cancelAnimationFrame(cinemaRafId);
+      cinemaRafId = null;
+    }
+  }
+
   function maybeQueryPassingFeatures(target) {
     const now = Date.now();
     // M-8: Throttle queryRenderedFeatures to 2.5s to protect main-thread frame budget
@@ -2397,7 +2569,13 @@
     if (!map || !target) return;
 
     try {
+      // Never emit stale place names from old map viewport before camera reaches train
+      const mc = map.getCenter();
+      if (!mc || Math.abs(mc.lat - target.lat) > 0.15 || Math.abs(mc.lng - target.lon) > 0.15) return;
+
       const px = map.project([target.lon, target.lat]);
+      const cont = map.getContainer();
+      if (cont && (px.x < 0 || px.y < 0 || px.x > cont.clientWidth || px.y > cont.clientHeight)) return;
       const bbox = [[px.x - 95, px.y - 95], [px.x + 95, px.y + 95]];
       // G-5: Query only label/place/waterway layers instead of scanning every layer on the map
       if (!cachedPassingLayerIds) {
@@ -2418,6 +2596,11 @@
       let foundWater = '';
       for (let i = 0; i < features.length; i++) {
         const f = features[i];
+        if (f.geometry && f.geometry.type === 'Point' && Array.isArray(f.geometry.coordinates)) {
+          const fLon = f.geometry.coordinates[0];
+          const fLat = f.geometry.coordinates[1];
+          if (Math.abs(fLat - target.lat) > 0.18 || Math.abs(fLon - target.lon) > 0.18) continue;
+        }
         const props = f.properties || {};
         const name = (props['name:en'] || props.name || '').trim();
         if (!name) continue;
@@ -2604,6 +2787,7 @@
     if (typeof ResizeObserver !== 'undefined') {
       new ResizeObserver(function () {
         if (map) map.resize();
+        if (cinemaEngine) cinemaEngine.resize();
       }).observe(document.getElementById('map'));
     }
 
@@ -2621,6 +2805,11 @@
     setMapStyle: async function (styleKey, nightFlag) {
       const nextStyleKey = styleKey || currentStyleKey;
       const nextNight = Boolean(nightFlag);
+      if ((isFollowActive || isReplayActive) && followCamMode !== 'MAP') {
+        // Explicit '3D' shows Cinema 3D Ride view; explicit 'Sat' or 'Map' reveals real MapLibre satellite/street map!
+        cinemaModeEnabled = (nextStyleKey === 'TERRAIN_3D');
+        syncCinemaVisibility();
+      }
       if (!map) {
         pendingStyleKey = nextStyleKey;
         pendingNightFlag = nextNight;
@@ -2947,9 +3136,19 @@
       isReplayActive = false;
       isUserInteracting = false;
       scrubberRatio = null;
+      cinemaModeEnabled = true;
+      cinemaImmediateCam = true;
+      lastPlaceName = '';
+      lastWaterName = '';
+      lastPassingCheckMs = 0;
+      bridgeCall('onPassingPlace', '', '');
+      if (cinemaEngine) cinemaEngine.resetUserOrbit();
       if (switchToSatellite && currentStyleKey !== 'SATELLITE_3D') {
         window.RailMapEngine.setMapStyle('SATELLITE_3D', isNight);
+        // Re-enable Cinema after setMapStyle so default Ride opens in crisp Cinema 3D
+        cinemaModeEnabled = true;
       }
+      setFollowMapClutterHidden(true);
       if (followedTrain && map) {
         updateFollowCamera(followedTrain, 0, true);
         map.triggerRepaint();
@@ -2958,6 +3157,7 @@
         window.RailAudioEngine.setMuted(soundMuted);
         if (!soundMuted) window.RailAudioEngine.start();
       }
+      syncCinemaVisibility();
       startFollowCameraLoop();
     },
 
@@ -2969,6 +3169,8 @@
       scrubberRatio = null;
       oncomingTrain = null;
       stopFollowCameraLoop();
+      syncCinemaVisibility();
+      setFollowMapClutterHidden(false);
       if (window.RailAudioEngine) window.RailAudioEngine.stop();
       if (!keepSelected) {
         followedTrain = null;
@@ -2978,6 +3180,7 @@
       }
       lastPlaceName = '';
       lastWaterName = '';
+      bridgeCall('onPassingPlace', '', '');
       if (map) {
         map.easeTo({ pitch: 18, bearing: 0, zoom: Math.min(map.getZoom(), keepSelected ? 10.6 : 5.2), duration: 480 });
         map.triggerRepaint();
@@ -2987,11 +3190,13 @@
     setFollowCameraMode: function (modeStr) {
       followCamMode = modeStr || 'TAIL';
       isUserInteracting = false;
+      if (cinemaEngine) cinemaEngine.resetUserOrbit();
       if (map) {
         const tgt = getActive3DTrainState();
         if (tgt) updateFollowCamera(tgt, 0, true);
         map.triggerRepaint();
       }
+      syncCinemaVisibility();
       if (isFollowActive || isReplayActive) {
         startFollowCameraLoop();
       }
@@ -3078,6 +3283,12 @@
         scrubberRatio = null;
         oncomingTrain = null;
         followCamMode = 'TAIL';
+        cinemaModeEnabled = true;
+        cinemaImmediateCam = true;
+        lastPlaceName = '';
+        lastWaterName = '';
+        lastPassingCheckMs = 0;
+        if (cinemaEngine) cinemaEngine.resetUserOrbit();
 
         // Highlight replay track on map
         selectedRouteGeoJson = {
@@ -3096,7 +3307,9 @@
         // T-6: Respect the user's night preference during scenic replays instead of forcing day mode
         if (currentStyleKey !== 'SATELLITE_3D') {
           window.RailMapEngine.setMapStyle('SATELLITE_3D', isNight);
+          cinemaModeEnabled = true;
         }
+        setFollowMapClutterHidden(true);
         if (window.RailAudioEngine) {
           window.RailAudioEngine.setMuted(soundMuted);
           if (!soundMuted) window.RailAudioEngine.start();
@@ -3106,6 +3319,7 @@
           updateFollowCamera(start, 0, true);
           map.triggerRepaint();
         }
+        syncCinemaVisibility();
         startFollowCameraLoop();
         bridgeCall('onPassingPlace', title || 'Scenic Corridor', '');
       } catch (e) { console.warn('startScenicReplay err', e); }
@@ -3118,6 +3332,8 @@
       scrubberRatio = null;
       oncomingTrain = null;
       stopFollowCameraLoop();
+      syncCinemaVisibility();
+      setFollowMapClutterHidden(false);
       if (window.RailAudioEngine) window.RailAudioEngine.stop();
       if (!map) return;
       map.flyTo({
@@ -3136,6 +3352,8 @@
       scrubberRatio = null;
       oncomingTrain = null;
       stopFollowCameraLoop();
+      syncCinemaVisibility();
+      setFollowMapClutterHidden(false);
       if (window.RailAudioEngine) window.RailAudioEngine.stop();
       if (!map) return;
       const parsedZoom = Number(zoom);
@@ -3190,6 +3408,7 @@
 
     setBatterySaver30Fps: function (enabledFlag) {
       batterySaver30Fps = Boolean(enabledFlag);
+      if (cinemaEngine) cinemaEngine.setBatterySaver(batterySaver30Fps);
       if (map && typeof map.setPixelRatio === 'function') {
         try {
           map.setPixelRatio(batterySaver30Fps ? 1.0 : Math.min(window.devicePixelRatio || 1, 2.0));
@@ -3203,6 +3422,7 @@
         map.resize();
         map.triggerRepaint();
       }
+      if (cinemaEngine) cinemaEngine.resize();
     }
   };
 

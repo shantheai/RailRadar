@@ -216,25 +216,25 @@
         ctx.fillStyle = '#CBD5E1';
         ctx.fillRect(94, 96, 4, 52);
         ctx.fillRect(w - 98, 96, 4, 52);
-        // Cooling radiator louver banks
+        // Cooling radiator louver banks (placed cleanly above brand lettering)
         for (let i = 0; i < 6; i++) {
           const lx = 190 + i * 108;
           ctx.fillStyle = '#CBD5E1';
-          ctx.fillRect(lx, 44, 72, 46);
+          ctx.fillRect(lx, 22, 72, 34);
           ctx.fillStyle = '#334155';
-          for (let l = 0; l < 5; l++) ctx.fillRect(lx + 4, 49 + l * 8, 64, 3);
+          for (let l = 0; l < 4; l++) ctx.fillRect(lx + 4, 26 + l * 7, 64, 3);
         }
         // Subtle mid lower side louver strip
         ctx.fillStyle = '#334155';
         ctx.fillRect(360, 174, 304, 22);
         drawPanelSeams(ctx, w, h, 128, 38, 0.14);
         ctx.fillStyle = '#0F172A';
-        ctx.font = 'bold 34px sans-serif';
+        ctx.font = 'bold 42px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText('INDIAN RAILWAYS', w / 2, 102);
+        ctx.fillText('INDIAN RAILWAYS', w / 2, 97);
         ctx.fillStyle = '#FFFFFF';
-        ctx.font = 'bold 24px sans-serif';
-        ctx.fillText(rakeType === 'SHATABDI_LHB' ? 'WAP-5 · 30001' : 'WAP-7 · 37102', w / 2, 140);
+        ctx.font = 'bold 28px sans-serif';
+        ctx.fillText(rakeType === 'SHATABDI_LHB' ? 'WAP-5 · 30001' : 'WAP-7 · 37102', w / 2, 141);
       }
     });
   }

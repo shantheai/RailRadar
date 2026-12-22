@@ -96,15 +96,9 @@
     for (let i = 0; i < SEG_COUNT; i++) {
       const seg = new THREE.Group();
 
-      // Procedural close-up grass/soil right-of-way skirt hides blurry satellite mush
-      const skirt = new THREE.Mesh(groundSkirtGeo, groundSkirtMat);
-      skirt.position.y = -0.18;
-      skirt.receiveShadow = true;
-      seg.add(skirt);
-
-      // Sloped trapezoidal crushed-granite ballast embankment
+      // Sloped trapezoidal crushed-granite ballast embankment (no flat groundSkirt slabs that clip DEM hills)
       const ballast = new THREE.Mesh(mainBallastGeo, ballastMat);
-      ballast.position.y = -0.16;
+      ballast.position.y = -0.10;
       ballast.receiveShadow = true;
       seg.add(ballast);
 

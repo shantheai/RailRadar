@@ -52,6 +52,7 @@ internal val ALLOWED_ENGINE_ASSETS = mapOf(
   "mapengine/three.min.js" to "application/javascript",
   "mapengine/rail3d_textures.js" to "application/javascript",
   "mapengine/rail3d_world.js" to "application/javascript",
+  "mapengine/rail3d_cinema.js" to "application/javascript",
   "mapengine/styles/liberty_fallback.json" to "application/json",
 )
 
