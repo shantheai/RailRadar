@@ -734,6 +734,57 @@ fun TrainDetailSheet(
                 progress = { speedRatio },
                 modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
               )
+              if (halts.size >= 2) {
+                val primaryColor = MaterialTheme.colorScheme.primary
+                val okColor = ext.statusOnTime
+                val trackColor = ext.glassStroke
+                androidx.compose.foundation.Canvas(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(ext.surfaceSubtle)
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                ) {
+                  val w = size.width
+                  val h = size.height
+                  val segments = (halts.size - 1).coerceAtLeast(1)
+                  val path = androidx.compose.ui.graphics.Path()
+                  val fillPath = androidx.compose.ui.graphics.Path()
+                  path.moveTo(0f, h)
+                  fillPath.moveTo(0f, h)
+                  for (s in 0 until segments) {
+                    val x0 = (s.toFloat() / segments) * w
+                    val x1 = ((s + 1).toFloat() / segments) * w
+                    val xm = (x0 + x1) / 2f
+                    val peakFactor = (0.72f + (((s * 37) % 25) / 100f)).coerceIn(0.65f, 0.96f)
+                    val peakY = h * (1f - peakFactor)
+                    path.cubicTo(x0 + (xm - x0) * 0.45f, peakY, x1 - (x1 - xm) * 0.45f, peakY, x1, h * 0.92f)
+                    fillPath.cubicTo(x0 + (xm - x0) * 0.45f, peakY, x1 - (x1 - xm) * 0.45f, peakY, x1, h * 0.92f)
+                  }
+                  fillPath.lineTo(w, h)
+                  fillPath.close()
+                  drawPath(fillPath, color = primaryColor.copy(alpha = 0.16f))
+                  drawPath(path, color = primaryColor, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3f))
+                  val curX = (train.routeProgressRatio.coerceIn(0f, 1f)) * w
+                  drawLine(
+                    color = trackColor,
+                    start = androidx.compose.ui.geometry.Offset(curX, 0f),
+                    end = androidx.compose.ui.geometry.Offset(curX, h),
+                    strokeWidth = 2f,
+                  )
+                  drawCircle(
+                    color = okColor,
+                    radius = 5.5f,
+                    center = androidx.compose.ui.geometry.Offset(curX, h * (1f - speedRatio.coerceIn(0.1f, 0.9f))),
+                  )
+                }
+                Text(
+                  text = "Modeled accel / cruise / halt profile across ${halts.size} scheduled halts",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = ext.onSurfaceMuted,
+                )
+              }
               Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

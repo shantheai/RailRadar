@@ -578,21 +578,6 @@ fun RadarScreen(
           horizontalAlignment = Alignment.End,
         ) {
           Surface(
-            onClick = { showCreditsDialog = true },
-            shape = RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp),
-            color = ext.glassFill,
-            modifier = Modifier.padding(end = 12.dp, bottom = 6.dp),
-          ) {
-            val satLabel = if (state.satelliteProvider.equals("ESRI", ignoreCase = true)) "Esri (Dev)" else "EOxCloudless"
-            Text(
-              text = if (state.mapStyle == RealMapStyle.SATELLITE_3D) "© OSM · $satLabel" else "© OSM · OpenFreeMap",
-              style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-              color = ext.onSurfaceMuted,
-              modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            )
-          }
-
-          Surface(
             shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
             border = BorderStroke(1.dp, ext.glassStroke),
@@ -1270,6 +1255,12 @@ fun RadarScreen(
           mapController.setMapStyle(style, ext.isDark)
         },
         onToggleLighting = viewModel::setLightingMode,
+        onSelectLightingPreset = { preset ->
+          mapController.setLightingPreset(preset)
+        },
+        onToggleCabDriverView = { enabled ->
+          mapController.setCabDriverView(enabled)
+        },
         onReplayPlayback = { playing, mult ->
           mapController.setReplayPlayback(playing, mult)
         },

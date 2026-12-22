@@ -136,6 +136,7 @@ fun UnifiedMapEngineView(
   onEngineError: (String) -> Unit = {},
   attributionBottomOffsetPx: Int = 96,
   satelliteProvider: String = "EOX",
+  batterySaver30Fps: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -327,6 +328,10 @@ fun UnifiedMapEngineView(
 
   LaunchedEffect(mapReady, satelliteProvider) {
     if (mapReady) controller.setSatelliteProvider(satelliteProvider)
+  }
+
+  LaunchedEffect(mapReady, batterySaver30Fps, webViewEpoch) {
+    if (mapReady) controller.setBatterySaver30Fps(batterySaver30Fps)
   }
 
   LaunchedEffect(mapReady, isOnline) {

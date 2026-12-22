@@ -375,6 +375,7 @@ private fun RadarMapHost(
     },
     attributionBottomOffsetPx = attribBottomPx,
     satelliteProvider = radarState.satelliteProvider,
+    batterySaver30Fps = radarState.batterySaver30Fps,
     modifier = Modifier
       .fillMaxSize()
       .testTag("radar_map_canvas"),

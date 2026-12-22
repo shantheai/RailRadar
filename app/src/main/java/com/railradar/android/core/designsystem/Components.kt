@@ -28,7 +28,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
@@ -51,14 +53,31 @@ fun LiquidGlassSurface(
   val interactionSource = remember { MutableInteractionSource() }
   val pressed by interactionSource.collectIsPressedAsState()
   val pressScale by animateFloatAsState(
-    targetValue = if (pressed && !reducedMotion && onClick != null) 0.975f else 1f,
+    targetValue = if (pressed && !reducedMotion && onClick != null) 0.972f else 1f,
     animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
     label = "glass_press_scale",
   )
 
-  val fill = if (applyBackdropBlur) ext.glassFill else ext.glassFillFallback
+  val baseColor = if (applyBackdropBlur) ext.glassFill else ext.glassFillFallback
+  val fillBrush = Brush.verticalGradient(
+    colors = if (ext.isDark) {
+      listOf(
+        baseColor.copy(alpha = (baseColor.alpha + 0.08f).coerceAtMost(0.96f)),
+        baseColor,
+      )
+    } else {
+      listOf(
+        Color.White.copy(alpha = 0.94f),
+        baseColor.copy(alpha = 0.88f),
+      )
+    },
+  )
   val rimBrush = Brush.verticalGradient(
-    colors = listOf(ext.glassSpecular, ext.glassStroke),
+    colors = listOf(
+      ext.glassSpecular,
+      ext.glassStroke.copy(alpha = ext.glassStroke.alpha * 0.85f),
+      ext.glassStroke.copy(alpha = ext.glassStroke.alpha * 0.45f),
+    ),
   )
 
   val clickMod = if (onClick != null) {
@@ -80,8 +99,14 @@ fun LiquidGlassSurface(
         scaleX = pressScale
         scaleY = pressScale
       }
+      .shadow(
+        elevation = if (ext.isDark) 10.dp else 8.dp,
+        shape = shape,
+        ambientColor = Color.Black.copy(alpha = if (ext.isDark) 0.45f else 0.14f),
+        spotColor = Color.Black.copy(alpha = if (ext.isDark) 0.55f else 0.16f),
+      )
       .clip(shape)
-      .background(fill)
+      .background(fillBrush)
       .border(width = 1.dp, brush = rimBrush, shape = shape)
       .then(clickMod),
     content = content,

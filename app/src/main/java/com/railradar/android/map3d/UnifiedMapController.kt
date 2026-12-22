@@ -195,6 +195,22 @@ class UnifiedMapController {
     execJs("window.RailMapEngine && window.RailMapEngine.setAttributionOffset($safePx);")
   }
 
+  fun setLightingPreset(preset: String) {
+    val safe = when (preset.uppercase(java.util.Locale.US)) {
+      "DAY", "SUNSET", "NIGHT" -> preset.uppercase(java.util.Locale.US)
+      else -> "AUTO"
+    }
+    execJs("window.RailMapEngine && window.RailMapEngine.setLightingPreset(${JSONObject.quote(safe)});")
+  }
+
+  fun setCabDriverView(enabled: Boolean) {
+    execJs("window.RailMapEngine && window.RailMapEngine.setCabDriverView($enabled);")
+  }
+
+  fun setBatterySaver30Fps(enabled: Boolean) {
+    execJs("window.RailMapEngine && window.RailMapEngine.setBatterySaver30Fps($enabled);")
+  }
+
   fun forceResize() {
     execJs("window.RailMapEngine && window.RailMapEngine.forceResize();")
   }
