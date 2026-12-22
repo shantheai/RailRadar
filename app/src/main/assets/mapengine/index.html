@@ -99,7 +99,7 @@
   // Runtime state
   let map = null;
   let currentStyleKey = bootParams.get('style') || 'STREET_ATLAS'; // 'SATELLITE_3D' | 'STREET_ATLAS' | 'TERRAIN_3D'
-  let satelliteProvider = (bootParams.get('satProvider') || 'EOX').toUpperCase() === 'ESRI' ? 'ESRI' : 'EOX';
+  let satelliteProvider = (bootParams.get('satProvider') || 'ESRI').toUpperCase() === 'EOX' ? 'EOX' : 'ESRI';
   let isNight = bootParams.has('night') ? bootParams.get('night') === 'true' : false;
   let ambientHour = (function () {
     if (!bootParams.has('hour')) return 12.0;
@@ -723,9 +723,9 @@
     const sources = (style && style.sources) || {};
     const beforeSym = firstSymbolLayerId();
 
-    // Activate REAL 3D DEM terrain in SATELLITE_3D and TERRAIN_3D with enhanced 1.8 relief exaggeration
+    // Activate REAL 3D DEM terrain in SATELLITE_3D (gentle 1.0 relief prevents slicing trains) and TERRAIN_3D
     if (!demDisabledFallback && sources['terrarium'] && (currentStyleKey === 'SATELLITE_3D' || currentStyleKey === 'TERRAIN_3D')) {
-      const exag = currentStyleKey === 'TERRAIN_3D' ? 1.8 : 1.55;
+      const exag = currentStyleKey === 'TERRAIN_3D' ? 1.4 : 1.0;
       try {
         map.setTerrain({ source: 'terrarium', exaggeration: exag });
       } catch (e) {
@@ -1917,16 +1917,16 @@
           const cElev = queryRealTerrainElevation(cLon, cLat);
           const frontPt = offsetLatLon(cLat, cLon, cBrg, 10.0);
           const backPt = offsetLatLon(cLat, cLon, (cBrg + 180) % 360, 10.0);
-          const slopePitch = Math.atan2(
-            queryRealTerrainElevation(frontPt.lon, frontPt.lat) - queryRealTerrainElevation(backPt.lon, backPt.lat),
-            20.0
-          );
+          const eF = queryRealTerrainElevation(frontPt.lon, frontPt.lat);
+          const eB = queryRealTerrainElevation(backPt.lon, backPt.lat);
+          const slopePitch = Math.atan2(eF - eB, 20.0);
+          const safeElev = Math.max(cElev, (eF + eB) * 0.5);
           const swayRoll = activeSpeedMps > 4.0 ? Math.sin(swayPhase + i * 0.9) * 0.0085 : 0.0;
           const bobY = activeSpeedMps > 4.0 ? Math.abs(Math.sin(swayPhase * 1.6 + i * 0.7)) * 0.018 * visualScale : 0.0;
-          const cMerc = maplibregl.MercatorCoordinate.fromLngLat([cLon, cLat], cElev);
+          const cMerc = maplibregl.MercatorCoordinate.fromLngLat([cLon, cLat], safeElev);
           car.position.set(
             (cMerc.x - originMerc.x) / mercScale,
-            (cElev - leadElev) + 0.4075 * visualScale + bobY,
+            (safeElev - leadElev) + 0.58 * visualScale + bobY,
             (cMerc.y - originMerc.y) / mercScale
           );
           car.rotation.order = 'YXZ';
@@ -1934,212 +1934,20 @@
           car.scale.set(visualScale, visualScale, visualScale);
         }
 
-        // --- Update 3D Trackbed, Yards, Lattice OHE, Signals, Steel Truss Bridges, Stations, Biomes & Rain ---
+        // --- In real Satellite & Street map views, keep ONLY real satellite imagery & real 3D train (NO fake trees, NO fake tracks/masts slicing roads!) ---
         if (threeWorld) {
-          const isDieselRoute = activeTarget.electrification === 'DIESEL_BG' || activeTarget.electrification === 'NARROW_GAUGE';
-          const nearStation = findNearestStation(activeTarget.lat, activeTarget.lon, 400);
-          const isNearMajor = Boolean(nearStation);
-          const biome = resolveBiome(activeTarget.lat, activeTarget.lon, activeTarget.biome);
-
-          // Main 600 m trapezoidal ballast + sleepers + I-profile steel rails (slope-aligned!)
-          const SEG_STEP = 20.0 * visualScale;
-          for (let i = 0; i < threeWorld.trackSegments.length; i++) {
-            const seg = threeWorld.trackSegments[i];
-            const distOffset = (i - 12) * SEG_STEP;
-            const targetDist = leadDistM + distOffset;
-            if (hasPoly && (targetDist < 0 || targetDist > totalPolyM)) {
-              seg.visible = false;
-              continue;
-            }
-            seg.visible = true;
-            const sPt = hasPoly ? samplePolylineAtDist(poly, cum, targetDist) : null;
-            const lat = sPt ? sPt.lat : offsetLatLon(activeTarget.lat, activeTarget.lon, activeTarget.bearing, distOffset).lat;
-            const lon = sPt ? sPt.lon : offsetLatLon(activeTarget.lat, activeTarget.lon, activeTarget.bearing, distOffset).lon;
-            const brg = sPt ? sPt.bearing : activeTarget.bearing;
-            const el = queryRealTerrainElevation(lon, lat);
-            const segF = offsetLatLon(lat, lon, brg, 10.0);
-            const segB = offsetLatLon(lat, lon, (brg + 180) % 360, 10.0);
-            const segSlope = Math.atan2(
-              queryRealTerrainElevation(segF.lon, segF.lat) - queryRealTerrainElevation(segB.lon, segB.lat),
-              20.0
-            );
-            const mc = maplibregl.MercatorCoordinate.fromLngLat([lon, lat], el);
-            seg.position.set((mc.x - originMerc.x) / mercScale, (el - leadElev) + 0.14 * visualScale, (mc.y - originMerc.y) / mercScale);
-            seg.rotation.order = 'YXZ';
-            seg.rotation.set(-segSlope, Math.PI - (brg * Math.PI / 180.0), 0);
-            seg.scale.set(visualScale, visualScale, visualScale);
-          }
-
-          // Multi-track yards (with sleepers, slope-aligned!)
-          const showExtraTracks = isNearMajor || Boolean(oncomingTrain);
+          for (let i = 0; i < threeWorld.trackSegments.length; i++) threeWorld.trackSegments[i].visible = false;
           for (let k = 0; k < threeWorld.yardSegments.length; k++) {
             const lane = threeWorld.yardSegments[k];
-            const showLane = k === 1 ? showExtraTracks : isNearMajor;
-            for (let i = 0; i < lane.length; i++) {
-              const seg = lane[i];
-              const distOffset = (i - 6) * SEG_STEP;
-              const targetDist = leadDistM + distOffset;
-              const inBounds = !hasPoly || (targetDist >= 0 && targetDist <= totalPolyM);
-              seg.visible = showLane && inBounds;
-              if (!seg.visible) continue;
-              const basePt = hasPoly ? samplePolylineAtDist(poly, cum, targetDist) : null;
-              const bLat = basePt ? basePt.lat : offsetLatLon(activeTarget.lat, activeTarget.lon, activeTarget.bearing, distOffset).lat;
-              const bLon = basePt ? basePt.lon : offsetLatLon(activeTarget.lat, activeTarget.lon, activeTarget.bearing, distOffset).lon;
-              const bBrg = basePt ? basePt.bearing : activeTarget.bearing;
-              const sidePt = offsetLatLon(bLat, bLon, (bBrg + 90) % 360, seg.userData.lateralOffset * visualScale);
-              const el = queryRealTerrainElevation(sidePt.lon, sidePt.lat);
-              const yF = offsetLatLon(sidePt.lat, sidePt.lon, bBrg, 10.0);
-              const yB = offsetLatLon(sidePt.lat, sidePt.lon, (bBrg + 180) % 360, 10.0);
-              const ySlope = Math.atan2(
-                queryRealTerrainElevation(yF.lon, yF.lat) - queryRealTerrainElevation(yB.lon, yB.lat),
-                20.0
-              );
-              const mc = maplibregl.MercatorCoordinate.fromLngLat([sidePt.lon, sidePt.lat], el);
-              seg.position.set((mc.x - originMerc.x) / mercScale, (el - leadElev) + 0.14 * visualScale, (mc.y - originMerc.y) / mercScale);
-              seg.rotation.order = 'YXZ';
-              seg.rotation.set(-ySlope, Math.PI - (bBrg * Math.PI / 180.0), 0);
-              seg.scale.set(visualScale, visualScale, visualScale);
-            }
+            for (let i = 0; i < lane.length; i++) lane[i].visible = false;
           }
-
-          // H-beam lattice 25 kV AC OHE Masts & sagged parabolic catenary
-          const OHE_STEP = 48.0 * visualScale;
-          const baseAnchorM = Math.floor(leadDistM / Math.max(1, OHE_STEP)) * OHE_STEP;
-          for (let i = 0; i < threeWorld.oheMasts.length; i++) {
-            const mast = threeWorld.oheMasts[i];
-            const dM = baseAnchorM + (i - 5) * OHE_STEP;
-            const inBounds = !hasPoly || (dM >= 0 && dM <= totalPolyM);
-            mast.visible = !isDieselRoute && inBounds;
-            if (!mast.visible) continue;
-            const sPt = hasPoly ? samplePolylineAtDist(poly, cum, dM) : null;
-            const lat = sPt ? sPt.lat : offsetLatLon(activeTarget.lat, activeTarget.lon, activeTarget.bearing, dM - leadDistM).lat;
-            const lon = sPt ? sPt.lon : offsetLatLon(activeTarget.lat, activeTarget.lon, activeTarget.bearing, dM - leadDistM).lon;
-            const brg = sPt ? sPt.bearing : activeTarget.bearing;
-            const el = queryRealTerrainElevation(lon, lat);
-            const mc = maplibregl.MercatorCoordinate.fromLngLat([lon, lat], el);
-            mast.position.set((mc.x - originMerc.x) / mercScale, el - leadElev, (mc.y - originMerc.y) / mercScale);
-            mast.rotation.set(0, Math.PI - (brg * Math.PI / 180.0), 0);
-            mast.scale.set(visualScale, visualScale, visualScale);
-          }
-
-          // 3D Color-Light Signals & Km Posts every ~240 m
+          for (let i = 0; i < threeWorld.oheMasts.length; i++) threeWorld.oheMasts[i].visible = false;
           if (threeWorld.signalPosts) {
-            const SIG_STEP = 240.0 * visualScale;
-            const sigBaseM = Math.floor(leadDistM / Math.max(1, SIG_STEP)) * SIG_STEP;
-            for (let i = 0; i < threeWorld.signalPosts.length; i++) {
-              const sg = threeWorld.signalPosts[i];
-              const dM = sigBaseM + (i - 1) * SIG_STEP;
-              const inBounds = !hasPoly || (dM >= 0 && dM <= totalPolyM);
-              sg.visible = inBounds;
-              if (!inBounds) continue;
-              const sPt = hasPoly ? samplePolylineAtDist(poly, cum, dM) : null;
-              const lat = sPt ? sPt.lat : offsetLatLon(activeTarget.lat, activeTarget.lon, activeTarget.bearing, dM - leadDistM).lat;
-              const lon = sPt ? sPt.lon : offsetLatLon(activeTarget.lat, activeTarget.lon, activeTarget.bearing, dM - leadDistM).lon;
-              const brg = sPt ? sPt.bearing : activeTarget.bearing;
-              const el = queryRealTerrainElevation(lon, lat);
-              const mc = maplibregl.MercatorCoordinate.fromLngLat([lon, lat], el);
-              sg.position.set((mc.x - originMerc.x) / mercScale, el - leadElev, (mc.y - originMerc.y) / mercScale);
-              sg.rotation.set(0, Math.PI - (brg * Math.PI / 180.0), 0);
-              sg.scale.set(visualScale, visualScale, visualScale);
-            }
+            for (let i = 0; i < threeWorld.signalPosts.length; i++) threeWorld.signalPosts[i].visible = false;
           }
-
-          // 3D Steel Pratt Truss Bridge + Animated River Water Plane when crossing waterways
-          if (threeWorld.bridgeGroup) {
-            const showBridge = Boolean(lastWaterName) || (isReplayActive && replayRakeType && /chenab|pamban|sea|bridge/i.test(lastPlaceName || ''));
-            threeWorld.bridgeGroup.visible = showBridge;
-            if (showBridge) {
-              if (!lastBridgeLatLon) {
-                lastBridgeLatLon = { lat: activeTarget.lat, lon: activeTarget.lon, bearing: activeTarget.bearing };
-              }
-              const bEl = queryRealTerrainElevation(lastBridgeLatLon.lon, lastBridgeLatLon.lat);
-              const bMc = maplibregl.MercatorCoordinate.fromLngLat([lastBridgeLatLon.lon, lastBridgeLatLon.lat], bEl);
-              threeWorld.bridgeGroup.position.set((bMc.x - originMerc.x) / mercScale, bEl - leadElev, (bMc.y - originMerc.y) / mercScale);
-              threeWorld.bridgeGroup.rotation.set(0, Math.PI - (lastBridgeLatLon.bearing * Math.PI / 180.0), 0);
-              threeWorld.bridgeGroup.scale.set(visualScale, visualScale, visualScale);
-              if (threeWorld.waterMesh && threeWorld.waterMesh.material && threeWorld.waterMesh.material.map) {
-                threeWorld.waterMesh.material.map.offset.x = (threeWorld.waterMesh.material.map.offset.x + dtSec * 0.08) % 1.0;
-                threeWorld.waterMesh.material.map.offset.y = (threeWorld.waterMesh.material.map.offset.y + dtSec * 0.03) % 1.0;
-              }
-            } else {
-              lastBridgeLatLon = null;
-            }
-          }
-
-          // 3D Station building locked cleanly to track tangent (never spins with train!) + 6-face signboard
-          if (nearStation) {
-            threeWorld.stationGroup.visible = true;
-            const stElev = queryRealTerrainElevation(nearStation.lon, nearStation.lat);
-            const stMerc = maplibregl.MercatorCoordinate.fromLngLat([nearStation.lon, nearStation.lat], stElev);
-            threeWorld.stationGroup.position.set(
-              (stMerc.x - originMerc.x) / mercScale,
-              stElev - leadElev,
-              (stMerc.y - originMerc.y) / mercScale
-            );
-            let stBrg = activeTarget.bearing;
-            if (hasPoly) {
-              const nearSample = samplePolylineAtDist(poly, cum, Math.max(0, Math.min(totalPolyM, leadDistM)));
-              if (nearSample) stBrg = nearSample.bearing;
-            }
-            if (threeWorld.currentStationCode !== nearStation.code) {
-              threeWorld.currentStationCode = nearStation.code;
-              threeWorld.stationBearing = stBrg;
-              if (window.Rail3DTextures) {
-                const bTex = window.Rail3DTextures.getStationBoardTexture(nearStation.code, nearStation.name);
-                const matObj = threeWorld.boardMesh.material;
-                if (Array.isArray(matObj) && matObj[0]) {
-                  matObj[0].map = bTex;
-                  if (matObj[0].color) matObj[0].color.setHex(0xffffff);
-                  matObj[0].needsUpdate = true;
-                } else if (matObj && matObj.isMeshBasicMaterial) {
-                  matObj.map = bTex;
-                  if (matObj.color) matObj.color.setHex(0xffffff);
-                  matObj.needsUpdate = true;
-                }
-              }
-            }
-            const lockedBrg = typeof threeWorld.stationBearing === 'number' ? threeWorld.stationBearing : stBrg;
-            threeWorld.stationGroup.rotation.set(0, Math.PI - (lockedBrg * Math.PI / 180.0), 0);
-            threeWorld.stationGroup.scale.set(visualScale, visualScale, visualScale);
-            if (lastStationHornCode !== nearStation.code && window.RailAudioEngine && isFollowActive) {
-              if (window.RailAudioEngine.playDualToneHorn(isDieselRoute)) {
-                lastStationHornCode = nearStation.code;
-              }
-            }
-          } else {
-            threeWorld.stationGroup.visible = false;
-            threeWorld.stationBearing = undefined;
-          }
-
-          // Deterministic non-popping biome foliage hashed by WORLD segment index (never jumps every 38 m!)
-          const TREE_STEP = 34.0 * visualScale;
-          const treeBaseIdx = Math.floor(leadDistM / Math.max(1, TREE_STEP));
-          const biomeChanged = threeWorld.currentBiome !== biome;
-          if (biomeChanged) threeWorld.currentBiome = biome;
-          for (let i = 0; i < threeWorld.trees.length; i++) {
-            const tr = threeWorld.trees[i];
-            const pairOffset = (i >> 1) - 6;
-            const worldIdx = treeBaseIdx + pairOffset;
-            const dM = worldIdx * TREE_STEP;
-            const inBounds = !hasPoly || (dM >= 0 && dM <= totalPolyM);
-            tr.visible = inBounds;
-            if (!inBounds) continue;
-            const hash = Math.abs((worldIdx * 73856093) ^ ((i % 2) * 19349663)) % 10000;
-            const side = (i % 2 === 0) ? 1 : -1;
-            const lateral = side * (13.5 + (hash % 18)) * visualScale;
-            const sPt = hasPoly ? samplePolylineAtDist(poly, cum, dM) : null;
-            const bLat = sPt ? sPt.lat : offsetLatLon(activeTarget.lat, activeTarget.lon, activeTarget.bearing, dM - leadDistM).lat;
-            const bLon = sPt ? sPt.lon : offsetLatLon(activeTarget.lat, activeTarget.lon, activeTarget.bearing, dM - leadDistM).lon;
-            const bBrg = sPt ? sPt.bearing : activeTarget.bearing;
-            const tPt = offsetLatLon(bLat, bLon, (bBrg + 90) % 360, lateral);
-            const tElev = queryRealTerrainElevation(tPt.lon, tPt.lat);
-            const tMerc = maplibregl.MercatorCoordinate.fromLngLat([tPt.lon, tPt.lat], tElev);
-            tr.position.set((tMerc.x - originMerc.x) / mercScale, tElev - leadElev, (tMerc.y - originMerc.y) / mercScale);
-            const treeScale = visualScale * (0.82 + ((hash >> 3) % 52) / 100.0);
-            tr.scale.set(treeScale, treeScale, treeScale);
-            tr.rotation.y = (hash % 360) * (Math.PI / 180.0);
-            if (biomeChanged && window.Rail3DWorld) window.Rail3DWorld.applyBiomeToTree(tr, biome);
-          }
+          if (threeWorld.bridgeGroup) threeWorld.bridgeGroup.visible = false;
+          if (threeWorld.stationGroup) threeWorld.stationGroup.visible = false;
+          for (let i = 0; i < threeWorld.trees.length; i++) threeWorld.trees[i].visible = false;
 
           // Volumetric fast-falling monsoon rain streaks (LineSegments)
           if (threeWorld.rainPoints) {
@@ -2213,7 +2021,7 @@
               const oMerc = maplibregl.MercatorCoordinate.fromLngLat([sidePt.lon, sidePt.lat], oElev);
               car.position.set(
                 (oMerc.x - originMerc.x) / mercScale,
-                (oElev - leadElev) + 0.21 * visualScale,
+                (oElev - leadElev) + 0.58 * visualScale,
                 (oMerc.y - originMerc.y) / mercScale
               );
               car.rotation.order = 'YXZ';
@@ -2271,8 +2079,9 @@
   }
 
   function resolveBiome(lat, lon, explicitBiome) {
-    if (explicitBiome === 'COASTAL' || explicitBiome === 'MOUNTAIN' || explicitBiome === 'PLAINS') return explicitBiome;
+    if (explicitBiome === 'ARID' || explicitBiome === 'COASTAL' || explicitBiome === 'MOUNTAIN' || explicitBiome === 'PLAINS') return explicitBiome;
     if (lat >= 29.0 || (lat >= 26.8 && lon >= 88.0)) return 'MOUNTAIN';
+    if (lon <= 75.5 && lat >= 23.5 && lat <= 29.8) return 'ARID';
     if (lon <= 75.5 && lat <= 19.5) return 'COASTAL';
     if (lon >= 84.0 && lat <= 21.8) return 'COASTAL';
     if (lat <= 11.8) return 'COASTAL';
@@ -2345,7 +2154,7 @@
     let centerLat = target.lat, centerLon = target.lon;
     switch (followCamMode) {
       case 'TAIL':
-        zoom = 16.7; pitch = 67.0; bearing = target.bearing;
+        zoom = 17.3; pitch = 62.0; bearing = (target.bearing + 38.0) % 360.0;
         break;
       case 'LOCO':
         if (cabDriverView) {
@@ -2525,6 +2334,8 @@
           replayRatio = (replayRatio + (28.0 * replaySpeedMult * dtSec) / totalM) % 1.0;
         }
         cinemaEngine.updateAndRender({
+          trainNumber: tgt.trainNumber || 'REPLAY',
+          routeProgress: isReplayActive ? replayRatio : (scrubberRatio !== null ? scrubberRatio : (tgt.progress || 0)),
           lightingMode: effMode,
           biome: resolveBiome(tgt.lat, tgt.lon, tgt.biome),
           rakeType: tgt.rakeType || 'EXPRESS_LHB',

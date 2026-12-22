@@ -136,7 +136,7 @@ fun UnifiedMapEngineView(
   onUserPanStarted: () -> Unit,
   onEngineError: (String) -> Unit = {},
   attributionBottomOffsetPx: Int = 96,
-  satelliteProvider: String = "EOX",
+  satelliteProvider: String = "ESRI",
   batterySaver30Fps: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
@@ -280,7 +280,7 @@ fun UnifiedMapEngineView(
         "RailMapBridge",
       )
 
-      val bootSat = if (satelliteProvider.equals("ESRI", ignoreCase = true)) "ESRI" else "EOX"
+      val bootSat = if (satelliteProvider.equals("EOX", ignoreCase = true)) "EOX" else "ESRI"
       val bootUrl = "$MAP_ENGINE_URL?style=${android.net.Uri.encode(currentMapStyle.jsKey)}&night=$currentIsNight&online=$currentIsOnline&hour=$currentAmbientHour&attribBottom=$attributionBottomOffsetPx&satProvider=$bootSat"
       post { loadUrl(bootUrl) }
     }

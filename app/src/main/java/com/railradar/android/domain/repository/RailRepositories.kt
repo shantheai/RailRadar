@@ -32,7 +32,7 @@ data class UserPreferencesState(
   val showRegionalNames: Boolean = true,
   val activeJourneyTrainNumber: String = "",
   val activeJourneyDestinationCode: String = "",
-  val satelliteProvider: String = "EOX", // "EOX" (CC BY 4.0) | "ESRI" (Dev-only)
+  val satelliteProvider: String = "ESRI", // "ESRI" (high-res real satellite) | "EOX" (CC BY 4.0)
   val customApiKeyVersion: Long = 0L,
 )
 

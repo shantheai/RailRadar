@@ -202,7 +202,7 @@ class PreferencesRepositoryImpl(private val context: Context) : PreferencesRepos
         showRegionalNames = prefs[Keys.SHOW_REGIONAL_NAMES] ?: true,
         activeJourneyTrainNumber = activeTrain,
         activeJourneyDestinationCode = activeDest,
-        satelliteProvider = prefs[Keys.SATELLITE_PROVIDER]?.takeIf { it == "ESRI" || it == "EOX" } ?: "EOX",
+        satelliteProvider = prefs[Keys.SATELLITE_PROVIDER]?.takeIf { it == "ESRI" || it == "EOX" } ?: "ESRI",
         customApiKeyVersion = prefs[Keys.CUSTOM_API_KEY_VERSION] ?: 0L,
       )
     }.flowOn(kotlinx.coroutines.Dispatchers.IO)

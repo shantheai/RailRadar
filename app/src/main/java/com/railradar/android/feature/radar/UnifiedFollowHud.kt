@@ -36,11 +36,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.AltRoute
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.AirlineSeatReclineNormal
-import androidx.compose.material.icons.outlined.AltRoute
 import androidx.compose.material.icons.outlined.Autorenew
 import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.BrightnessAuto
@@ -74,6 +74,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
@@ -84,6 +85,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -529,7 +531,7 @@ fun UnifiedFollowHud(
                   horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                   Icon(
-                    imageVector = Icons.Outlined.AltRoute,
+                    imageVector = Icons.AutoMirrored.Outlined.AltRoute,
                     contentDescription = "Route & Coaches",
                     tint = p.accent,
                     modifier = Modifier.size(15.dp),
@@ -659,41 +661,43 @@ fun UnifiedFollowHud(
             }
 
             // Compact View Switcher: 3D (Cinema) | Sat (Real Satellite) | Map (Real Street)
-            Surface(
-              shape = RoundedCornerShape(12.dp),
-              color = p.glass,
-              border = BorderStroke(0.8.dp, p.border),
-            ) {
-              Row(
-                modifier = Modifier.padding(2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(1.dp),
+            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+              Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = p.glass,
+                border = BorderStroke(0.8.dp, p.border),
               ) {
-                listOf(
-                  RealMapStyle.TERRAIN_3D to "3D",
-                  RealMapStyle.SATELLITE_3D to "Sat",
-                  RealMapStyle.STREET_ATLAS to "Map",
-                ).forEach { (st, shortLabel) ->
-                  val selected = st == activeRenderStyle || (activeRenderStyle == mapStyle && st == mapStyle)
-                  val isActive = st == activeRenderStyle
-                  Surface(
-                    onClick = {
-                      activeRenderStyle = st
-                      onSelectMapStyle(st)
-                    },
-                    shape = RoundedCornerShape(9.dp),
-                    color = if (isActive) p.accentSoft else Color.Transparent,
-                    border = if (isActive) BorderStroke(0.6.dp, p.accent.copy(alpha = 0.55f)) else null,
-                  ) {
-                    Text(
-                      text = shortLabel,
-                      style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 10.5.sp,
-                        fontWeight = if (isActive || selected) FontWeight.Bold else FontWeight.Medium,
-                      ),
-                      color = if (isActive) p.accent else p.fgMuted,
-                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
+                Row(
+                  modifier = Modifier.padding(2.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                  listOf(
+                    RealMapStyle.TERRAIN_3D to "3D",
+                    RealMapStyle.SATELLITE_3D to "Sat",
+                    RealMapStyle.STREET_ATLAS to "Map",
+                  ).forEach { (st, shortLabel) ->
+                    val isActive = st == activeRenderStyle
+                    Box(
+                      modifier = Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (isActive) p.accentSoft else Color.Transparent)
+                        .clickable {
+                          activeRenderStyle = st
+                          onSelectMapStyle(st)
+                        }
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                      contentAlignment = Alignment.Center,
+                    ) {
+                      Text(
+                        text = shortLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                          fontSize = 10.5.sp,
+                          fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                        ),
+                        color = if (isActive) p.accent else p.fgMuted,
+                      )
+                    }
                   }
                 }
               }

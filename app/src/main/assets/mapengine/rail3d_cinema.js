@@ -408,20 +408,20 @@
     const SEG_COUNT = 28; // 672 m continuous seamless yard!
     const totalLen = SEG_LEN * SEG_COUNT;
 
-    // Wide continuous gravel yard bed beneath ALL parallel tracks so there's zero seam/gap!
-    const yardBedGeo = new THREE.BoxGeometry(32.0, 0.24, totalLen + 260);
+    // Focused ballast shoulder beneath the main double-line corridor (avoids giant empty dark slab between tracks!)
+    const yardBedGeo = new THREE.BoxGeometry(11.6, 0.24, totalLen + 260);
     const yardBed = new THREE.Mesh(yardBedGeo, new THREE.MeshStandardMaterial({
-      color: 0x5C5954,
+      color: 0x6E675E,
       map: ballastTex ? ballastTex.clone() : null,
       roughness: 0.98
     }));
     if (yardBed.material.map) {
       yardBed.material.map.wrapS = THREE.RepeatWrapping;
       yardBed.material.map.wrapT = THREE.RepeatWrapping;
-      yardBed.material.map.repeat.set(6, 56);
+      yardBed.material.map.repeat.set(3, 56);
       yardBed.material.map.needsUpdate = true;
     }
-    yardBed.position.set(5.2, -0.14, 0);
+    yardBed.position.set(2.7, -0.14, 0);
     yardBed.receiveShadow = true;
     group.add(yardBed);
 
@@ -564,36 +564,44 @@
     };
   }
 
-  function buildValleyTerrain(biome) {
-    const size = 1900;
-    const segs = 104;
-    const geo = new THREE.PlaneGeometry(size, size, segs, segs);
+  function buildValleyTerrain(biome, zSeedOffset) {
+    const sizeX = 1900;
+    const sizeZ = 960;
+    const segsX = 76;
+    const segsZ = 42;
+    const geo = new THREE.PlaneGeometry(sizeX, sizeZ, segsX, segsZ);
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
 
     const isMountain = biome === 'MOUNTAIN';
     const isCoastal = biome === 'COASTAL';
-    const hillAmp = isMountain ? 155 : (isCoastal ? 82 : 44);
+    const isArid = biome === 'ARID';
+    const hillAmp = isMountain ? 155 : (isCoastal ? 82 : (isArid ? 54 : 46));
 
-    const cFlat = new THREE.Color(isCoastal ? 0x3D5236 : (isMountain ? 0x434D3E : 0x4E5C3E));
-    const cHill = new THREE.Color(isCoastal ? 0x334733 : (isMountain ? 0x3F4650 : 0x4B553A));
-    const cPeak = new THREE.Color(isMountain ? 0x94A3B8 : (isCoastal ? 0x475569 : 0x57604B));
+    const cFlat = new THREE.Color(isArid ? 0xB69A6B : (isCoastal ? 0x3D5436 : (isMountain ? 0x434D3E : 0x4D5F3D)));
+    const cHill = new THREE.Color(isArid ? 0x9E7E52 : (isCoastal ? 0x324733 : (isMountain ? 0x3F4650 : 0x48563A)));
+    const cPeak = new THREE.Color(isMountain ? 0x94A3B8 : (isArid ? 0x8A6D48 : (isCoastal ? 0x475569 : 0x56604B)));
     const tmp = new THREE.Color();
+    const zOff = (zSeedOffset || 0) * 0.0032;
 
     for (let i = 0; i < pos.count; i++) {
       const x = pos.getX(i);
       const z = pos.getZ(i);
       const absX = Math.abs(x - 4.0);
-      // Guarantee perfectly flat smooth railway valley within +-30 m of centerline!
-      const valleyMask = smoothstep(28, 120, absX);
-      const ridgeBoost = smoothstep(140, 620, absX) * 0.72 + smoothstep(260, 760, Math.abs(z)) * 0.65;
-      const n = fbm(x * 0.0032 + 12.3, z * 0.0032 - 5.1);
-      const n2 = fbm(x * 0.0085 - 4.2, z * 0.0085 + 9.4);
-      let y = -0.22;
+      // Tile seamlessly along Z by wrapping periodic cosine/sine modulation at chunk edges!
+      const zNorm = (z + sizeZ / 2) / sizeZ;
+      const edgeFade = Math.sin(zNorm * Math.PI);
+      const valleyMask = smoothstep(64, 165, absX);
+      const ridgeBoost = smoothstep(170, 620, absX) * 0.85;
+      // Blend periodic wave with seeded fbm so chunk seams stay smooth at y = -0.18..ridge
+      const wave = 0.5 + 0.5 * Math.sin(x * 0.0055 + 1.2) * Math.cos(zNorm * Math.PI * 2 + (zSeedOffset || 0) * 0.001);
+      const n = fbm(x * 0.0032 + 12.3, z * 0.0032 + zOff) * edgeFade + wave * (1 - edgeFade) * 0.75;
+      const n2 = fbm(x * 0.0085 - 4.2, z * 0.0085 + 9.4 + zOff * 0.5);
+      let y = -0.18;
       if (valleyMask > 0.001) {
-        const hVal = Math.pow(n, 1.35) * hillAmp * (0.28 + ridgeBoost) + (n2 - 0.5) * 14 * valleyMask;
-        y = -0.22 + hVal * valleyMask;
+        const hVal = Math.pow(Math.max(0, n), isArid ? 1.15 : 1.35) * hillAmp * (0.30 + ridgeBoost) + (n2 - 0.5) * 14 * valleyMask * edgeFade;
+        y = -0.18 + hVal * valleyMask;
       }
       pos.setY(i, y);
 
@@ -616,6 +624,267 @@
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = true;
     return mesh;
+  }
+
+  function makeSceneryMaterials() {
+    return {
+      trunk: new THREE.MeshStandardMaterial({ color: 0x5C4026, roughness: 0.94 }),
+      palmTrunk: new THREE.MeshStandardMaterial({ color: 0x785A3D, roughness: 0.92 }),
+      neemA: new THREE.MeshStandardMaterial({ color: 0x205E32, roughness: 0.88 }),
+      neemB: new THREE.MeshStandardMaterial({ color: 0x2E7340, roughness: 0.86 }),
+      palmLeaf: new THREE.MeshStandardMaterial({ color: 0x1E7D3F, roughness: 0.80 }),
+      pineA: new THREE.MeshStandardMaterial({ color: 0x14452C, roughness: 0.90 }),
+      pineB: new THREE.MeshStandardMaterial({ color: 0x1D5C38, roughness: 0.88 }),
+      acacia: new THREE.MeshStandardMaterial({ color: 0x5C6E36, roughness: 0.92 }),
+      rock: new THREE.MeshStandardMaterial({ color: 0x78716C, roughness: 0.94 }),
+      wallWhite: new THREE.MeshStandardMaterial({ color: 0xD6D3CD, roughness: 0.86 }),
+      wallCream: new THREE.MeshStandardMaterial({ color: 0xD4B996, roughness: 0.86 }),
+      roofTile: new THREE.MeshStandardMaterial({ color: 0x9A3412, roughness: 0.82 }),
+      roofBlue: new THREE.MeshStandardMaterial({ color: 0x1D4ED8, roughness: 0.72 }),
+      winGlow: new THREE.MeshBasicMaterial({ color: 0xFDE68A }),
+      steel: new THREE.MeshStandardMaterial({ color: 0x64748B, metalness: 0.68, roughness: 0.38 }),
+      road: new THREE.MeshStandardMaterial({ color: 0x3F4650, roughness: 0.94 }),
+      gateYellow: new THREE.MeshStandardMaterial({ color: 0xEAB308, roughness: 0.65 }),
+      gateBlack: new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.72 }),
+      redLamp: new THREE.MeshBasicMaterial({ color: 0xEF4444 }),
+      kmYellow: new THREE.MeshStandardMaterial({ color: 0xFACC15, roughness: 0.7 }),
+      fieldPaddy: new THREE.MeshStandardMaterial({ color: 0x3F6A2E, roughness: 0.96 }),
+      fieldMustard: new THREE.MeshStandardMaterial({ color: 0xB89B2E, roughness: 0.96 }),
+      fieldSoil: new THREE.MeshStandardMaterial({ color: 0x6B523B, roughness: 0.98 }),
+      fieldSand: new THREE.MeshStandardMaterial({ color: 0xC2A677, roughness: 0.98 }),
+      waterTank: new THREE.MeshStandardMaterial({ color: 0x94A3B8, roughness: 0.78 })
+    };
+  }
+
+  function buildOrganicTree(biome, mats, hVal) {
+    const t = new THREE.Group();
+    if (biome === 'COASTAL') {
+      // Curved slender coconut palm with 7 arched fronds
+      const h = 7.2 + (hVal % 35) * 0.1;
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.28, h, 7), mats.palmTrunk);
+      trunk.position.y = h / 2;
+      trunk.rotation.z = ((hVal % 20) - 10) * 0.012;
+      t.add(trunk);
+      const topX = -Math.sin(trunk.rotation.z) * (h / 2);
+      const frondGeo = new THREE.BoxGeometry(0.45, 0.08, 3.6);
+      for (let f = 0; f < 7; f++) {
+        const ang = (f / 7) * Math.PI * 2;
+        const fr = new THREE.Mesh(frondGeo, mats.palmLeaf);
+        fr.position.set(topX + Math.sin(ang) * 1.4, h - 0.1, Math.cos(ang) * 1.4);
+        fr.rotation.y = ang;
+        fr.rotation.x = 0.42;
+        t.add(fr);
+      }
+    } else if (biome === 'MOUNTAIN') {
+      // 3-tier Himalayan deodar pine
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.30, 3.4, 6), mats.trunk);
+      trunk.position.y = 1.7;
+      t.add(trunk);
+      [0, 1, 2].forEach(function (tier) {
+        const cone = new THREE.Mesh(new THREE.ConeGeometry(2.6 - tier * 0.55, 3.6 - tier * 0.4, 7), tier % 2 === 0 ? mats.pineA : mats.pineB);
+        cone.position.y = 3.6 + tier * 2.1;
+        t.add(cone);
+      });
+    } else if (biome === 'ARID') {
+      // Tall gnarled desert acacia/khejri tree with crisp multi-layer crown so trunk is always clearly visible
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.30, 4.4, 7), mats.trunk);
+      trunk.position.y = 2.1;
+      t.add(trunk);
+      const branch = new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.16, 2.2, 6), mats.trunk);
+      branch.position.set(0.55, 3.6, 0.1);
+      branch.rotation.z = -0.58;
+      t.add(branch);
+      const top = new THREE.Mesh(new THREE.CylinderGeometry(2.8, 1.5, 1.1, 8), mats.acacia);
+      top.position.set(0, 4.5, 0);
+      t.add(top);
+      const top2 = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 0.9, 0.75, 7), mats.acacia);
+      top2.position.set(1.2, 4.1, 0.25);
+      t.add(top2);
+    } else {
+      // Lush multi-cluster neem/banyan canopy
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.36, 3.6, 6), mats.trunk);
+      trunk.position.y = 1.8;
+      t.add(trunk);
+      const c1 = new THREE.Mesh(new THREE.DodecahedronGeometry(2.3, 0), mats.neemA);
+      c1.position.set(0, 4.7, 0);
+      t.add(c1);
+      const c2 = new THREE.Mesh(new THREE.DodecahedronGeometry(1.7, 0), mats.neemB);
+      c2.position.set(1.4, 4.2, 0.6);
+      t.add(c2);
+      const c3 = new THREE.Mesh(new THREE.DodecahedronGeometry(1.6, 0), mats.neemA);
+      c3.position.set(-1.3, 4.1, -0.5);
+      t.add(c3);
+    }
+    return t;
+  }
+
+  function populateSceneryChunk(chunk, chunkIdx, trainSeed, biome, mats, isNightOrDusk) {
+    while (chunk.children.length > 0) {
+      const old = chunk.children[0];
+      chunk.remove(old);
+      old.traverse(function (obj) {
+        if (obj.geometry && typeof obj.geometry.dispose === 'function') {
+          obj.geometry.dispose();
+        }
+      });
+    }
+    const baseHash = Math.abs((chunkIdx * 73856093) ^ (trainSeed * 19349663));
+    function rnd(n) {
+      return Math.abs(Math.sin(baseHash * 0.001 + n * 12.9898) * 43758.5453) % 1;
+    }
+
+    // 1. Farmland crop patchwork strips along left & right flat valley (staggered y avoids z-fighting)
+    const fieldMats = biome === 'ARID'
+      ? [mats.fieldSand, mats.fieldSoil]
+      : (biome === 'MOUNTAIN' ? [mats.fieldPaddy, mats.fieldSoil] : [mats.fieldPaddy, mats.fieldMustard, mats.fieldSoil]);
+    [-1, 1].forEach(function (side, si) {
+      for (let p = 0; p < 2; p++) {
+        if (rnd(10 + si * 4 + p) > 0.18) {
+          const fm = fieldMats[Math.floor(rnd(20 + si * 4 + p) * fieldMats.length)];
+          const fw = 36 + rnd(30 + si * 4 + p) * 32;
+          const fl = 68 + rnd(40 + si * 4 + p) * 58;
+          const patch = new THREE.Mesh(new THREE.PlaneGeometry(fw, fl), fm);
+          patch.rotation.x = -Math.PI / 2;
+          const baseLat = side < 0 ? 22 : 25;
+          patch.position.set(
+            side * (baseLat + fw / 2 + rnd(50 + si * 4 + p) * 8),
+            -0.13 + p * 0.015,
+            (p === 0 ? -52 : 52) + (rnd(60 + si * 4 + p) - 0.5) * 28
+          );
+          patch.receiveShadow = true;
+          chunk.add(patch);
+        }
+      }
+    });
+
+    // 2. Organic clustered biome trees grounded cleanly on the flat valley floor (absX <= 62)
+    const treeCount = biome === 'ARID' ? 9 : 16;
+    for (let i = 0; i < treeCount; i++) {
+      const side = rnd(100 + i) > 0.35 ? -1 : 1; // Favor backdrop side visible behind train!
+      const lat = (side < 0 ? 21 : 26) + rnd(200 + i) * 36;
+      const zLocal = (rnd(300 + i) - 0.5) * 204;
+      const hVal = Math.floor(rnd(400 + i) * 1000);
+      const tree = buildOrganicTree(biome, mats, hVal);
+      const sc = 0.85 + rnd(500 + i) * 0.55;
+      tree.scale.set(sc, sc, sc);
+      tree.position.set(side * lat, -0.14, zLocal);
+      tree.rotation.y = rnd(600 + i) * Math.PI * 2;
+      chunk.add(tree);
+    }
+
+    // 2b. Scattered boulders & low scrub bushes for natural ground texture & depth parallax
+    const bushMat = biome === 'ARID' ? mats.acacia : mats.neemA;
+    for (let b = 0; b < 12; b++) {
+      const side = rnd(610 + b) > 0.4 ? -1 : 1;
+      const lat = (side < 0 ? 17 : 23) + rnd(620 + b) * 34;
+      const zLocal = (rnd(630 + b) - 0.5) * 210;
+      const isRock = biome === 'ARID' ? (b % 2 === 0) : (b % 4 === 0);
+      const sz = 0.55 + rnd(640 + b) * 0.9;
+      const prop = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(sz, 0),
+        isRock ? mats.rock : bushMat
+      );
+      prop.scale.set(1.25, 0.55 + rnd(650 + b) * 0.35, 1.0);
+      prop.position.set(side * lat, -0.12 + sz * 0.28, zLocal);
+      prop.rotation.y = rnd(660 + b) * Math.PI;
+      chunk.add(prop);
+    }
+
+    // 3. Occasional Indian village house cluster + elevated water tower (~55% of chunks!)
+    if (rnd(700) > 0.42) {
+      const vSide = rnd(701) > 0.28 ? -1 : 1;
+      const vX = vSide * (36 + rnd(702) * 18);
+      const vZ = (rnd(703) - 0.5) * 110;
+      const houses = 3 + Math.floor(rnd(704) * 3);
+      for (let h = 0; h < houses; h++) {
+        const hw = 5.0 + rnd(710 + h) * 3.8;
+        const hh = 3.2 + rnd(720 + h) * 2.6;
+        const hd = 5.5 + rnd(730 + h) * 3.5;
+        const hMat = h % 2 === 0 ? mats.wallWhite : mats.wallCream;
+        const house = new THREE.Mesh(new THREE.BoxGeometry(hw, hh, hd), hMat);
+        house.position.set(vX + (h % 2 === 0 ? -4 : 5), hh / 2 - 0.14, vZ + (h - 1.5) * 9.5);
+        chunk.add(house);
+        const roof = new THREE.Mesh(new THREE.BoxGeometry(hw + 0.6, 0.45, hd + 0.6), h % 3 === 0 ? mats.roofBlue : mats.roofTile);
+        roof.position.set(house.position.x, hh + 0.06, house.position.z);
+        chunk.add(roof);
+        if (isNightOrDusk) {
+          const win = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.9, 1.4), mats.winGlow);
+          win.position.set(house.position.x - vSide * (hw / 2 + 0.06), hh * 0.55, house.position.z);
+          chunk.add(win);
+        }
+      }
+      // Elevated village concrete water tank
+      if (rnd(750) > 0.35) {
+        const legs = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.35, 9.0, 6), mats.steel);
+        legs.position.set(vX + vSide * 11, 4.35, vZ);
+        chunk.add(legs);
+        const tank = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 2.5, 3.2, 10), mats.waterTank);
+        tank.position.set(vX + vSide * 11, 9.75, vZ);
+        chunk.add(tank);
+      }
+    }
+
+    // 4. High-voltage steel transmission pylon every ~2 chunks on flat valley shoulder
+    if (Math.abs(chunkIdx) % 2 === 1) {
+      const pSide = -1;
+      const px = pSide * (46 + rnd(801) * 14);
+      const pylon = new THREE.Group();
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 2.2, 24, 4), mats.steel);
+      body.position.y = 12;
+      pylon.add(body);
+      [17, 21.5].forEach(function (ay) {
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(10.5, 0.32, 0.32), mats.steel);
+        arm.position.y = ay;
+        pylon.add(arm);
+      });
+      pylon.position.set(px, -0.14, (rnd(802) - 0.5) * 60);
+      chunk.add(pylon);
+    }
+
+    // 5. Indian Railways Level-Crossing Gate (~every 6 chunks, raised above yard bed to prevent z-fighting!)
+    if (Math.abs(chunkIdx) % 6 === 3) {
+      const road = new THREE.Mesh(new THREE.PlaneGeometry(160, 6.4), mats.road);
+      road.rotation.x = -Math.PI / 2;
+      road.position.set(0, 0.035, 0);
+      chunk.add(road);
+      // Dashed white center markings outside the rails
+      for (let rx = -72; rx <= 72; rx += 9) {
+        if (rx > -16 && rx < 24) continue;
+        const dash = new THREE.Mesh(new THREE.PlaneGeometry(4.2, 0.24), mats.wallWhite);
+        dash.rotation.x = -Math.PI / 2;
+        dash.position.set(rx, 0.055, 0);
+        chunk.add(dash);
+      }
+      [-16.2, 24.8].forEach(function (gx, gi) {
+        const cabin = new THREE.Mesh(new THREE.BoxGeometry(3.2, 3.0, 3.2), mats.wallCream);
+        cabin.position.set(gx + (gi === 0 ? -3.0 : 3.0), 1.4, -5.4);
+        chunk.add(cabin);
+        const roof = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.35, 3.8), mats.roofTile);
+        roof.position.set(cabin.position.x, 3.0, -5.4);
+        chunk.add(roof);
+        const boom = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, 7.6), mats.gateYellow);
+        boom.position.set(gx, 1.15, 0);
+        chunk.add(boom);
+        const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.24, 8, 8), mats.redLamp);
+        lamp.position.set(gx, 1.9, 3.2);
+        chunk.add(lamp);
+      });
+    }
+
+    // 6. Yellow Whistle (W/L) & Kilometer marker posts right along embankment edge
+    const kmPost = new THREE.Mesh(new THREE.BoxGeometry(0.32, 1.35, 0.14), mats.kmYellow);
+    kmPost.position.set(chunkIdx % 2 === 0 ? 3.2 : -3.2, 0.65, -45 + rnd(900) * 90);
+    chunk.add(kmPost);
+
+    // 7. Distant warm town light clusters on horizon foothills at dusk/night
+    if (isNightOrDusk && rnd(950) > 0.28) {
+      const lSide = rnd(951) > 0.35 ? -1 : 1;
+      for (let d = 0; d < 8; d++) {
+        const dot = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.85, 1.15), mats.winGlow);
+        dot.position.set(lSide * (120 + rnd(960 + d) * 140), 2 + rnd(970 + d) * 11, (rnd(980 + d) - 0.5) * 185);
+        chunk.add(dot);
+      }
+    }
   }
 
   function buildBridgeOverlay() {
@@ -674,7 +943,7 @@
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 
     const scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2(0x3B4666, 0.00145);
+    scene.fog = new THREE.FogExp2(0x4E5874, 0.00145);
 
     const camera = new THREE.PerspectiveCamera(46, 1, 0.35, 2200);
 
@@ -686,12 +955,12 @@
     scene.add(stars);
 
     // Lighting rig
-    const ambient = new THREE.AmbientLight(0xFFFFFF, 0.55);
+    const ambient = new THREE.AmbientLight(0xFFFFFF, 0.56);
     scene.add(ambient);
-    const hemi = new THREE.HemisphereLight(0x93C5FD, 0x334155, 1.05);
+    const hemi = new THREE.HemisphereLight(0x94AEE0, 0x363E4B, 1.05);
     scene.add(hemi);
-    const sun = new THREE.DirectionalLight(0xFFFBEB, 2.5);
-    sun.position.set(-48, 85, 62);
+    const sun = new THREE.DirectionalLight(0xE2E8F0, 1.95);
+    sun.position.set(-48, 52, 80);
     sun.castShadow = true;
     sun.shadow.mapSize.set(1024, 1024);
     sun.shadow.camera.near = 10;
@@ -703,7 +972,7 @@
     sun.shadow.bias = -0.0006;
     scene.add(sun);
 
-    const headPoint = new THREE.PointLight(0xFEF3C7, 1.4, 95, 0);
+    const headPoint = new THREE.PointLight(0xFEF3C7, 1.3, 95, 0);
     headPoint.position.set(0, 3.6, 22);
     scene.add(headPoint);
 
@@ -717,7 +986,7 @@
         if (!pmrem) pmrem = new THREE.PMREMGenerator(renderer);
         const es = new THREE.Scene();
         const cTop = modeKey === 'NIGHT' ? 0x0B1120 : (modeKey === 'SUNSET' ? 0x312E81 : 0x2563EB);
-        const cBot = modeKey === 'NIGHT' ? 0x0F172A : (modeKey === 'SUNSET' ? 0xFB923C : 0xBFDBFE);
+        const cBot = modeKey === 'NIGHT' ? 0x0F172A : (modeKey === 'SUNSET' ? 0x64748B : 0xBFDBFE);
         es.add(new THREE.HemisphereLight(cTop, cBot, 3.0));
         es.add(new THREE.Mesh(
           new THREE.SphereGeometry(20, 12, 8),
@@ -729,17 +998,23 @@
       } catch (e) {}
     }
 
-    // Terrain + Track World + Station + Bridge + Distant Train + Foliage + Rain
+    // Two seamlessly scrolling biome terrain chunks (960 m each = moving ridges & valleys!)
+    const TERRAIN_LEN = 960;
     let currentBiome = 'COASTAL';
-    let terrainMesh = buildValleyTerrain(currentBiome);
-    scene.add(terrainMesh);
+    let terrainChunks = [
+      buildValleyTerrain(currentBiome, 0),
+      buildValleyTerrain(currentBiome, 960)
+    ];
+    terrainChunks[0].position.z = 0;
+    terrainChunks[1].position.z = TERRAIN_LEN;
+    scene.add(terrainChunks[0]);
+    scene.add(terrainChunks[1]);
 
     const texLib = global.Rail3DTextures;
     const trackWorld = buildTrackPool(texLib);
     scene.add(trackWorld.group);
 
     const stationGroup = buildCinemaPlatformPair(texLib);
-    // Keep hero station cleanly framing the train on entry (scrolls naturally once moving fast!)
     stationGroup.position.set(0, 0, -4);
     scene.add(stationGroup);
 
@@ -747,6 +1022,7 @@
     scene.add(bridgeGroup);
 
     const distantTrain = createDistantValleyTrain();
+    distantTrain.position.set(-220, 11, -700);
     scene.add(distantTrain);
 
     // Hero train group + oncoming crossing train group
@@ -761,28 +1037,26 @@
     scene.add(oncomingGroup);
     let builtOncomingKey = '';
     let oncomingMeshes = [];
-    let oncomingZ = 220;
+    let oncomingZ = 360;
+    let oncomingCounter = 0;
+    const ONCOMING_RAKES = ['RAJDHANI_LHB', 'EXPRESS_LHB', 'VANDE_BHARAT', 'SHATABDI_LHB', 'FREIGHT_CONTAINER'];
 
-    // 28 subtle corridor biome trees flanking outside the yard bed
-    const treeGroup = new THREE.Group();
-    const trees = [];
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5C4026, roughness: 0.94 });
-    const leafMatA = new THREE.MeshStandardMaterial({ color: 0x1F5E34, roughness: 0.88 });
-    const leafMatB = new THREE.MeshStandardMaterial({ color: 0x2F7040, roughness: 0.86 });
-    for (let i = 0; i < 28; i++) {
-      const t = new THREE.Group();
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.30, 3.6, 6), trunkMat);
-      trunk.position.y = 1.8;
-      t.add(trunk);
-      const crown = new THREE.Mesh(new THREE.IcosahedronGeometry(2.1 + (i % 3) * 0.45, 0), i % 2 === 0 ? leafMatA : leafMatB);
-      crown.position.y = 4.6 + (i % 2) * 0.5;
-      t.add(crown);
-      const side = i % 2 === 0 ? 1 : -1;
-      t.position.set(side * (26 + (i * 13) % 44), 0, (i - 14) * 28);
-      treeGroup.add(t);
-      trees.push(t);
+    // 6 rolling non-repeating procedural scenery chunks (220 m each = 1320 m visible span!)
+    const CHUNK_LEN = 220;
+    const CHUNK_COUNT = 6;
+    const sceneryMats = makeSceneryMaterials();
+    const sceneryChunks = [];
+    let lastTrainSeed = 101;
+    let lastSceneryNightFlag = true;
+    for (let i = 0; i < CHUNK_COUNT; i++) {
+      const ch = new THREE.Group();
+      const idx = i - 2;
+      ch.position.z = idx * CHUNK_LEN;
+      ch.userData = { chunkIdx: idx };
+      populateSceneryChunk(ch, idx, lastTrainSeed, currentBiome, sceneryMats, true);
+      scene.add(ch);
+      sceneryChunks.push(ch);
     }
-    scene.add(treeGroup);
 
     // Monsoon rain streaks
     const rainCount = 260;
@@ -804,8 +1078,8 @@
     scene.add(rainLines);
 
     // Camera orbit & touch gesture state
-    let curPos = new THREE.Vector3(14.5, 5.2, -19.0);
-    let curLook = new THREE.Vector3(-1.5, 2.1, 14.0);
+    let curPos = new THREE.Vector3(27.0, 6.4, -32.0);
+    let curLook = new THREE.Vector3(-1.5, 2.2, -10.5);
     let userYawOffset = 0;
     let userPitchOffset = 0;
     let userZoomScale = 1.0;
@@ -817,9 +1091,11 @@
     let orbitPhase = 0;
     let wheelSpin = 0;
     let scrollZ = 0;
-    let stationStayActive = true;
-    let distantZ = -180;
+    let activeTrainId = '';
+    let initialStationGreeted = false;
+    let distantZ = -900;
     let frameSkipMs = 0;
+    let nextChunkSpawnIdx = CHUNK_COUNT - 2;
 
     function resetUserOrbit() {
       userYawOffset = 0;
@@ -915,8 +1191,8 @@
         skyMat.uniforms.uHorizonColor.value.setHex(0x888EA6);
         skyMat.uniforms.uSunDir.value.set(-0.66, 0.27, 0.70).normalize();
         skyMat.uniforms.uSunColor.value.setHex(0xF1F5F9);
-        skyMat.uniforms.uSunSize.value = 0.99974;
-        skyMat.uniforms.uHaloStrength.value = 0.38;
+        skyMat.uniforms.uSunSize.value = 0.99982;
+        skyMat.uniforms.uHaloStrength.value = 0.36;
         stars.visible = true;
         stars.material.opacity = 0.42;
         scene.fog.color.setHex(0x4E5874);
@@ -929,14 +1205,13 @@
         stationGroup.userData.lampGlowMat.color.setHex(0xFEF08A);
         stationGroup.userData.winWarmMat.color.setHex(0xFDE68A);
       } else {
-        // NIGHT
         skyMat.uniforms.uTopColor.value.setHex(0x0B1022);
         skyMat.uniforms.uMidColor.value.setHex(0x1E2A4A);
         skyMat.uniforms.uHorizonColor.value.setHex(0x33415F);
         skyMat.uniforms.uSunDir.value.set(-0.62, 0.28, 0.73).normalize();
         skyMat.uniforms.uSunColor.value.setHex(0xE2E8F0);
-        skyMat.uniforms.uSunSize.value = 0.99976;
-        skyMat.uniforms.uHaloStrength.value = 0.32;
+        skyMat.uniforms.uSunSize.value = 0.99982;
+        skyMat.uniforms.uHaloStrength.value = 0.30;
         stars.visible = true;
         stars.material.opacity = 0.85;
         scene.fog.color.setHex(0x212B44);
@@ -960,7 +1235,6 @@
       const h = canvas.clientHeight || window.innerHeight || 844;
       renderer.setSize(w, h, false);
       camera.aspect = Math.max(0.4, w / Math.max(1, h));
-      // Widen FOV gracefully on portrait phones so hero locomotive + glowing coaches + sky all fit!
       camera.fov = w < h ? 54 : 44;
       camera.updateProjectionMatrix();
     }
@@ -977,7 +1251,6 @@
           desiredPos = new THREE.Vector3(0.0, 3.45, 10.6);
           desiredLook = new THREE.Vector3(0.0, 2.85, 120.0);
         } else {
-          // Heroic low front 3/4 view showcasing nose, headlights, "INDIAN RAILWAYS" side & glowing coaches
           desiredPos = new THREE.Vector3(18.5, 5.2, 26.0);
           desiredLook = new THREE.Vector3(-2.5, 2.2, -10.0);
         }
@@ -986,19 +1259,16 @@
         desiredPos = new THREE.Vector3(s * 1.95, 2.75, -18.0);
         desiredLook = new THREE.Vector3(s * 55.0, 3.2, 6.0);
       } else if (camMode === 'TRACKSIDE') {
-        // Signature low platform/trackside hero side profile framing FULL loco + glowing coaches + mountains + moon!
         desiredPos = new THREE.Vector3(28.5, 5.8, 12.0);
         desiredLook = new THREE.Vector3(-3.0, 2.2, -14.0);
       } else if (camMode === 'DRONE') {
         desiredPos = new THREE.Vector3(38.0, 22.0, -40.0);
         desiredLook = new THREE.Vector3(-2.0, 2.0, -8.0);
       } else {
-        // Signature TAIL / Chase — low cinematic elevated 3/4 view framing FULL loco + glowing LHB coach + hills + moon!
-        desiredPos = new THREE.Vector3(27.0, 6.4, -32.0);
-        desiredLook = new THREE.Vector3(-1.5, 2.2, -10.5);
+        desiredPos = new THREE.Vector3(23.5, 7.4, -40.0);
+        desiredLook = new THREE.Vector3(-3.5, 2.4, -6.0);
       }
 
-      // Apply user touch-drag orbit & pinch zoom cleanly around look target
       if (Math.abs(userYawOffset) > 0.001 || Math.abs(userPitchOffset) > 0.001 || Math.abs(userZoomScale - 1.0) > 0.001) {
         const offset = desiredPos.clone().sub(desiredLook);
         const radius = Math.max(2.5, offset.length() * userZoomScale);
@@ -1020,6 +1290,12 @@
       resize();
     }
 
+    function rebuildAllChunks(biome, nightFlag) {
+      for (let i = 0; i < sceneryChunks.length; i++) {
+        populateSceneryChunk(sceneryChunks[i], sceneryChunks[i].userData.chunkIdx, lastTrainSeed, biome, sceneryMats, nightFlag);
+      }
+    }
+
     function updateAndRender(state, dtSec) {
       if (!state) return;
       if (state.batterySaver30Fps) {
@@ -1030,25 +1306,48 @@
       }
 
       const modeKey = state.lightingMode || 'SUNSET';
+      const isNightOrDusk = modeKey !== 'DAY';
       applyLighting(modeKey, state.fogDensity || 0);
 
-      // Update biome mountains if route region changed
-      const nextBiome = state.biome || 'COASTAL';
-      if (nextBiome !== currentBiome) {
-        currentBiome = nextBiome;
-        scene.remove(terrainMesh);
-        if (terrainMesh.geometry) terrainMesh.geometry.dispose();
-        if (terrainMesh.material) terrainMesh.material.dispose();
-        terrainMesh = buildValleyTerrain(currentBiome);
-        scene.add(terrainMesh);
+      // Reset station greeting & unique scenery seed per train
+      const trainId = String(state.trainNumber || 'REPLAY');
+      if (trainId !== activeTrainId) {
+        activeTrainId = trainId;
+        lastTrainSeed = parseInt(trainId.replace(/\D/g, ''), 10) || 307;
+        scrollZ = 0;
+        initialStationGreeted = false;
+        stationGroup.position.z = -4;
+        stationGroup.visible = true;
+        rebuildAllChunks(currentBiome, isNightOrDusk);
       }
+
+      // Rebuild scrolling biome ridges & scenery when train enters a new region (e.g. Plains -> Rajasthan Arid!)
+      const nextBiome = state.biome || 'COASTAL';
+      const biomeChanged = nextBiome !== currentBiome;
+      if (biomeChanged) {
+        currentBiome = nextBiome;
+        terrainChunks.forEach(function (tm, idx) {
+          const oldZ = tm.position.z;
+          scene.remove(tm);
+          if (tm.geometry) tm.geometry.dispose();
+          if (tm.material) tm.material.dispose();
+          const rebuilt = buildValleyTerrain(currentBiome, idx * TERRAIN_LEN + lastTrainSeed);
+          rebuilt.position.z = oldZ;
+          terrainChunks[idx] = rebuilt;
+          scene.add(rebuilt);
+        });
+        rebuildAllChunks(currentBiome, isNightOrDusk);
+      } else if (isNightOrDusk !== lastSceneryNightFlag) {
+        lastSceneryNightFlag = isNightOrDusk;
+        rebuildAllChunks(currentBiome, isNightOrDusk);
+      }
+      lastSceneryNightFlag = isNightOrDusk;
 
       // Build/rebuild hero rake when train type or lighting texture changes
       const rakeKey = (state.rakeType || 'EXPRESS_LHB') + '|' + (state.variantKey || 'def') + '|' + modeKey;
       if (rakeKey !== builtTrainKey && typeof rakeBuilderFn === 'function') {
         builtTrainKey = rakeKey;
         mainCoachMeshes = rakeBuilderFn(trainGroup, state.rakeType || 'EXPRESS_LHB', state.variantKey || 'def', 9);
-        // Position cars straight along -Z behind the lead loco at z = 0
         for (let i = 0; i < mainCoachMeshes.length; i++) {
           const car = mainCoachMeshes[i];
           const pitch = (car.userData && car.userData.pitch) || 23.0;
@@ -1057,7 +1356,6 @@
         }
       }
 
-      // Tune coach window emissive glow warmly for twilight/night (and subtle life in daylight!)
       trainGroup.traverse(function (obj) {
         if (obj.isMesh && obj.material && obj.material.emissiveMap) {
           obj.material.emissiveIntensity = modeKey === 'NIGHT' ? 2.1 : (modeKey === 'SUNSET' ? 1.45 : 0.24);
@@ -1071,12 +1369,10 @@
       trackWorld.oheGroup.visible = !isDiesel;
 
       const speedMps = state.isPaused ? 0 : Math.max(0, (state.speedKmh || 0) / 3.6);
-      // Slight gentle scenic glide when halted only if demo? NO — respect exact 0 km/h when halted!
       const moveZ = speedMps * dtSec;
       scrollZ += moveZ;
       wheelSpin += moveZ / 0.455;
 
-      // Spin hero locomotive + coach wheels smoothly
       for (let i = 0; i < mainCoachMeshes.length; i++) {
         const car = mainCoachMeshes[i];
         const bob = speedMps > 2 ? Math.abs(Math.sin(scrollZ * 0.4 + i * 0.8)) * 0.014 : 0;
@@ -1090,7 +1386,16 @@
         });
       }
 
-      // Scroll sleeper bands seamlessly backward at exact train speed
+      // Scroll dual valley & mountain terrain chunks seamlessly past the train!
+      for (let i = 0; i < terrainChunks.length; i++) {
+        const tm = terrainChunks[i];
+        tm.position.z -= moveZ;
+        if (tm.position.z < -TERRAIN_LEN) {
+          tm.position.z += TERRAIN_LEN * 2;
+        }
+      }
+
+      // Scroll sleeper bands seamlessly
       const halfTotal = trackWorld.totalLen / 2;
       for (let i = 0; i < trackWorld.sleeperBands.length; i++) {
         const b = trackWorld.sleeperBands[i];
@@ -1098,7 +1403,7 @@
         if (b.position.z < -halfTotal) b.position.z += trackWorld.totalLen;
       }
 
-      // Scroll lattice OHE masts + sagged catenary wires
+      // Scroll lattice OHE masts + sagged catenary
       const oheHalf = trackWorld.oheTotal / 2;
       for (let i = 0; i < trackWorld.oheMasts.length; i++) {
         const m = trackWorld.oheMasts[i];
@@ -1106,34 +1411,48 @@
         if (m.position.z < -oheHalf) m.position.z += trackWorld.oheTotal;
       }
 
-      // Scroll 3-aspect color-light signals
+      // Scroll signals
       for (let i = 0; i < trackWorld.sigPosts.length; i++) {
         const sg = trackWorld.sigPosts[i];
         sg.position.z -= moveZ;
         if (sg.position.z < -300) sg.position.z += 880;
       }
 
-      // Scroll corridor biome trees
-      for (let i = 0; i < trees.length; i++) {
-        const t = trees[i];
-        t.position.z -= moveZ;
-        if (t.position.z < -392) t.position.z += 784;
+      // Scroll 6 non-repeating procedural Indian scenery chunks (new index = new village/fields/trees/crossing!)
+      for (let i = 0; i < sceneryChunks.length; i++) {
+        const ch = sceneryChunks[i];
+        ch.position.z -= moveZ;
+        if (ch.position.z < -CHUNK_LEN * 2.5) {
+          ch.position.z += CHUNK_LEN * CHUNK_COUNT;
+          nextChunkSpawnIdx += 1;
+          ch.userData.chunkIdx = nextChunkSpawnIdx;
+          populateSceneryChunk(ch, nextChunkSpawnIdx, lastTrainSeed, currentBiome, sceneryMats, isNightOrDusk);
+        }
       }
 
-      // Scroll station platform pair cleanly (visible on nearStation OR replay OR gentle cycle!)
-      const showNear = Boolean(state.nearStationCode) || speedMps < 2.0 || stationStayActive;
-      if (showNear) {
+      // Show station ONLY during initial departure welcome, near a real station, or while halted (NO 15s loop!)
+      const hasRealStation = Boolean(state.nearStationCode);
+      const isHalted = speedMps < 2.0;
+      if (hasRealStation) {
         stationGroup.visible = true;
-        if (state.nearStationCode && stationGroup.userData.stationCode !== state.nearStationCode && texLib && texLib.getStationBoardTexture) {
+        if (stationGroup.userData.stationCode !== state.nearStationCode && texLib && texLib.getStationBoardTexture) {
           stationGroup.userData.stationCode = state.nearStationCode;
           stationGroup.userData.boardFaceMat.map = texLib.getStationBoardTexture(state.nearStationCode, state.nearStationName || state.nearStationCode);
           stationGroup.userData.boardFaceMat.needsUpdate = true;
         }
-        // Only glide station away once moving briskly AND we've already greeted the rider for the first ~300 m
-        if (speedMps > 4 && !state.nearStationCode) {
+        if (speedMps < 4) {
+          stationGroup.position.z = -4;
+        } else {
+          stationGroup.position.z -= moveZ;
+          if (stationGroup.position.z < -260) stationGroup.position.z = 480;
+        }
+      } else if (!initialStationGreeted || isHalted) {
+        stationGroup.visible = true;
+        if (speedMps >= 4) {
           stationGroup.position.z -= moveZ;
           if (stationGroup.position.z < -260) {
-            stationGroup.position.z = 520; // Next station arrives down the corridor!
+            initialStationGreeted = true;
+            stationGroup.visible = false;
           }
         }
       } else {
@@ -1143,26 +1462,32 @@
       // Bridge overlay on waterways
       bridgeGroup.visible = Boolean(state.overWater);
 
-      // Distant illuminated valley express train cruising peacefully on horizon shelf
-      distantZ += dtSec * 14.0;
-      if (distantZ > 420) distantZ = -420;
+      // Rare distant valley express gliding peacefully across a long 1800 m horizon cycle
+      distantZ += dtSec * 12.0;
+      if (distantZ > 900) distantZ = -900;
       distantTrain.position.z = distantZ;
+      distantTrain.visible = Math.abs(distantZ) < 520;
 
-      // Oncoming roaring crossing train on +5.4 m parallel track
+      // Oncoming crossing train on +5.4 m parallel track (cycled rake liveries for variety!)
       if (state.hasCrossing) {
-        const oncKey = (state.crossingRakeType || 'EXPRESS_LHB') + '|' + modeKey;
+        const chosenRake = state.crossingRakeType || ONCOMING_RAKES[oncomingCounter % ONCOMING_RAKES.length];
+        const oncKey = chosenRake + '|' + modeKey;
         if (oncKey !== builtOncomingKey && typeof rakeBuilderFn === 'function') {
           builtOncomingKey = oncKey;
-          oncomingMeshes = rakeBuilderFn(oncomingGroup, state.crossingRakeType || 'EXPRESS_LHB', 'def', 6);
+          oncomingMeshes = rakeBuilderFn(oncomingGroup, chosenRake, 'def', 6);
           for (let i = 0; i < oncomingMeshes.length; i++) {
             oncomingMeshes[i].position.set(0, 0.268, i * 23.0);
             oncomingMeshes[i].rotation.y = Math.PI;
           }
-          oncomingZ = 240;
+          oncomingZ = 320;
         }
         oncomingGroup.visible = true;
         oncomingZ -= (speedMps + 28) * dtSec;
-        if (oncomingZ < -260) oncomingZ = 340;
+        if (oncomingZ < -260) {
+          oncomingCounter++;
+          builtOncomingKey = '';
+          oncomingZ = 480;
+        }
         oncomingGroup.position.set(5.4, 0, oncomingZ);
       } else {
         oncomingGroup.visible = false;
@@ -1186,7 +1511,6 @@
         attr.needsUpdate = true;
       }
 
-      // Smooth damped camera placement
       const targets = computeCameraTargets(state.camMode || 'TAIL', Boolean(state.cabDriverView), state.windowSide || 'LEFT', dtSec);
       const lerpAmt = state.immediateCam ? 1.0 : clamp(dtSec * 6.5, 0.08, 1.0);
       curPos.lerp(targets.pos, lerpAmt);
