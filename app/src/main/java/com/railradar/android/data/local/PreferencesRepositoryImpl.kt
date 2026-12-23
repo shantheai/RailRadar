@@ -195,14 +195,14 @@ class PreferencesRepositoryImpl(private val context: Context) : PreferencesRepos
         batterySaver30Fps = prefs[Keys.BATTERY_SAVER_30FPS] ?: false,
         customApiEndpoint = prefs[Keys.CUSTOM_API_ENDPOINT] ?: "",
         customApiKeyHint = keyHint,
-        hasCustomApiKey = encBlob.isNotBlank(),
+        hasCustomApiKey = encBlob.isNotBlank() && keyHint.isNotEmpty(),
         mysteryStreak = prefs[Keys.MYSTERY_STREAK] ?: 0,
         lastSyncMillis = prefs[Keys.LAST_SYNC_MILLIS] ?: 0L,
         hasRequestedInitialLocation = prefs[Keys.HAS_REQUESTED_INITIAL_LOCATION] ?: false,
         showRegionalNames = prefs[Keys.SHOW_REGIONAL_NAMES] ?: true,
         activeJourneyTrainNumber = activeTrain,
         activeJourneyDestinationCode = activeDest,
-        satelliteProvider = prefs[Keys.SATELLITE_PROVIDER]?.takeIf { it == "ESRI" || it == "EOX" } ?: "ESRI",
+        satelliteProvider = prefs[Keys.SATELLITE_PROVIDER]?.takeIf { it == "ESRI" || it == "EOX" } ?: "EOX",
         customApiKeyVersion = prefs[Keys.CUSTOM_API_KEY_VERSION] ?: 0L,
       )
     }.flowOn(kotlinx.coroutines.Dispatchers.IO)

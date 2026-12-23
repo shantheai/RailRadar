@@ -7,6 +7,7 @@ import com.railradar.android.data.local.PreferencesRepositoryImpl
 import com.railradar.android.data.local.RailSearchFtsEntity
 import com.railradar.android.data.local.TelemetryObservationEntity
 import com.railradar.android.data.local.TrainDao
+import com.railradar.android.data.local.TrainHaltEntity
 import com.railradar.android.data.remote.TelemetryDataSource
 import com.railradar.android.domain.model.CoachClass
 import com.railradar.android.domain.model.CoachLayout
@@ -67,12 +68,33 @@ class TrainRepositoryImpl(
         val trains = IndiaRailCatalog.buildSeedTrains(appContext)
         val stations = IndiaRailCatalog.stations
         val flagshipPolyLen = trainDao.getTrainByNumber("22436")?.polylineJson?.length ?: 0
-        if (trainDao.countTrains() != trains.size || trainDao.countStations() < stations.size || flagshipPolyLen < 1200) {
-          trainDao.clearTrains()
-          trainDao.clearStations()
-          trains.chunked(500).forEach { trainDao.insertTrains(it) }
-          stations.chunked(500).forEach { trainDao.insertStations(it) }
-          trainDao.clearFtsEntries()
+        if (
+          trainDao.countTrains() != trains.size ||
+          trainDao.countStations() < stations.size ||
+          trainDao.countHalts() == 0 ||
+          flagshipPolyLen < 1200
+        ) {
+          val haltEntities = ArrayList<TrainHaltEntity>(trains.size * 8)
+          trains.forEach { t ->
+            val halts = IndiaRailCatalog.decodeHalts(t.haltsJson, 0f)
+            halts.forEachIndexed { idx, h ->
+              haltEntities.add(
+                TrainHaltEntity(
+                  trainNumber = t.trainNumber,
+                  haltSeq = idx,
+                  stationCode = h.stationCode.uppercase(java.util.Locale.US),
+                  stationName = h.stationName,
+                  regionalName = h.regionalName,
+                  distanceKm = h.distanceKm,
+                  scheduledArrival = h.scheduledArrival,
+                  scheduledDeparture = h.scheduledDeparture,
+                  dayOffset = h.dayOffset,
+                  platformNumber = h.platformNumber,
+                  expectedDelayMinutes = h.expectedDelayMinutes,
+                ),
+              )
+            }
+          }
           val ftsEntries = buildList {
             trains.forEach { t ->
               add(
@@ -96,7 +118,12 @@ class TrainRepositoryImpl(
               )
             }
           }
-          ftsEntries.chunked(500).forEach { trainDao.insertFtsEntries(it) }
+          trainDao.replaceCatalog(
+            trains = trains,
+            stations = stations,
+            halts = haltEntities,
+            ftsEntries = ftsEntries,
+          )
         }
         isCatalogSeeded = true
       }
@@ -104,45 +131,77 @@ class TrainRepositoryImpl(
   }
 
   private data class TelemetryStreamConfig(
-    val batterySaver30Fps: Boolean,
     val apiEndpoint: String,
     val hasApiKey: Boolean,
     val apiKeyVersion: Long,
   )
+
+  private val onlineStateFlow: StateFlow<Boolean> = networkMonitor.isOnline
+    .stateIn(
+      scope = repoScope,
+      started = SharingStarted.Eagerly,
+      initialValue = networkMonitor.checkCurrentlyOnline(),
+    )
+
+  private val batterySaverStateFlow: StateFlow<Boolean> = preferencesRepository.observePreferences()
+    .map { it.batterySaver30Fps }
+    .distinctUntilChanged()
+    .stateIn(
+      scope = repoScope,
+      started = SharingStarted.Eagerly,
+      initialValue = false,
+    )
+
+  private val frameIntervalStateFlow = MutableStateFlow(1_500L)
 
   private val recordedObservationKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
   @Volatile
   private var recordedDayKey: String = ""
 
+  private fun computeFrameIntervalMs(trainCount: Int, batterySaver: Boolean): Long = when {
+    trainCount > 1500 -> if (batterySaver) 2_500L else 1_500L
+    trainCount > 300 -> if (batterySaver) 320L else 180L
+    batterySaver -> 33L
+    else -> 16L
+  }
+
   @OptIn(ExperimentalCoroutinesApi::class)
   private val sharedLiveTrains: StateFlow<List<LiveTrainTelemetry>> =
-    combine(
-      preferencesRepository.observePreferences()
-        .map { TelemetryStreamConfig(it.batterySaver30Fps, it.customApiEndpoint, it.hasCustomApiKey, it.customApiKeyVersion) }
-        .distinctUntilChanged(),
-      networkMonitor.isOnline,
-    ) { config, online -> config to online }
-      .flatMapLatest { (config, online) ->
+    preferencesRepository.observePreferences()
+      .map { TelemetryStreamConfig(it.customApiEndpoint, it.hasCustomApiKey, it.customApiKeyVersion) }
+      .distinctUntilChanged()
+      .flatMapLatest { config ->
         ensureSeeded()
         val trains = withContext(Dispatchers.IO) { trainDao.getAllTrains() }
         val apiKey = if (config.hasApiKey) preferencesRepository.getDecryptedApiKey() else ""
-        val intervalMs = when {
-          trains.size > 1500 -> if (config.batterySaver30Fps) 2_500L else 1_500L
-          trains.size > 300 -> if (config.batterySaver30Fps) 320L else 180L
-          config.batterySaver30Fps -> 33L
-          else -> 16L
+        val intervalMs = computeFrameIntervalMs(trains.size, batterySaverStateFlow.value)
+        frameIntervalStateFlow.value = intervalMs
+        val intervalUpdaterJob = repoScope.launch {
+          batterySaverStateFlow.collect { saver ->
+            frameIntervalStateFlow.value = computeFrameIntervalMs(trains.size, saver)
+          }
         }
         telemetryDataSource.streamTelemetry(
           trains = trains,
           frameIntervalMillis = intervalMs,
           apiEndpoint = config.apiEndpoint,
           apiKey = apiKey,
-          isOnline = online,
+          isOnline = onlineStateFlow.value,
+          isOnlineFlow = onlineStateFlow,
+          frameIntervalFlow = frameIntervalStateFlow,
         ).map { (mode, frame) ->
           dataSourceMode.value = mode
           maybeRecordTelemetryObservations(frame)
           frame
+        }.also { }.let { flow ->
+          kotlinx.coroutines.flow.flow {
+            try {
+              flow.collect { emit(it) }
+            } finally {
+              intervalUpdaterJob.cancel()
+            }
+          }
         }
       }
       .flowOn(Dispatchers.Default)
@@ -236,7 +295,7 @@ class TrainRepositoryImpl(
     if (trimmed.isBlank()) return@withContext emptyList()
 
     val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotBlank() }
-    val escapedFts = tokens.joinToString(" ") { token -> "\"$token*\"" }
+    val escapedFts = tokens.joinToString(" ") { token -> "\"$token\"*" }
     val rows = try {
       trainDao.searchFts(escapedFts)
     } catch (ce: kotlinx.coroutines.CancellationException) {

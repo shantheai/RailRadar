@@ -120,7 +120,23 @@ object IndiaRailCatalog {
     val fromAssets: Boolean,
     val verifiedTrackNumbers: Set<String>,
     val runningDaysByTrain: Map<String, Int>,
+    val stationEntities: List<StationEntity>,
   )
+
+  private fun mapStations(dtos: List<BundledStationDto>): List<StationEntity> = dtos.map {
+    StationEntity(
+      code = it.code,
+      name = it.name,
+      regionalName = it.regionalName,
+      zone = it.zone,
+      state = it.state,
+      latitude = it.latitude,
+      longitude = it.longitude,
+      platformsCount = it.platformsCount,
+      elevationMeters = it.elevationMeters,
+      isMajorJunction = it.isMajorJunction,
+    )
+  }
 
   @Volatile
   private var cachedSnapshot: CatalogSnapshot? = null
@@ -164,6 +180,7 @@ object IndiaRailCatalog {
           fromAssets = true,
           verifiedTrackNumbers = verified,
           runningDaysByTrain = runningDays,
+          stationEntities = mapStations(authentic.stations),
         )
         return@synchronized authentic
       }
@@ -180,6 +197,7 @@ object IndiaRailCatalog {
         fromAssets = false,
         verifiedTrackNumbers = verified,
         runningDaysByTrain = runningDays,
+        stationEntities = mapStations(fallback.stations),
       )
       fallback
     }
@@ -502,19 +520,12 @@ object IndiaRailCatalog {
   }
 
   val stations: List<StationEntity>
-    get() = loadCatalog().stations.map {
-      StationEntity(
-        code = it.code,
-        name = it.name,
-        regionalName = it.regionalName,
-        zone = it.zone,
-        state = it.state,
-        latitude = it.latitude,
-        longitude = it.longitude,
-        platformsCount = it.platformsCount,
-        elevationMeters = it.elevationMeters,
-        isMajorJunction = it.isMajorJunction,
-      )
+    get() {
+      val snap = cachedSnapshot ?: run {
+        loadCatalog()
+        cachedSnapshot
+      }
+      return snap?.stationEntities ?: mapStations(loadCatalog().stations)
     }
 
   fun isTrainVerifiedTrack(trainNumber: String): Boolean {
@@ -747,37 +758,6 @@ object IndiaRailCatalog {
         occupancyLabel = it.occupancyLabel,
       )
     }
-  }
-
-  fun demoFallbackPnrRecord(pnr: String, trains: List<TrainEntity>): PnrRecordEntity {
-    val clean = pnr.filter { it.isDigit() }.take(10)
-    val seed = clean.takeLast(3).toIntOrNull() ?: 42
-    val basePool = trains.ifEmpty { buildSeedTrains() }
-    val pool = basePool.filter { it.rakeType != RakeType.FREIGHT.name }.ifEmpty { basePool }
-    val picked = pool[seed % pool.size]
-    val halts = decodeHalts(picked.haltsJson, 0f)
-    val from = halts.firstOrNull()?.stationCode ?: picked.originCode
-    val to = halts.lastOrNull()?.stationCode ?: picked.destinationCode
-    val confirmed = seed % 4 != 0
-    val isChair = picked.rakeType == RakeType.VANDE_BHARAT.name || picked.rakeType == RakeType.SHATABDI_LHB.name
-    val cls = if (isChair) "CC" else "3A"
-    val coach = if (isChair) "C${(seed % 4) + 1}" else "B${(seed % 3) + 1}"
-    return PnrRecordEntity(
-      pnrNumber = clean,
-      trainNumber = picked.trainNumber,
-      trainName = picked.trainName,
-      journeyDateLabel = "Demo Schedule · IST",
-      fromCode = from,
-      toCode = to,
-      boardingClass = cls,
-      bookingStatus = if (confirmed) "CNF / $coach / ${(seed % 58) + 1}" else "WL 12",
-      currentStatus = if (confirmed) "Demo CNF" else "Demo RAC ${(seed % 18) + 1}",
-      coachCode = coach,
-      berthNumber = (seed % 64) + 1,
-      chartPrepared = confirmed,
-      lastCheckedMillis = System.currentTimeMillis(),
-      isDemoSimulated = true,
-    )
   }
 
   // Fallback used purely when JVM unit tests instantiate without an Android Context/assets handle.

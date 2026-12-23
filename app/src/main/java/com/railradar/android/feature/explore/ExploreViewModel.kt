@@ -376,6 +376,23 @@ class ExploreViewModel(
     }
   }
 
+  fun refreshPnr(pnrNumber: String) {
+    val clean = pnrNumber.filter { it.isDigit() }.take(10)
+    if (clean.length != 10) return
+    viewModelScope.launch {
+      val result = container.stationRepository.lookupPnr(clean)
+      result.onFailure { err ->
+        _uiState.update { it.copy(pnrError = err.message ?: "Unable to refresh PNR") }
+      }
+    }
+  }
+
+  fun deletePnr(pnrNumber: String) {
+    viewModelScope.launch {
+      container.stationRepository.deletePnr(pnrNumber)
+    }
+  }
+
   fun setTripEndpoints(fromCode: String, toCode: String) {
     _uiState.update { it.copy(tripFromCode = fromCode, tripToCode = toCode) }
     findConnections()

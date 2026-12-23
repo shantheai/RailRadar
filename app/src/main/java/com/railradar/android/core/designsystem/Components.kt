@@ -85,7 +85,7 @@ fun LiquidGlassSurface(
       .minimumInteractiveComponentSize()
       .clickable(
         interactionSource = interactionSource,
-        indication = null,
+        indication = androidx.compose.material3.ripple(),
         role = Role.Button,
         onClick = onClick,
       )

@@ -152,6 +152,8 @@ fun TrainDetailSheet(
   var dragAccumulator by remember(trainKey) { mutableFloatStateOf(0f) }
   var pendingAlarmHalt by remember(trainKey) { mutableStateOf<Pair<String, StationHalt>?>(null) }
 
+  var pendingLiveJourneyTrain by remember(trainKey) { mutableStateOf<LiveTrainTelemetry?>(null) }
+
   val notificationLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.RequestPermission(),
   ) { granted ->
@@ -160,6 +162,18 @@ fun TrainDetailSheet(
     if (granted && pending != null && pending.first == train?.trainNumber) {
       onScheduleAlarm(pending.second, leadMinutes)
       showAlarmPicker = false
+    }
+  }
+
+  val liveJourneyPermLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestMultiplePermissions(),
+  ) { grants ->
+    val pending = pendingLiveJourneyTrain
+    pendingLiveJourneyTrain = null
+    val hasLoc = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+      grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+    if (pending != null && hasLoc) {
+      onToggleLiveJourney(pending)
     }
   }
 
@@ -614,7 +628,40 @@ fun TrainDetailSheet(
         }
 
         OutlinedButton(
-          onClick = { onToggleLiveJourney(train) },
+          onClick = {
+            if (isLiveJourneyActive) {
+              onToggleLiveJourney(train)
+            } else {
+              val hasFine = androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_FINE_LOCATION,
+              ) == PackageManager.PERMISSION_GRANTED
+              val hasCoarse = androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_COARSE_LOCATION,
+              ) == PackageManager.PERMISSION_GRANTED
+              val needsNotif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                androidx.core.content.ContextCompat.checkSelfPermission(
+                  context,
+                  Manifest.permission.POST_NOTIFICATIONS,
+                ) != PackageManager.PERMISSION_GRANTED
+              if ((!hasFine && !hasCoarse) || needsNotif) {
+                val req = buildList {
+                  if (!hasFine && !hasCoarse) {
+                    add(Manifest.permission.ACCESS_FINE_LOCATION)
+                    add(Manifest.permission.ACCESS_COARSE_LOCATION)
+                  }
+                  if (needsNotif) {
+                    add(Manifest.permission.POST_NOTIFICATIONS)
+                  }
+                }
+                pendingLiveJourneyTrain = train
+                liveJourneyPermLauncher.launch(req.toTypedArray())
+              } else {
+                onToggleLiveJourney(train)
+              }
+            }
+          },
           modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
@@ -1051,8 +1098,6 @@ fun TrainDetailSheet(
         }
 
         if (!showStatsTab && detail != null) {
-          val platformNumInt = train.platformNumber?.filter { it.isDigit() }?.toIntOrNull() ?: 1
-          val platformSide = if (platformNumInt % 2 == 0) "Platform Right" else "Platform Left"
           CoachMapView(
             rakeType = detail.rakeType,
             coaches = detail.coaches,
@@ -1060,7 +1105,7 @@ fun TrainDetailSheet(
             selectedCoachLayout = selectedCoachLayout,
             highlightedPnrCoach = highlightedPnrCoach,
             highlightedPnrBerth = highlightedPnrBerth,
-            platformSideLabel = platformSide,
+            platformSideLabel = "",
             onCoachClick = onCoachClick,
           )
 

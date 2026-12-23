@@ -62,6 +62,16 @@ data class RemoteTrainTelemetryDto(
 )
 
 @Serializable
+data class RemotePnrPassengerDto(
+  val passengerNumber: Int = 1,
+  val bookingStatus: String = "",
+  val currentStatus: String = "",
+  val coachCode: String = "",
+  val berthNumber: Int = 0,
+  val berthType: String = "",
+)
+
+@Serializable
 data class RemotePnrDto(
   val pnrNumber: String,
   val trainNumber: String,
@@ -75,6 +85,11 @@ data class RemotePnrDto(
   val coachCode: String = "",
   val berthNumber: Int = 0,
   val chartPrepared: Boolean = false,
+  val passengers: List<RemotePnrPassengerDto> = emptyList(),
+  val quota: String = "",
+  val boardingPoint: String = "",
+  val reservationUpto: String = "",
+  val chartStatus: String = "",
 )
 
 interface TelemetryDataSource {
@@ -86,6 +101,8 @@ interface TelemetryDataSource {
     apiEndpoint: String,
     apiKey: String,
     isOnline: Boolean,
+    isOnlineFlow: StateFlow<Boolean>? = null,
+    frameIntervalFlow: StateFlow<Long>? = null,
   ): Flow<Pair<DataSourceMode, List<LiveTrainTelemetry>>>
 
   suspend fun fetchSyncSnapshot(
@@ -115,6 +132,7 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
         connectTimeout(6, TimeUnit.SECONDS)
         readTimeout(8, TimeUnit.SECONDS)
         callTimeout(12, TimeUnit.SECONDS)
+        followRedirects(false)
         followSslRedirects(false)
       }
     }
@@ -187,6 +205,8 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
     apiEndpoint: String,
     apiKey: String,
     isOnline: Boolean,
+    isOnlineFlow: StateFlow<Boolean>?,
+    frameIntervalFlow: StateFlow<Long>?,
   ): Flow<Pair<DataSourceMode, List<LiveTrainTelemetry>>> = flow {
     val stationsByCode = IndiaRailCatalog.stations.associateBy { it.code }
     val polyCache = HashMap<String, Pair<List<GeoPoint>, DoubleArray>>()
@@ -229,6 +249,8 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
         val last = haltDepAbs[idx].takeIf { it >= 0 } ?: haltArrAbs[idx]
         if (last >= 0) prevAbs = last
       }
+      // Linearly interpolate missing intermediate halt timestamps from distance ratios between known anchors (M-03).
+      interpolateMissingHaltTimes(haltArrAbs, haltDepAbs, haltRatios)
       val firstDep = if (halts.size >= 2) haltDepAbs[0] else -1
       val lastArr = if (halts.size >= 2) haltArrAbs[halts.lastIndex] else -1
       val totalDur = if (firstDep >= 0 && lastArr > firstDep) lastArr - firstDep else 0
@@ -259,9 +281,15 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
     val lastRealByTrain = HashMap<String, CachedRealObservation>()
     var lastTickElapsed = android.os.SystemClock.elapsedRealtime()
     var lastApiPollElapsed = -DEFAULT_POLL_INTERVAL_MS
-    var activeMode = if (isOnline) DataSourceMode.SIMULATOR_ACTIVE else DataSourceMode.OFFLINE_DEAD_RECKONING
+    var activeMode = if (isOnlineFlow?.value ?: isOnline) {
+      DataSourceMode.SIMULATOR_ACTIVE
+    } else {
+      DataSourceMode.OFFLINE_DEAD_RECKONING
+    }
 
     while (currentCoroutineContext().isActive) {
+      val currentlyOnline = isOnlineFlow?.value ?: isOnline
+      val effectiveIntervalMs = (frameIntervalFlow?.value ?: frameIntervalMillis).coerceAtLeast(16L)
       val now = System.currentTimeMillis()
       val nowElapsed = android.os.SystemClock.elapsedRealtime()
       val elapsed = (nowElapsed - lastTickElapsed).coerceIn(16L, 2_000L)
@@ -270,29 +298,49 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
       if (apiEndpoint.isBlank()) {
         _lastError.value = null
         lastRealByTrain.clear()
-        activeMode = if (isOnline) DataSourceMode.SIMULATOR_ACTIVE else DataSourceMode.OFFLINE_DEAD_RECKONING
-      } else if (isOnline && nowElapsed - lastApiPollElapsed >= DEFAULT_POLL_INTERVAL_MS) {
+        activeMode = if (currentlyOnline) DataSourceMode.SIMULATOR_ACTIVE else DataSourceMode.OFFLINE_DEAD_RECKONING
+      } else if (currentlyOnline && nowElapsed - lastApiPollElapsed >= DEFAULT_POLL_INTERVAL_MS) {
         lastApiPollElapsed = nowElapsed
         if (!isValidHttpsUrl(apiEndpoint)) {
           _lastError.value = "Live telemetry endpoint must use https://"
           activeMode = if (lastRealByTrain.isNotEmpty()) DataSourceMode.OFFLINE_DEAD_RECKONING else DataSourceMode.SIMULATOR_ACTIVE
         } else {
+          val cleanUrl = apiEndpoint.trim()
           val fetchResult = try {
-            val response = httpClient.get(apiEndpoint.trim()) {
+            val response = httpClient.get(cleanUrl) {
               if (apiKey.isNotBlank()) {
                 header(HttpHeaders.Authorization, "Bearer $apiKey")
               }
+              eTagsByEndpoint[cleanUrl]?.let { header(HttpHeaders.IfNoneMatch, it) }
             }
-            if (!response.status.isSuccess()) {
-              error("Telemetry HTTP ${response.status.value}")
+            when {
+              response.status == HttpStatusCode.NotModified -> {
+                Result.success(null) // Unchanged; preserve lastRealByTrain without re-parsing
+              }
+              !response.status.isSuccess() -> {
+                error("Telemetry HTTP ${response.status.value}")
+              }
+              else -> {
+                response.headers[HttpHeaders.ETag]?.let { eTagsByEndpoint[cleanUrl] = it }
+                Result.success(decodeTelemetryPayload(response.bodyAsText()))
+              }
             }
-            Result.success(decodeTelemetryPayload(response.bodyAsText()))
           } catch (ce: CancellationException) {
             throw ce
           } catch (t: Throwable) {
             Result.failure(t)
           }
           fetchResult.onSuccess { fetched ->
+            if (fetched == null) {
+              if (currentCoroutineContext().isActive) _lastError.value = null
+              val anyFresh = lastRealByTrain.values.any { isObservationFresh(it.observedAtMillis, it.receivedAtMillis, now) }
+              activeMode = when {
+                anyFresh -> DataSourceMode.LIVE_API_CONNECTED
+                lastRealByTrain.isNotEmpty() -> DataSourceMode.OFFLINE_DEAD_RECKONING
+                else -> DataSourceMode.SIMULATOR_ACTIVE
+              }
+              return@onSuccess
+            }
             val defaultProvider = runCatching { URI(apiEndpoint.trim()).host.orEmpty() }.getOrDefault("custom-api")
             val validatedByTrain = HashMap<String, RemoteTrainTelemetryDto>()
             fetched.forEach { rawDto ->
@@ -367,7 +415,7 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
       } else {
         val anyFresh = lastRealByTrain.values.any { isObservationFresh(it.observedAtMillis, it.receivedAtMillis, now) }
         activeMode = when {
-          !isOnline -> DataSourceMode.OFFLINE_DEAD_RECKONING
+          !currentlyOnline -> DataSourceMode.OFFLINE_DEAD_RECKONING
           anyFresh && isValidHttpsUrl(apiEndpoint) -> DataSourceMode.LIVE_API_CONNECTED
           lastRealByTrain.isNotEmpty() -> DataSourceMode.OFFLINE_DEAD_RECKONING
           else -> DataSourceMode.SIMULATOR_ACTIVE
@@ -378,7 +426,7 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
       val istMinOfDay = nowIst.hour * 60.0 + nowIst.minute + nowIst.second / 60.0
       val frame = corridors.map { corridor ->
         val cachedReal = lastRealByTrain[corridor.train.trainNumber]
-        val isRealFresh = cachedReal != null && isOnline &&
+        val isRealFresh = cachedReal != null && currentlyOnline &&
           isObservationFresh(cachedReal.observedAtMillis, cachedReal.receivedAtMillis, now)
         val remote = cachedReal?.dto
 
@@ -458,7 +506,7 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
         val (trainSource, trainFreshness) = classifyProvenance(
           hasCachedReal = cachedReal != null,
           isFresh = isRealFresh,
-          isOnline = isOnline,
+          isOnline = currentlyOnline,
         )
 
         val coveredMeters = nextRatio.toDouble() * corridor.totalMeters
@@ -490,11 +538,7 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
         val segKm = (segMeters / 1000.0).toInt().coerceAtLeast(5)
 
         val remotePlatform = remote?.platformNumber
-        val outPlatform = when {
-          !remotePlatform.isNullOrBlank() -> remotePlatform
-          trainSource == TelemetrySource.DEMO || trainSource == TelemetrySource.ESTIMATED -> ((nextIdx % 6) + 1).toString()
-          else -> null
-        }
+        val outPlatform = remotePlatform?.takeIf { it.isNotBlank() }
 
         LiveTrainTelemetry(
           trainNumber = corridor.train.trainNumber,
@@ -537,7 +581,7 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
       }
 
       emit(activeMode to frame)
-      delay(frameIntervalMillis)
+      delay(effectiveIntervalMs)
     }
   }.flowOn(Dispatchers.Default)
 
@@ -565,7 +609,7 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
         }
         response.status.isSuccess() -> {
           val body = response.bodyAsText()
-          val parsed = runCatching { jsonConfig.decodeFromString<List<RemoteTrainTelemetryDto>>(body) }.getOrNull()
+          val parsed = runCatching { decodeTelemetryPayload(body) }.getOrNull()
           val now = System.currentTimeMillis()
           val validCount = parsed?.count { validateRemoteTrainDto(it, now) != null } ?: 0
           if (parsed == null || validCount == 0) {
@@ -748,7 +792,43 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
   companion object {
     private val IST_ZONE: java.time.ZoneId = java.time.ZoneId.of("Asia/Kolkata")
     const val DEFAULT_POLL_INTERVAL_MS = 15_000L
-    const val LIVE_FRESHNESS_THRESHOLD_MS = 45_000L
+    const val LIVE_FRESHNESS_THRESHOLD_MS = 600_000L
+
+    internal fun interpolateMissingHaltTimes(
+      haltArrAbs: IntArray,
+      haltDepAbs: IntArray,
+      haltRatios: FloatArray,
+    ) {
+      val n = haltArrAbs.size
+      if (n < 2) return
+      var i = 0
+      while (i < n) {
+        if (haltArrAbs[i] >= 0 && haltDepAbs[i] >= 0) {
+          i++
+          continue
+        }
+        val prevIdx = (i - 1).takeIf { it >= 0 && haltDepAbs[it] >= 0 }
+        var nextIdx = i + 1
+        while (nextIdx < n && haltArrAbs[nextIdx] < 0) nextIdx++
+        val validNext = nextIdx.takeIf { it < n && haltArrAbs[it] >= 0 }
+        if (prevIdx != null && validNext != null) {
+          val t0 = haltDepAbs[prevIdx]
+          val t1 = haltArrAbs[validNext].coerceAtLeast(t0)
+          val r0 = haltRatios[prevIdx]
+          val r1 = haltRatios[validNext]
+          val rSpan = (r1 - r0).coerceAtLeast(0.0001f)
+          for (k in i until validNext) {
+            val frac = ((haltRatios[k] - r0) / rSpan).coerceIn(0f, 1f)
+            val est = (t0 + ((t1 - t0) * frac)).toInt()
+            if (haltArrAbs[k] < 0) haltArrAbs[k] = est
+            if (haltDepAbs[k] < 0) haltDepAbs[k] = est
+          }
+          i = validNext
+        } else {
+          i++
+        }
+      }
+    }
 
     internal fun hasUsableCoordinates(dto: RemoteTrainTelemetryDto): Boolean {
       return dto.latitude.isFinite() && dto.longitude.isFinite() &&

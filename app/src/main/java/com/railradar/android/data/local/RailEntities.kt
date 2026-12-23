@@ -3,6 +3,7 @@ package com.railradar.android.data.local
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Fts4
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 @Entity(tableName = "trains")
@@ -53,7 +54,34 @@ data class RailSearchFtsEntity(
   @ColumnInfo(name = "isStation") val isStation: Int,
 )
 
-@Entity(tableName = "telemetry_observations")
+@Entity(
+  tableName = "train_halts",
+  primaryKeys = ["trainNumber", "haltSeq"],
+  indices = [
+    Index(value = ["stationCode", "trainNumber"]),
+    Index(value = ["trainNumber", "haltSeq"]),
+  ],
+)
+data class TrainHaltEntity(
+  val trainNumber: String,
+  val haltSeq: Int,
+  val stationCode: String,
+  val stationName: String,
+  val regionalName: String = "",
+  val distanceKm: Int,
+  val scheduledArrival: String,
+  val scheduledDeparture: String,
+  val dayOffset: Int,
+  val platformNumber: String,
+  val expectedDelayMinutes: Int,
+)
+
+@Entity(
+  tableName = "telemetry_observations",
+  indices = [
+    Index(value = ["stationCode", "source", "recordedAtMillis"]),
+  ],
+)
 data class TelemetryObservationEntity(
   @PrimaryKey(autoGenerate = true) val id: Long = 0L,
   val stationCode: String,
@@ -118,7 +146,12 @@ data class PnrRecordEntity(
   val berthNumber: Int,
   val chartPrepared: Boolean,
   val lastCheckedMillis: Long,
-  val isDemoSimulated: Boolean = true,
+  val isDemoSimulated: Boolean = false,
+  val passengersJson: String = "[]",
+  val quota: String = "",
+  val boardingPoint: String = "",
+  val reservationUpto: String = "",
+  val chartStatus: String = "",
 )
 
 @Entity(tableName = "mystery_progress")

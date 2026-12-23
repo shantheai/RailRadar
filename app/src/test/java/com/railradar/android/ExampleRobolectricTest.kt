@@ -111,9 +111,8 @@ class ExampleRobolectricTest {
     val badPnr = stationRepo.lookupPnr("123456")
     assertTrue("6-digit PNR must be rejected", badPnr.isFailure)
 
-    val validPnr = stationRepo.lookupPnr("4521890312")
-    assertTrue("10-digit PNR must succeed", validPnr.isSuccess)
-    assertTrue("Demo fallback must mark isDemoSimulated=true", validPnr.getOrThrow().isDemoSimulated)
+    val unconfiguredPnr = stationRepo.lookupPnr("4521890312")
+    assertTrue("Unconfigured PNR lookup must fail honestly instead of fabricating demo data", unconfiguredPnr.isFailure)
 
     val insecureUrl = prefs.setCustomApiConfig("http://insecure.example.com/feed", "secret")
     assertTrue("HTTP endpoint must be rejected", insecureUrl.isFailure)
@@ -438,7 +437,7 @@ class ExampleRobolectricTest {
       .allowMainThreadQueries()
       .build()
     db = roomDb
-    assertEquals(6, roomDb.openHelper.readableDatabase.version)
+    assertEquals(7, roomDb.openHelper.readableDatabase.version)
     val passportRepo = com.railradar.android.data.repository.PassportRepositoryImpl(roomDb.passportDao())
     passportRepo.toggleBookmark("TRAIN", "12951", "Tejas Rajdhani", currentlySaved = false)
     passportRepo.toggleBookmark("STATION", "NDLS", "New Delhi", currentlySaved = false)
@@ -485,9 +484,9 @@ class ExampleRobolectricTest {
     assertEquals(null, KtorAndSimulatedTelemetryDataSource.validateRemoteTrainDto(validZeroSpeed.copy(trainNumber = "12345678901234"), now))
     assertEquals(null, KtorAndSimulatedTelemetryDataSource.validateRemoteTrainDto(validZeroSpeed.copy(observedAtMillis = now + 900_000L), now))
 
-    // 2. Per-train freshness & provenance classification
-    assertTrue(KtorAndSimulatedTelemetryDataSource.isObservationFresh(now - 10_000L, now - 5_000L, now))
-    assertTrue(!KtorAndSimulatedTelemetryDataSource.isObservationFresh(now - 60_000L, now - 5_000L, now))
+    // 2. Per-train freshness & provenance classification (10-minute NTES window)
+    assertTrue(KtorAndSimulatedTelemetryDataSource.isObservationFresh(now - 60_000L, now - 5_000L, now))
+    assertTrue(!KtorAndSimulatedTelemetryDataSource.isObservationFresh(now - 660_000L, now - 5_000L, now))
     assertEquals(
       com.railradar.android.domain.model.TelemetrySource.LIVE_API to com.railradar.android.domain.model.TelemetryFreshness.LIVE,
       KtorAndSimulatedTelemetryDataSource.classifyProvenance(hasCachedReal = true, isFresh = true, isOnline = true),
@@ -519,7 +518,9 @@ class ExampleRobolectricTest {
         apiEndpoint: String,
         apiKey: String,
         isOnline: Boolean,
-      ) = inner.streamTelemetry(trains, frameIntervalMillis, apiEndpoint, apiKey, isOnline)
+        isOnlineFlow: kotlinx.coroutines.flow.StateFlow<Boolean>?,
+        frameIntervalFlow: kotlinx.coroutines.flow.StateFlow<Long>?,
+      ) = inner.streamTelemetry(trains, frameIntervalMillis, apiEndpoint, apiKey, isOnline, isOnlineFlow, frameIntervalFlow)
 
       override suspend fun fetchSyncSnapshot(apiEndpoint: String, apiKey: String) =
         com.railradar.android.domain.repository.SyncOutcome.Error("Down")
@@ -776,6 +777,100 @@ class ExampleRobolectricTest {
       destinations.all { it.durationMinutes in 240..1140 },
     )
     dataSource.close()
+  }
+
+  @Test
+  fun `audit round 6 regressions - EOX default, CSP, InstancedMesh, activePointers, Wikimedia allowlist, DB v7 migrations, and multi-passenger PNR`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+
+    // C-02: Default satelliteProvider is EOX (Play-safe CC BY 4.0)
+    val prefs = PreferencesRepositoryImpl(context)
+    prefs.setCustomApiConfig("", "")
+    val prefState = prefs.observePreferences().first()
+    assertEquals("EOX", prefState.satelliteProvider)
+
+    // C-01: Freshness threshold raised to 600_000 ms (10 minutes)
+    assertEquals(600_000L, KtorAndSimulatedTelemetryDataSource.LIVE_FRESHNESS_THRESHOLD_MS)
+
+    // M-01: Wikimedia URL validator strictly enforces https://upload.wikimedia.org/
+    assertTrue(com.railradar.android.data.remote.WikimediaPhotoClient.isAllowedImageUrl("https://upload.wikimedia.org/wikipedia/commons/a/ab/Wap7.jpg"))
+    assertTrue(!com.railradar.android.data.remote.WikimediaPhotoClient.isAllowedImageUrl("http://upload.wikimedia.org/wikipedia/commons/a/ab/Wap7.jpg"))
+    assertTrue(!com.railradar.android.data.remote.WikimediaPhotoClient.isAllowedImageUrl("https://evil.example.com/photo.jpg"))
+
+    // H-01, C-02, C-03, M-06 static engine invariants
+    val engineHtml = context.assets.open("mapengine/index.html").bufferedReader().use { it.readText() }
+    assertTrue("Expected CSP meta tag in index.html", engineHtml.contains("Content-Security-Policy"))
+    assertTrue("Expected EOX boot default", engineHtml.contains("bootParams.get('satProvider') || 'EOX'"))
+    assertTrue("Expected early return in threeLayer.render when Cinema is visible", engineHtml.contains("if (isCinemaVisibleNow()) return;"))
+    assertTrue("Expected styleModeChanged guard on cinemaModeEnabled", engineHtml.contains("&& styleModeChanged)"))
+
+    // H-03, H-04, M-06 static Cinema & World invariants
+    val cinemaJs = context.assets.open("mapengine/rail3d_cinema.js").bufferedReader().use { it.readText() }
+    assertTrue("Expected InstancedMesh batching for sleepers/clips", cinemaJs.contains("THREE.InstancedMesh"))
+    assertTrue("Expected shared chunk geometry bank", cinemaJs.contains("SHARED_CHUNK_GEO"))
+    assertTrue("Expected Pointer-Events-only activePointers map", cinemaJs.contains("activePointers"))
+    assertTrue("Expected touchstart listener removed", !cinemaJs.contains("addEventListener('touchstart'"))
+    assertTrue("Expected oncoming FREIGHT key without _CONTAINER suffix", !cinemaJs.contains("'FREIGHT_CONTAINER'"))
+
+    val worldJs = context.assets.open("mapengine/rail3d_world.js").bufferedReader().use { it.readText() }
+    assertTrue("Expected unused groundSkirtMat removed", !worldJs.contains("groundSkirtMat"))
+    assertTrue("Expected AudioContext suspend on stop", worldJs.contains("ctx.suspend()"))
+
+    // C-04 + H-14: MIGRATION_6_7 creates train_halts + indexes + PNR multi-passenger columns without dropping user rows
+    context.deleteDatabase("mig_test_67.db")
+    val helper67 = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory()
+      .create(
+        androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+          .name("mig_test_67.db")
+          .callback(
+            object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(6) {
+              override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE trains (trainNumber TEXT PRIMARY KEY NOT NULL)")
+                db.execSQL("CREATE TABLE stations (code TEXT PRIMARY KEY NOT NULL)")
+                db.execSQL("CREATE VIRTUAL TABLE rail_search_fts USING fts4(title, subtitle, entityType, entityId)")
+                db.execSQL("CREATE TABLE telemetry_observations (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, stationCode TEXT NOT NULL, trainNumber TEXT NOT NULL, dayKey TEXT NOT NULL, delayMinutes INTEGER NOT NULL, recordedAtMillis INTEGER NOT NULL, source TEXT NOT NULL)")
+                db.execSQL("CREATE TABLE pnr_records (pnrNumber TEXT PRIMARY KEY NOT NULL, trainNumber TEXT NOT NULL, trainName TEXT NOT NULL, journeyDateLabel TEXT NOT NULL, fromCode TEXT NOT NULL, toCode TEXT NOT NULL, boardingClass TEXT NOT NULL, bookingStatus TEXT NOT NULL, currentStatus TEXT NOT NULL, coachCode TEXT NOT NULL, berthNumber INTEGER NOT NULL, lastCheckedMillis INTEGER NOT NULL, source TEXT NOT NULL, isDemoSimulated INTEGER NOT NULL)")
+                db.execSQL("INSERT INTO pnr_records VALUES ('1234567890','22436','Vande Bharat','23 Dec','NDLS','BSB','CC','CNF','CNF','C1',12,1000,'LIVE_API',0)")
+              }
+              override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+            },
+          )
+          .build(),
+      )
+    val db67 = helper67.writableDatabase
+    RailDatabase.MIGRATION_6_7.migrate(db67)
+    db67.query("SELECT pnrNumber, passengersJson, quota, chartStatus FROM pnr_records WHERE pnrNumber='1234567890'").use { c ->
+      assertTrue(c.moveToFirst())
+      assertEquals("1234567890", c.getString(0))
+      assertEquals("[]", c.getString(1))
+    }
+    db67.query("SELECT name FROM sqlite_master WHERE type='table' AND name='train_halts'").use { c ->
+      assertTrue("Expected train_halts table created by MIGRATION_6_7", c.moveToFirst())
+    }
+    helper67.close()
+    context.deleteDatabase("mig_test_67.db")
+
+    // Multi-passenger RemotePnrDto JSON decoding & persistence
+    val paxJson = """[{"passengerNumber":1,"bookingStatus":"WL 4","currentStatus":"CNF","coachCode":"B3","berthNumber":24,"berthType":"SL"},{"passengerNumber":2,"bookingStatus":"WL 5","currentStatus":"RAC 2","coachCode":"","berthNumber":0,"berthType":""}]"""
+    val parsedPax = IndiaRailCatalog.json.decodeFromString<List<com.railradar.android.domain.model.PnrPassenger>>(paxJson)
+    assertEquals(2, parsedPax.size)
+    assertEquals("B3", parsedPax[0].coachCode)
+    assertEquals(24, parsedPax[0].berthNumber)
+    assertEquals("RAC 2", parsedPax[1].currentStatus)
+
+    // C-04: Station board SQL JOIN uses train_halts table and returns results
+    val roomDb = Room.inMemoryDatabaseBuilder(context, RailDatabase::class.java)
+      .allowMainThreadQueries()
+      .build()
+    db = roomDb
+    val netMonitor = NetworkMonitor(context)
+    val ds = KtorAndSimulatedTelemetryDataSource()
+    val trainRepo = TrainRepositoryImpl(context, roomDb.trainDao(), ds, prefs, netMonitor)
+    val stationRepo = StationRepositoryImpl(roomDb.trainDao(), roomDb.passportDao(), trainRepo, prefs, ds, netMonitor)
+    trainRepo.ensureSeeded()
+    assertTrue("Expected train_halts populated on seed", roomDb.trainDao().countHalts() > 100)
+    assertTrue("Expected NDLS board rows from SQL JOIN", stationRepo.getStationBoard("NDLS", 24).isNotEmpty())
+    ds.close()
   }
 }
 

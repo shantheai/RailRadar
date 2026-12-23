@@ -6,7 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
 import android.os.Build
-import android.os.Looper
+import android.os.HandlerThread
 import android.telephony.CellInfo
 import android.telephony.CellInfoGsm
 import android.telephony.CellInfoLte
@@ -150,9 +150,7 @@ class OnBoardGpsTracker(private val context: Context) {
         }
     } ?: return LocationFixResult.Unavailable("No GPS or network location fix available yet")
 
-    val nearest = stations.minByOrNull { st ->
-      Haversine.distanceMeters(current.latitude, current.longitude, st.latitude, st.longitude)
-    }
+    val nearest = findNearestStation(stations, current.latitude, current.longitude)
     val nearestKm = nearest?.let {
       Haversine.distanceMeters(current.latitude, current.longitude, it.latitude, it.longitude) / 1000.0
     }
@@ -221,9 +219,7 @@ class OnBoardGpsTracker(private val context: Context) {
         }
         lastLocation = loc
 
-        val nearest = stations.minByOrNull { st ->
-          Haversine.distanceMeters(loc.latitude, loc.longitude, st.latitude, st.longitude)
-        }
+        val nearest = findNearestStation(stations, loc.latitude, loc.longitude)
         val nearestKm = nearest?.let {
           Haversine.distanceMeters(loc.latitude, loc.longitude, it.latitude, it.longitude) / 1000.0
         }
@@ -260,8 +256,9 @@ class OnBoardGpsTracker(private val context: Context) {
       }
     }
 
+    val gpsThread = HandlerThread("RailRadarGps").apply { start() }
     runCatching {
-      fusedClient.requestLocationUpdates(request, callback, Looper.getMainLooper())
+      fusedClient.requestLocationUpdates(request, callback, gpsThread.looper)
     }.onFailure {
       val cell = getCachedCellTowerDetails()
       trySend(
@@ -277,6 +274,17 @@ class OnBoardGpsTracker(private val context: Context) {
 
     awaitClose {
       fusedClient.removeLocationUpdates(callback)
+      gpsThread.quitSafely()
+    }
+  }
+
+  private fun findNearestStation(stations: List<StationInfo>, lat: Double, lon: Double): StationInfo? {
+    if (stations.isEmpty()) return null
+    val candidates = stations.filter { st ->
+      kotlin.math.abs(st.latitude - lat) <= 0.6 && kotlin.math.abs(st.longitude - lon) <= 0.6
+    }.ifEmpty { stations }
+    return candidates.minByOrNull { st ->
+      Haversine.distanceMeters(lat, lon, st.latitude, st.longitude)
     }
   }
 

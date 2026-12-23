@@ -12,6 +12,7 @@ import com.railradar.android.domain.model.MultiLegItinerary
 import com.railradar.android.domain.model.MysteryStationChallenge
 import com.railradar.android.domain.model.OvernightDestination
 import com.railradar.android.domain.model.PnrLookupSource
+import com.railradar.android.domain.model.PnrPassenger
 import com.railradar.android.domain.model.PnrRecord
 import com.railradar.android.domain.model.PunctualityDayStat
 import com.railradar.android.domain.model.RailwayLandmark
@@ -67,29 +68,22 @@ class StationRepositoryImpl(
   override suspend fun getStationBoard(stationCode: String, windowHours: Int): List<StationBoardEntry> =
     withContext(Dispatchers.IO) {
       trainRepository.ensureSeeded()
-      val allTrains = trainDao.getAllTrainBoardRows()
       val upper = stationCode.trim().uppercase(Locale.US)
+      val boardRows = trainDao.getBoardRowsForStation(upper)
       val nowIst = ZonedDateTime.now(istZone)
       val nowMinutesOfDay = nowIst.hour * 60 + nowIst.minute
       val maxWindowMinutes = windowHours.coerceIn(2, 24) * 60
 
       val liveByTrain = trainRepository.observeLiveTrains().value.associateBy { it.trainNumber }
-      val needle = "\"$upper\""
-      val matched = allTrains.mapNotNull { train ->
-        if (!train.haltsJson.contains(needle, ignoreCase = true)) return@mapNotNull null
-        val halts = IndiaRailCatalog.decodeHalts(train.haltsJson, train.initialProgressRatio)
-        val haltIndex = halts.indexOfFirst { it.stationCode.equals(upper, ignoreCase = true) }
-        if (haltIndex < 0) return@mapNotNull null
-
-        val halt = halts[haltIndex]
-        val isTerminalArrival = haltIndex == halts.lastIndex || halt.scheduledDeparture == "--"
-        val scheduledStr = if (isTerminalArrival) halt.scheduledArrival else halt.scheduledDeparture
+      val matched = boardRows.mapNotNull { row ->
+        val isTerminalArrival = row.haltSeq >= row.maxHaltSeq || row.scheduledDeparture == "--"
+        val scheduledStr = if (isTerminalArrival) row.scheduledArrival else row.scheduledDeparture
         val scheduledMin = parseMinutesOfDay(scheduledStr) ?: return@mapNotNull null
-        val live = liveByTrain[train.trainNumber]
+        val live = liveByTrain[row.trainNumber]
         val effectiveDelay = if (live != null && (live.isStrictlyLive || live.freshness == TelemetryFreshness.STALE)) {
           live.delayMinutes
         } else {
-          halt.expectedDelayMinutes
+          row.expectedDelayMinutes
         }
         val totalEtaMin = scheduledMin + effectiveDelay
         val dayRollover = totalEtaMin / 1440
@@ -104,14 +98,14 @@ class StationRepositoryImpl(
         }
         if (signedDelta < -20 || signedDelta > maxWindowMinutes) return@mapNotNull null
 
-        val coaches = IndiaRailCatalog.decodeCoaches(train.coachesJson)
-        val rakeType = runCatching { RakeType.valueOf(train.rakeType) }.getOrDefault(RakeType.EXPRESS_LHB)
-        val exceptionType = runCatching { TrainExceptionType.valueOf(train.exceptionType) }
+        val coaches = IndiaRailCatalog.decodeCoaches(row.coachesJson)
+        val rakeType = runCatching { RakeType.valueOf(row.rakeType) }.getOrDefault(RakeType.EXPRESS_LHB)
+        val exceptionType = runCatching { TrainExceptionType.valueOf(row.exceptionType) }
           .getOrDefault(TrainExceptionType.NONE)
 
         val etaSuffix = when {
           dayRollover > 0 && etaMinOfDay < scheduledMin -> " +${dayRollover}d"
-          halt.dayOffset > 0 && signedDelta > 60 && etaMinOfDay < nowMinutesOfDay -> " +1d"
+          row.dayOffset > 0 && signedDelta > 60 && etaMinOfDay < nowMinutesOfDay -> " +1d"
           else -> ""
         }
 
@@ -134,15 +128,15 @@ class StationRepositoryImpl(
         val platformDisplay = if (isLiveNextHere && (entryFreshness == TelemetryFreshness.LIVE || entryFreshness == TelemetryFreshness.STALE)) {
           live.platformNumber ?: "--"
         } else {
-          halt.platformNumber
+          row.platformNumber
         }
 
         signedDelta to StationBoardEntry(
-          trainNumber = train.trainNumber,
-          trainName = train.trainName,
+          trainNumber = row.trainNumber,
+          trainName = row.trainName,
           rakeType = rakeType,
-          originCode = train.originCode,
-          destinationCode = train.destinationCode,
+          originCode = row.originCode,
+          destinationCode = row.destinationCode,
           scheduledTimeLabel = scheduledStr,
           etaLabel = adjustTimeLabel(scheduledStr, effectiveDelay) + etaSuffix,
           delayMinutes = effectiveDelay,
@@ -234,19 +228,23 @@ class StationRepositoryImpl(
     val to = toCode.trim().uppercase(Locale.US)
     if (from.isBlank() || to.isBlank() || from == to) return@withContext emptyList()
 
-    val trains = trainDao.getAllTrainBoardRows().filter { row ->
+    val todayDow = LocalDate.now(istZone).dayOfWeek.value - 1 // 0=Mon..6=Sun
+    val firstTrains = trainDao.getTrainsServingStation(from).filter { row ->
       val exc = runCatching { TrainExceptionType.valueOf(row.exceptionType) }.getOrDefault(TrainExceptionType.NONE)
       !exc.stopsTrain
+    }.mapNotNull { t ->
+      val halts = IndiaRailCatalog.decodeHalts(t.haltsJson, 0f)
+      val fromIdx = halts.indexOfFirst { it.stationCode.equals(from, ignoreCase = true) }
+      if (fromIdx < 0) return@mapNotNull null
+      val originStartDow = ((todayDow - halts[fromIdx].dayOffset) % 7 + 7) % 7
+      val mask = IndiaRailCatalog.runningDaysMaskForTrain(t.trainNumber)
+      if ((mask and (1 shl originStartDow)) == 0) return@mapNotNull null
+      t to halts
     }
-    val fromNeedle = "\"$from\""
-    val toNeedle = "\"$to\""
-
-    val firstTrains = trains.mapNotNull { t ->
-      if (!t.haltsJson.contains(fromNeedle, ignoreCase = true)) return@mapNotNull null
-      t to IndiaRailCatalog.decodeHalts(t.haltsJson, 0f)
-    }
-    val secondTrains = trains.mapNotNull { t ->
-      if (!t.haltsJson.contains(toNeedle, ignoreCase = true)) return@mapNotNull null
+    val secondTrains = trainDao.getTrainsServingStation(to).filter { row ->
+      val exc = runCatching { TrainExceptionType.valueOf(row.exceptionType) }.getOrDefault(TrainExceptionType.NONE)
+      !exc.stopsTrain
+    }.mapNotNull { t ->
       t to IndiaRailCatalog.decodeHalts(t.haltsJson, 0f)
     }
 
@@ -275,12 +273,16 @@ class StationRepositoryImpl(
           ?: continue
         val leg1ArrAbsMin = viaArrMin + (viaHalt.dayOffset * 1440)
         val leg1Min = (leg1ArrAbsMin - fromAbsMin).let { if (it < 0) it + 1440 else it }
+        val leg1DayShift = leg1ArrAbsMin / 1440 - firstHalts[fromIdx].dayOffset
 
         for ((secondTrain, secondHalts) in candidates) {
           if (firstTrain.trainNumber == secondTrain.trainNumber) continue
           val viaIdx2 = secondHalts.indexOfFirst { it.stationCode == viaHalt.stationCode }
           val toIdx = secondHalts.indexOfFirst { it.stationCode == to }
           if (viaIdx2 >= 0 && toIdx > viaIdx2) {
+            val leg2StartDow = ((todayDow + leg1DayShift - secondHalts[viaIdx2].dayOffset) % 7 + 7) % 7
+            val leg2Mask = IndiaRailCatalog.runningDaysMaskForTrain(secondTrain.trainNumber)
+            if ((leg2Mask and (1 shl leg2StartDow)) == 0) continue
             val leg2DepMin = parseMinutesOfDay(secondHalts[viaIdx2].scheduledDeparture)
               ?: parseMinutesOfDay(secondHalts[viaIdx2].scheduledArrival)
               ?: continue
@@ -344,7 +346,6 @@ class StationRepositoryImpl(
     val todayIst = LocalDate.now(istZone)
     val todayDow = todayIst.dayOfWeek.value - 1 // 0=Mon..6=Sun
     val stationByCode = trainDao.getAllStations().associateBy { it.code.uppercase(Locale.US) }
-    val originNeedle = "\"$origin\""
 
     fun inWindow(minOfDay: Int, start: Int, end: Int): Boolean =
       if (start <= end) {
@@ -354,12 +355,11 @@ class StationRepositoryImpl(
       }
 
     val bestByDest = HashMap<String, OvernightDestination>()
-    val rows = trainDao.getAllTrainBoardRows()
+    val rows = trainDao.getTrainsServingStation(origin)
 
     for (row in rows) {
       val exc = runCatching { TrainExceptionType.valueOf(row.exceptionType) }.getOrDefault(TrainExceptionType.NONE)
       if (exc.stopsTrain) continue
-      if (!row.haltsJson.contains(originNeedle, ignoreCase = true)) continue
 
       val halts = IndiaRailCatalog.decodeHalts(row.haltsJson, 0f)
       val originIdx = halts.indexOfFirst { it.stationCode.equals(origin, ignoreCase = true) }
@@ -450,6 +450,29 @@ class StationRepositoryImpl(
       )
       return@withContext remoteResult.fold(
         onSuccess = { dto ->
+          val passengers: List<PnrPassenger> = if (dto.passengers.isEmpty()) {
+            listOf(
+              PnrPassenger(
+                passengerNumber = 1,
+                bookingStatus = dto.bookingStatus,
+                currentStatus = dto.currentStatus,
+                coachCode = dto.coachCode,
+                berthNumber = dto.berthNumber,
+              ),
+            )
+          } else {
+            dto.passengers.map { p ->
+              PnrPassenger(
+                passengerNumber = p.passengerNumber,
+                bookingStatus = p.bookingStatus,
+                currentStatus = p.currentStatus,
+                coachCode = p.coachCode,
+                berthNumber = p.berthNumber,
+                berthType = p.berthType,
+              )
+            }
+          }
+          val passengersJson = IndiaRailCatalog.json.encodeToString(passengers)
           val entity = PnrRecordEntity(
             pnrNumber = clean,
             trainNumber = dto.trainNumber,
@@ -465,6 +488,11 @@ class StationRepositoryImpl(
             chartPrepared = dto.chartPrepared,
             lastCheckedMillis = System.currentTimeMillis(),
             isDemoSimulated = false,
+            passengersJson = passengersJson,
+            quota = dto.quota,
+            boardingPoint = dto.boardingPoint,
+            reservationUpto = dto.reservationUpto,
+            chartStatus = dto.chartStatus,
           )
           passportDao.upsertPnr(entity)
           Result.success(entity.toDomain(sourceOverride = PnrLookupSource.LIVE_API))
@@ -479,20 +507,25 @@ class StationRepositoryImpl(
       )
     }
 
-    // Demo/offline mode only when no remote API endpoint is configured
-    if (existing != null) {
-      val src = if (existing.isDemoSimulated) PnrLookupSource.DEMO else PnrLookupSource.CACHED
-      return@withContext Result.success(existing.toDomain(sourceOverride = src))
+    // Never fabricate a fake PNR record: return a real cached non-demo record or an explicit failure.
+    if (existing != null && !existing.isDemoSimulated) {
+      return@withContext Result.success(existing.toDomain(sourceOverride = PnrLookupSource.CACHED))
     }
-    val trains = trainDao.getAllTrains()
-    val entity = IndiaRailCatalog.demoFallbackPnrRecord(clean, trains).also {
-      passportDao.upsertPnr(it)
-    }
-    Result.success(entity.toDomain(sourceOverride = PnrLookupSource.DEMO))
+    Result.failure(
+      IllegalStateException(
+        "No live PNR endpoint configured. Add an HTTPS rail API in Settings or check on indianrail.gov.in.",
+      ),
+    )
+  }
+
+  override suspend fun deletePnr(pnrNumber: String) = withContext(Dispatchers.IO) {
+    passportDao.deletePnr(pnrNumber.trim())
   }
 
   override suspend fun getSavedPnrs(): Flow<List<PnrRecord>> {
-    return passportDao.observeSavedPnrs().map { list -> list.map { it.toDomain() } }
+    return passportDao.observeSavedPnrs().map { list ->
+      list.filterNot { it.isDemoSimulated }.map { it.toDomain() }
+    }
   }
 
   override suspend fun getDailyMysteryChallenge(): MysteryStationChallenge = withContext(Dispatchers.IO) {
@@ -562,21 +595,45 @@ class StationRepositoryImpl(
 
   private fun PnrRecordEntity.toDomain(
     sourceOverride: PnrLookupSource? = null,
-  ) = PnrRecord(
-    pnrNumber = pnrNumber,
-    trainNumber = trainNumber,
-    trainName = trainName,
-    journeyDateLabel = journeyDateLabel,
-    fromCode = fromCode,
-    toCode = toCode,
-    boardingClass = boardingClass,
-    bookingStatus = bookingStatus,
-    currentStatus = currentStatus,
-    coachCode = coachCode,
-    berthNumber = berthNumber,
-    chartPrepared = chartPrepared,
-    lastCheckedMillis = lastCheckedMillis,
-    isDemoSimulated = isDemoSimulated,
-    source = sourceOverride ?: if (isDemoSimulated) PnrLookupSource.DEMO else PnrLookupSource.CACHED,
-  )
+  ): PnrRecord {
+    val parsedPassengers = runCatching {
+      IndiaRailCatalog.json.decodeFromString<List<PnrPassenger>>(passengersJson)
+    }.getOrDefault(emptyList()).ifEmpty {
+      if (bookingStatus.isNotBlank() || currentStatus.isNotBlank()) {
+        listOf(
+          PnrPassenger(
+            passengerNumber = 1,
+            bookingStatus = bookingStatus,
+            currentStatus = currentStatus,
+            coachCode = coachCode,
+            berthNumber = berthNumber,
+          ),
+        )
+      } else {
+        emptyList()
+      }
+    }
+    return PnrRecord(
+      pnrNumber = pnrNumber,
+      trainNumber = trainNumber,
+      trainName = trainName,
+      journeyDateLabel = journeyDateLabel,
+      fromCode = fromCode,
+      toCode = toCode,
+      boardingClass = boardingClass,
+      bookingStatus = bookingStatus,
+      currentStatus = currentStatus,
+      coachCode = coachCode,
+      berthNumber = berthNumber,
+      chartPrepared = chartPrepared,
+      lastCheckedMillis = lastCheckedMillis,
+      isDemoSimulated = isDemoSimulated,
+      source = sourceOverride ?: if (isDemoSimulated) PnrLookupSource.DEMO else PnrLookupSource.CACHED,
+      passengers = parsedPassengers,
+      quota = quota,
+      boardingPoint = boardingPoint,
+      reservationUpto = reservationUpto,
+      chartStatus = chartStatus,
+    )
+  }
 }

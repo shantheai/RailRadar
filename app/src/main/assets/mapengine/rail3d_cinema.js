@@ -453,28 +453,42 @@
       });
     });
 
-    // Scrolling concrete PSC sleepers + rail clips across main & parallel tracks
+    // Scrolling concrete PSC sleepers + rail clips across main & parallel tracks (InstancedMesh batched)
     const sleeperGeo = new THREE.BoxGeometry(2.68, 0.10, 0.28);
     const clipGeo = new THREE.BoxGeometry(0.18, 0.055, 0.15);
+    const bandZPositions = [];
+    for (let z = -SEG_LEN / 2 + 1.0; z < SEG_LEN / 2; z += 1.6) {
+      bandZPositions.push(z);
+    }
+    const sleeperInstanceCount = bandZPositions.length * TRACK_X.length;
+    const clipInstanceCount = bandZPositions.length * Math.min(2, TRACK_X.length) * 2;
+    const dummyMat4 = new THREE.Matrix4();
     const sleeperBands = [];
     for (let i = 0; i < SEG_COUNT; i++) {
       const band = new THREE.Group();
-      for (let z = -SEG_LEN / 2 + 1.0; z < SEG_LEN / 2; z += 1.6) {
-        TRACK_X.forEach(function (tx, idx) {
-          const tie = new THREE.Mesh(sleeperGeo, sleeperMat);
-          tie.position.set(tx, 0.145, z);
-          tie.receiveShadow = true;
-          band.add(tie);
-          if (idx <= 1) {
-            const cL = new THREE.Mesh(clipGeo, clipMat);
-            cL.position.set(tx - 0.84, 0.195, z);
-            band.add(cL);
-            const cR = new THREE.Mesh(clipGeo, clipMat);
-            cR.position.set(tx + 0.84, 0.195, z);
-            band.add(cR);
+      const sleeperInst = new THREE.InstancedMesh(sleeperGeo, sleeperMat, sleeperInstanceCount);
+      sleeperInst.receiveShadow = true;
+      const clipInst = new THREE.InstancedMesh(clipGeo, clipMat, clipInstanceCount);
+      let sIdx = 0;
+      let cIdx = 0;
+      for (let zi = 0; zi < bandZPositions.length; zi++) {
+        const z = bandZPositions[zi];
+        for (let ti = 0; ti < TRACK_X.length; ti++) {
+          const tx = TRACK_X[ti];
+          dummyMat4.makeTranslation(tx, 0.145, z);
+          sleeperInst.setMatrixAt(sIdx++, dummyMat4);
+          if (ti <= 1) {
+            dummyMat4.makeTranslation(tx - 0.84, 0.195, z);
+            clipInst.setMatrixAt(cIdx++, dummyMat4);
+            dummyMat4.makeTranslation(tx + 0.84, 0.195, z);
+            clipInst.setMatrixAt(cIdx++, dummyMat4);
           }
-        });
+        }
       }
+      sleeperInst.instanceMatrix.needsUpdate = true;
+      clipInst.instanceMatrix.needsUpdate = true;
+      band.add(sleeperInst);
+      band.add(clipInst);
       band.position.z = (i - SEG_COUNT / 2) * SEG_LEN;
       group.add(band);
       sleeperBands.push(band);
@@ -718,12 +732,22 @@
     return t;
   }
 
+  const SHARED_CHUNK_GEO = {
+    unitPlane: new THREE.PlaneGeometry(1, 1),
+    unitBox: new THREE.BoxGeometry(1, 1, 1),
+    unitRock: new THREE.DodecahedronGeometry(1, 0),
+    unitSphere: new THREE.SphereGeometry(0.24, 8, 8),
+    waterLegs: new THREE.CylinderGeometry(1.0, 1.35, 9.0, 6),
+    waterTank: new THREE.CylinderGeometry(2.5, 2.5, 3.2, 10),
+    pylonBody: new THREE.CylinderGeometry(0.42, 2.2, 24, 4)
+  };
+
   function populateSceneryChunk(chunk, chunkIdx, trainSeed, biome, mats, isNightOrDusk) {
     while (chunk.children.length > 0) {
       const old = chunk.children[0];
       chunk.remove(old);
       old.traverse(function (obj) {
-        if (obj.geometry && typeof obj.geometry.dispose === 'function') {
+        if (obj.userData && obj.userData.disposable && obj.geometry && typeof obj.geometry.dispose === 'function') {
           obj.geometry.dispose();
         }
       });
@@ -743,7 +767,8 @@
           const fm = fieldMats[Math.floor(rnd(20 + si * 4 + p) * fieldMats.length)];
           const fw = 36 + rnd(30 + si * 4 + p) * 32;
           const fl = 68 + rnd(40 + si * 4 + p) * 58;
-          const patch = new THREE.Mesh(new THREE.PlaneGeometry(fw, fl), fm);
+          const patch = new THREE.Mesh(SHARED_CHUNK_GEO.unitPlane, fm);
+          patch.scale.set(fw, fl, 1);
           patch.rotation.x = -Math.PI / 2;
           const baseLat = side < 0 ? 22 : 25;
           patch.position.set(
@@ -765,6 +790,12 @@
       const zLocal = (rnd(300 + i) - 0.5) * 204;
       const hVal = Math.floor(rnd(400 + i) * 1000);
       const tree = buildOrganicTree(biome, mats, hVal);
+      tree.traverse(function (obj) {
+        if (obj.geometry) {
+          obj.userData = obj.userData || {};
+          obj.userData.disposable = true;
+        }
+      });
       const sc = 0.85 + rnd(500 + i) * 0.55;
       tree.scale.set(sc, sc, sc);
       tree.position.set(side * lat, -0.14, zLocal);
@@ -781,10 +812,10 @@
       const isRock = biome === 'ARID' ? (b % 2 === 0) : (b % 4 === 0);
       const sz = 0.55 + rnd(640 + b) * 0.9;
       const prop = new THREE.Mesh(
-        new THREE.DodecahedronGeometry(sz, 0),
+        SHARED_CHUNK_GEO.unitRock,
         isRock ? mats.rock : bushMat
       );
-      prop.scale.set(1.25, 0.55 + rnd(650 + b) * 0.35, 1.0);
+      prop.scale.set(1.25 * sz, (0.55 + rnd(650 + b) * 0.35) * sz, sz);
       prop.position.set(side * lat, -0.12 + sz * 0.28, zLocal);
       prop.rotation.y = rnd(660 + b) * Math.PI;
       chunk.add(prop);
@@ -801,24 +832,27 @@
         const hh = 3.2 + rnd(720 + h) * 2.6;
         const hd = 5.5 + rnd(730 + h) * 3.5;
         const hMat = h % 2 === 0 ? mats.wallWhite : mats.wallCream;
-        const house = new THREE.Mesh(new THREE.BoxGeometry(hw, hh, hd), hMat);
+        const house = new THREE.Mesh(SHARED_CHUNK_GEO.unitBox, hMat);
+        house.scale.set(hw, hh, hd);
         house.position.set(vX + (h % 2 === 0 ? -4 : 5), hh / 2 - 0.14, vZ + (h - 1.5) * 9.5);
         chunk.add(house);
-        const roof = new THREE.Mesh(new THREE.BoxGeometry(hw + 0.6, 0.45, hd + 0.6), h % 3 === 0 ? mats.roofBlue : mats.roofTile);
+        const roof = new THREE.Mesh(SHARED_CHUNK_GEO.unitBox, h % 3 === 0 ? mats.roofBlue : mats.roofTile);
+        roof.scale.set(hw + 0.6, 0.45, hd + 0.6);
         roof.position.set(house.position.x, hh + 0.06, house.position.z);
         chunk.add(roof);
         if (isNightOrDusk) {
-          const win = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.9, 1.4), mats.winGlow);
+          const win = new THREE.Mesh(SHARED_CHUNK_GEO.unitBox, mats.winGlow);
+          win.scale.set(0.22, 0.9, 1.4);
           win.position.set(house.position.x - vSide * (hw / 2 + 0.06), hh * 0.55, house.position.z);
           chunk.add(win);
         }
       }
       // Elevated village concrete water tank
       if (rnd(750) > 0.35) {
-        const legs = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.35, 9.0, 6), mats.steel);
+        const legs = new THREE.Mesh(SHARED_CHUNK_GEO.waterLegs, mats.steel);
         legs.position.set(vX + vSide * 11, 4.35, vZ);
         chunk.add(legs);
-        const tank = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 2.5, 3.2, 10), mats.waterTank);
+        const tank = new THREE.Mesh(SHARED_CHUNK_GEO.waterTank, mats.waterTank);
         tank.position.set(vX + vSide * 11, 9.75, vZ);
         chunk.add(tank);
       }
@@ -829,11 +863,12 @@
       const pSide = -1;
       const px = pSide * (46 + rnd(801) * 14);
       const pylon = new THREE.Group();
-      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 2.2, 24, 4), mats.steel);
+      const body = new THREE.Mesh(SHARED_CHUNK_GEO.pylonBody, mats.steel);
       body.position.y = 12;
       pylon.add(body);
       [17, 21.5].forEach(function (ay) {
-        const arm = new THREE.Mesh(new THREE.BoxGeometry(10.5, 0.32, 0.32), mats.steel);
+        const arm = new THREE.Mesh(SHARED_CHUNK_GEO.unitBox, mats.steel);
+        arm.scale.set(10.5, 0.32, 0.32);
         arm.position.y = ay;
         pylon.add(arm);
       });
@@ -843,36 +878,42 @@
 
     // 5. Indian Railways Level-Crossing Gate (~every 6 chunks, raised above yard bed to prevent z-fighting!)
     if (Math.abs(chunkIdx) % 6 === 3) {
-      const road = new THREE.Mesh(new THREE.PlaneGeometry(160, 6.4), mats.road);
+      const road = new THREE.Mesh(SHARED_CHUNK_GEO.unitPlane, mats.road);
+      road.scale.set(160, 6.4, 1);
       road.rotation.x = -Math.PI / 2;
       road.position.set(0, 0.035, 0);
       chunk.add(road);
       // Dashed white center markings outside the rails
       for (let rx = -72; rx <= 72; rx += 9) {
         if (rx > -16 && rx < 24) continue;
-        const dash = new THREE.Mesh(new THREE.PlaneGeometry(4.2, 0.24), mats.wallWhite);
+        const dash = new THREE.Mesh(SHARED_CHUNK_GEO.unitPlane, mats.wallWhite);
+        dash.scale.set(4.2, 0.24, 1);
         dash.rotation.x = -Math.PI / 2;
         dash.position.set(rx, 0.055, 0);
         chunk.add(dash);
       }
       [-16.2, 24.8].forEach(function (gx, gi) {
-        const cabin = new THREE.Mesh(new THREE.BoxGeometry(3.2, 3.0, 3.2), mats.wallCream);
+        const cabin = new THREE.Mesh(SHARED_CHUNK_GEO.unitBox, mats.wallCream);
+        cabin.scale.set(3.2, 3.0, 3.2);
         cabin.position.set(gx + (gi === 0 ? -3.0 : 3.0), 1.4, -5.4);
         chunk.add(cabin);
-        const roof = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.35, 3.8), mats.roofTile);
+        const roof = new THREE.Mesh(SHARED_CHUNK_GEO.unitBox, mats.roofTile);
+        roof.scale.set(3.8, 0.35, 3.8);
         roof.position.set(cabin.position.x, 3.0, -5.4);
         chunk.add(roof);
-        const boom = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, 7.6), mats.gateYellow);
+        const boom = new THREE.Mesh(SHARED_CHUNK_GEO.unitBox, mats.gateYellow);
+        boom.scale.set(0.18, 0.18, 7.6);
         boom.position.set(gx, 1.15, 0);
         chunk.add(boom);
-        const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.24, 8, 8), mats.redLamp);
+        const lamp = new THREE.Mesh(SHARED_CHUNK_GEO.unitSphere, mats.redLamp);
         lamp.position.set(gx, 1.9, 3.2);
         chunk.add(lamp);
       });
     }
 
     // 6. Yellow Whistle (W/L) & Kilometer marker posts right along embankment edge
-    const kmPost = new THREE.Mesh(new THREE.BoxGeometry(0.32, 1.35, 0.14), mats.kmYellow);
+    const kmPost = new THREE.Mesh(SHARED_CHUNK_GEO.unitBox, mats.kmYellow);
+    kmPost.scale.set(0.32, 1.35, 0.14);
     kmPost.position.set(chunkIdx % 2 === 0 ? 3.2 : -3.2, 0.65, -45 + rnd(900) * 90);
     chunk.add(kmPost);
 
@@ -880,7 +921,8 @@
     if (isNightOrDusk && rnd(950) > 0.28) {
       const lSide = rnd(951) > 0.35 ? -1 : 1;
       for (let d = 0; d < 8; d++) {
-        const dot = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.85, 1.15), mats.winGlow);
+        const dot = new THREE.Mesh(SHARED_CHUNK_GEO.unitBox, mats.winGlow);
+        dot.scale.set(1.15, 0.85, 1.15);
         dot.position.set(lSide * (120 + rnd(960 + d) * 140), 2 + rnd(970 + d) * 11, (rnd(980 + d) - 0.5) * 185);
         chunk.add(dot);
       }
@@ -1039,7 +1081,7 @@
     let oncomingMeshes = [];
     let oncomingZ = 360;
     let oncomingCounter = 0;
-    const ONCOMING_RAKES = ['RAJDHANI_LHB', 'EXPRESS_LHB', 'VANDE_BHARAT', 'SHATABDI_LHB', 'FREIGHT_CONTAINER'];
+    const ONCOMING_RAKES = ['RAJDHANI_LHB', 'EXPRESS_LHB', 'VANDE_BHARAT', 'SHATABDI_LHB', 'FREIGHT'];
 
     // 6 rolling non-repeating procedural scenery chunks (220 m each = 1320 m visible span!)
     const CHUNK_LEN = 220;
@@ -1115,39 +1157,55 @@
       }, 4500);
     }
 
+    const activePointers = new Map();
+
     function onPtrDown(ev) {
-      if (ev.touches && ev.touches.length === 2) {
-        const dx = ev.touches[0].clientX - ev.touches[1].clientX;
-        const dy = ev.touches[0].clientY - ev.touches[1].clientY;
-        pinchStartDist = Math.hypot(dx, dy);
-        pinchStartZoom = userZoomScale;
-        isDragging = true;
-        return;
+      activePointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      if (canvas.setPointerCapture) {
+        try { canvas.setPointerCapture(ev.pointerId); } catch (_) {}
       }
-      const p = ev.touches ? ev.touches[0] : ev;
-      isDragging = true;
       if (dragResumeTimer) { clearTimeout(dragResumeTimer); dragResumeTimer = null; }
-      lastPtr = { x: p.clientX, y: p.clientY };
+      isDragging = true;
+      if (activePointers.size === 2) {
+        const pts = Array.from(activePointers.values());
+        pinchStartDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        pinchStartZoom = userZoomScale;
+      } else {
+        lastPtr = { x: ev.clientX, y: ev.clientY };
+      }
     }
 
     function onPtrMove(ev) {
-      if (!isDragging) return;
-      if (ev.touches && ev.touches.length === 2 && pinchStartDist > 10) {
-        const dx = ev.touches[0].clientX - ev.touches[1].clientX;
-        const dy = ev.touches[0].clientY - ev.touches[1].clientY;
-        userZoomScale = clamp(pinchStartZoom * (pinchStartDist / Math.max(10, Math.hypot(dx, dy))), 0.45, 2.6);
+      if (!activePointers.has(ev.pointerId)) return;
+      activePointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      if (activePointers.size === 2 && pinchStartDist > 10) {
+        const pts = Array.from(activePointers.values());
+        const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        userZoomScale = clamp(pinchStartZoom * (pinchStartDist / Math.max(10, dist)), 0.45, 2.6);
         return;
       }
-      const p = ev.touches ? ev.touches[0] : ev;
-      const dx = p.clientX - lastPtr.x;
-      const dy = p.clientY - lastPtr.y;
-      lastPtr = { x: p.clientX, y: p.clientY };
-      userYawOffset += dx * 0.0065;
-      userPitchOffset = clamp(userPitchOffset + dy * 0.0045, -0.35, 0.72);
+      if (activePointers.size === 1) {
+        const dx = ev.clientX - lastPtr.x;
+        const dy = ev.clientY - lastPtr.y;
+        lastPtr = { x: ev.clientX, y: ev.clientY };
+        userYawOffset += dx * 0.0065;
+        userPitchOffset = clamp(userPitchOffset + dy * 0.0045, -0.35, 0.72);
+      }
     }
 
-    function onPtrUp() {
-      if (isDragging) scheduleResume();
+    function onPtrUp(ev) {
+      activePointers.delete(ev.pointerId);
+      if (canvas.releasePointerCapture) {
+        try { canvas.releasePointerCapture(ev.pointerId); } catch (_) {}
+      }
+      if (activePointers.size === 1) {
+        const remaining = Array.from(activePointers.values())[0];
+        lastPtr = { x: remaining.x, y: remaining.y };
+        pinchStartDist = 0;
+      } else if (activePointers.size === 0) {
+        pinchStartDist = 0;
+        if (isDragging) scheduleResume();
+      }
     }
 
     function onWheel(ev) {
@@ -1160,9 +1218,6 @@
     canvas.addEventListener('pointermove', onPtrMove, { passive: true });
     canvas.addEventListener('pointerup', onPtrUp, { passive: true });
     canvas.addEventListener('pointercancel', onPtrUp, { passive: true });
-    canvas.addEventListener('touchstart', onPtrDown, { passive: true });
-    canvas.addEventListener('touchmove', onPtrMove, { passive: true });
-    canvas.addEventListener('touchend', onPtrUp, { passive: true });
     canvas.addEventListener('wheel', onWheel, { passive: true });
 
     function applyLighting(modeKey, fogDensityWeather) {
@@ -1526,9 +1581,6 @@
       canvas.removeEventListener('pointermove', onPtrMove);
       canvas.removeEventListener('pointerup', onPtrUp);
       canvas.removeEventListener('pointercancel', onPtrUp);
-      canvas.removeEventListener('touchstart', onPtrDown);
-      canvas.removeEventListener('touchmove', onPtrMove);
-      canvas.removeEventListener('touchend', onPtrUp);
       canvas.removeEventListener('wheel', onWheel);
       if (dragResumeTimer) clearTimeout(dragResumeTimer);
       if (envRT) envRT.dispose();

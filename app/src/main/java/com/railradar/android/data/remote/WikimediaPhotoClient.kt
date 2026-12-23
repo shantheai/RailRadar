@@ -28,6 +28,8 @@ class WikimediaPhotoClient {
       config {
         connectTimeout(6, TimeUnit.SECONDS)
         readTimeout(10, TimeUnit.SECONDS)
+        followRedirects(false)
+        followSslRedirects(false)
       }
     }
   }
@@ -83,8 +85,8 @@ class WikimediaPhotoClient {
         val ii = iiArr.optJSONObject(0) ?: continue
         val mime = ii.optString("mime", "").lowercase(java.util.Locale.US)
         if (mime.isNotBlank() && mime !in allowedMimes) continue
-        val thumb = ii.optString("thumburl", "")
-        val full = ii.optString("url", thumb)
+        val thumb = ii.optString("thumburl", "").takeIf { isAllowedImageUrl(it) }.orEmpty()
+        val full = ii.optString("url", "").takeIf { isAllowedImageUrl(it) }.orEmpty()
         if (thumb.isBlank() && full.isBlank()) continue
         val ext = ii.optJSONObject("extmetadata")
         val license = ext?.optJSONObject("LicenseShortName")?.optString("value", "CC-BY-SA") ?: "CC-BY-SA"
@@ -131,8 +133,8 @@ class WikimediaPhotoClient {
         val ii = iiArr.optJSONObject(0) ?: continue
         val mime = ii.optString("mime", "").lowercase(java.util.Locale.US)
         if (mime.isNotBlank() && mime !in allowedMimes) continue
-        val thumb = ii.optString("thumburl", "")
-        val full = ii.optString("url", thumb)
+        val thumb = ii.optString("thumburl", "").takeIf { isAllowedImageUrl(it) }.orEmpty()
+        val full = ii.optString("url", "").takeIf { isAllowedImageUrl(it) }.orEmpty()
         if (thumb.isBlank() && full.isBlank()) continue
         val finalThumb = thumb.ifBlank { full }
         if (!seenUrls.add(finalThumb)) continue
@@ -181,5 +183,11 @@ class WikimediaPhotoClient {
 
   fun close() {
     runCatching { client.close() }
+  }
+
+  companion object {
+    internal fun isAllowedImageUrl(url: String): Boolean {
+      return url.startsWith("https://upload.wikimedia.org/", ignoreCase = true)
+    }
   }
 }

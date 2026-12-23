@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -69,14 +70,18 @@ import com.railradar.android.domain.model.TrainExceptionType
 import com.railradar.android.domain.repository.SavedBookmark
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Immutable
 data class PassingTrainRow(
@@ -96,22 +101,10 @@ data class StationBoardUiState(
   val heatmap: List<PunctualityDayStat> = emptyList(),
   val savedBookmarks: List<SavedBookmark> = emptyList(),
   val showRegionalNames: Boolean = true,
+  val filteredStations: List<StationInfo> = emptyList(),
   val isLiveData: Boolean = false,
   val isLoading: Boolean = true,
-) {
-  val filteredStations: List<StationInfo>
-    get() = if (stationQuery.isBlank()) {
-      stations
-    } else {
-      val q = stationQuery.trim()
-      stations.filter {
-        it.code.contains(q, ignoreCase = true) ||
-          it.name.contains(q, ignoreCase = true) ||
-          it.regionalName.contains(q, ignoreCase = true) ||
-          it.state.contains(q, ignoreCase = true)
-      }
-    }
-}
+)
 
 @OptIn(FlowPreview::class)
 class StationBoardViewModel(
@@ -123,6 +116,7 @@ class StationBoardViewModel(
 
   private var latestLiveTrains: List<LiveTrainTelemetry> = emptyList()
   private var loadBoardJob: kotlinx.coroutines.Job? = null
+  private val stationQueryFlow = MutableStateFlow("")
 
   init {
     viewModelScope.launch {
@@ -135,15 +129,19 @@ class StationBoardViewModel(
       ) { stations, prefs, mode, bookmarks ->
         StationMeta(stations, prefs.showRegionalNames, mode == DataSourceMode.LIVE_API_CONNECTED, bookmarks)
       }.collect { meta ->
-        _uiState.update { state ->
-          val passing = computePassingTrains(
-            stationCode = state.selectedStationCode,
+        val snap = _uiState.value
+        val (passing, filtered) = withContext(Dispatchers.Default) {
+          computePassingTrains(
+            stationCode = snap.selectedStationCode,
             stations = meta.stations,
-            stoppingNumbers = state.entries.map { it.trainNumber }.toSet(),
+            stoppingNumbers = snap.entries.map { it.trainNumber }.toSet(),
             liveTrains = latestLiveTrains,
-          )
+          ) to filterStationsCap(meta.stations, stationQueryFlow.value)
+        }
+        _uiState.update { state ->
           state.copy(
             stations = meta.stations,
+            filteredStations = filtered,
             showRegionalNames = meta.showRegional,
             isLiveData = meta.isLive,
             savedBookmarks = meta.bookmarks,
@@ -153,23 +151,48 @@ class StationBoardViewModel(
       }
     }
     viewModelScope.launch {
+      stationQueryFlow
+        .debounce(180L)
+        .distinctUntilChanged()
+        .collect { q ->
+          val filtered = withContext(Dispatchers.Default) {
+            filterStationsCap(_uiState.value.stations, q)
+          }
+          _uiState.update { it.copy(filteredStations = filtered) }
+        }
+    }
+    viewModelScope.launch {
       container.trainRepository.observeLiveTrains()
         .sample(2000L)
         .collect { live ->
           latestLiveTrains = live
-          _uiState.update { state ->
-            state.copy(
-              passingTrains = computePassingTrains(
-                stationCode = state.selectedStationCode,
-                stations = state.stations,
-                stoppingNumbers = state.entries.map { it.trainNumber }.toSet(),
-                liveTrains = live,
-              ),
+          val snap = _uiState.value
+          val passing = withContext(Dispatchers.Default) {
+            computePassingTrains(
+              stationCode = snap.selectedStationCode,
+              stations = snap.stations,
+              stoppingNumbers = snap.entries.map { it.trainNumber }.toSet(),
+              liveTrains = live,
             )
           }
+          _uiState.update { state -> state.copy(passingTrains = passing) }
         }
     }
     loadBoard("NDLS", 4)
+  }
+
+  private fun filterStationsCap(stations: List<StationInfo>, query: String): List<StationInfo> {
+    val q = query.trim()
+    return if (q.isBlank()) {
+      stations.take(40)
+    } else {
+      stations.asSequence().filter {
+        it.code.contains(q, ignoreCase = true) ||
+          it.name.contains(q, ignoreCase = true) ||
+          it.regionalName.contains(q, ignoreCase = true) ||
+          it.state.contains(q, ignoreCase = true)
+      }.take(40).toList()
+    }
   }
 
   private data class StationMeta(
@@ -180,6 +203,7 @@ class StationBoardViewModel(
   )
 
   fun onStationQueryChanged(query: String) {
+    stationQueryFlow.value = query
     _uiState.update { it.copy(stationQuery = query) }
   }
 
@@ -286,6 +310,7 @@ fun StationBoardScreen(
       .fillMaxSize()
       .background(MaterialTheme.colorScheme.surface)
       .statusBarsPadding()
+      .imePadding()
       .padding(top = 12.dp),
   ) {
     Column(
@@ -626,7 +651,7 @@ fun StationBoardScreen(
           }
         }
       } else {
-        items(state.entries, key = { "${it.trainNumber}_${it.scheduledTimeLabel}" }) { entry ->
+        items(state.entries, key = { "${it.trainNumber}_${it.scheduledTimeLabel}_${it.isArrival}" }) { entry ->
           Surface(
             onClick = { onInspectTrain(entry.trainNumber) },
             modifier = Modifier

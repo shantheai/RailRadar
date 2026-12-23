@@ -100,6 +100,7 @@ fun ExploreScreen(
       .fillMaxSize()
       .background(MaterialTheme.colorScheme.surface)
       .statusBarsPadding()
+      .imePadding()
       .padding(top = 12.dp),
   ) {
     Column(
@@ -199,8 +200,20 @@ fun ExploreScreen(
             }
           } else {
             items(state.savedPnrs, key = { it.pnrNumber }) { pnr ->
+              val primaryConfirmed = pnr.passengers.firstOrNull {
+                it.coachCode.isNotBlank() && it.berthNumber > 0
+              } ?: if (pnr.coachCode.isNotBlank() && pnr.berthNumber > 0) {
+                com.railradar.android.domain.model.PnrPassenger(
+                  passengerNumber = 1,
+                  bookingStatus = pnr.bookingStatus,
+                  currentStatus = pnr.currentStatus,
+                  coachCode = pnr.coachCode,
+                  berthNumber = pnr.berthNumber,
+                )
+              } else {
+                null
+              }
               Surface(
-                onClick = { onInspectTrainWithPnr(pnr.trainNumber, pnr.coachCode, pnr.berthNumber) },
                 modifier = Modifier
                   .fillMaxWidth()
                   .testTag("pnr_card_${pnr.pnrNumber}"),
@@ -241,11 +254,13 @@ fun ExploreScreen(
                           .padding(horizontal = 6.dp, vertical = 2.dp),
                       )
                     }
-                    Text(
-                      text = pnr.currentStatus,
-                      style = TelemetryNumericStyle,
-                      color = if (pnr.currentStatus.startsWith("CNF")) ext.statusOnTime else ext.statusMinorDelay,
-                    )
+                    if (pnr.chartStatus.isNotBlank()) {
+                      Text(
+                        text = pnr.chartStatus,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.onSurfaceMuted,
+                      )
+                    }
                   }
                   Text("${pnr.trainNumber} · ${pnr.trainName}", style = MaterialTheme.typography.titleSmall)
                   Row(
@@ -254,15 +269,112 @@ fun ExploreScreen(
                     verticalAlignment = Alignment.CenterVertically,
                   ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                      StationCodeChip(code = pnr.fromCode)
-                      Text("->", style = TelemetryNumericStyle, color = ext.onSurfaceMuted)
-                      StationCodeChip(code = pnr.toCode)
+                      StationCodeChip(code = pnr.boardingPoint.ifBlank { pnr.fromCode })
+                      Text("→", style = TelemetryNumericStyle, color = ext.onSurfaceMuted)
+                      StationCodeChip(code = pnr.reservationUpto.ifBlank { pnr.toCode })
                     }
                     Text(
-                      text = "${pnr.boardingClass} · ${pnr.coachCode} / #${pnr.berthNumber} (Tap to locate seat)",
+                      text = buildString {
+                        append(pnr.boardingClass)
+                        if (pnr.quota.isNotBlank()) append(" · ${pnr.quota}")
+                        if (pnr.journeyDateLabel.isNotBlank()) append(" · ${pnr.journeyDateLabel}")
+                      },
                       style = TelemetryNumericStyle,
-                      color = MaterialTheme.colorScheme.primary,
+                      color = ext.onSurfaceMuted,
                     )
+                  }
+                  val paxRows = pnr.passengers.ifEmpty {
+                    listOf(
+                      com.railradar.android.domain.model.PnrPassenger(
+                        passengerNumber = 1,
+                        bookingStatus = pnr.bookingStatus,
+                        currentStatus = pnr.currentStatus,
+                        coachCode = pnr.coachCode,
+                        berthNumber = pnr.berthNumber,
+                      ),
+                    )
+                  }
+                  Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    paxRows.forEach { pax ->
+                      val isConfirmed = pax.coachCode.isNotBlank() && pax.berthNumber > 0
+                      val seatText = if (isConfirmed) {
+                        buildString {
+                          append("${pax.coachCode} / ${pax.berthNumber}")
+                          if (pax.berthType.isNotBlank()) append(" (${pax.berthType})")
+                        }
+                      } else {
+                        pax.currentStatus.ifBlank { pax.bookingStatus }
+                      }
+                      Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                      ) {
+                        Text(
+                          text = "Pax ${pax.passengerNumber} · ${pax.currentStatus}",
+                          style = TelemetryNumericStyle,
+                          color = if (pax.currentStatus.startsWith("CNF", ignoreCase = true)) ext.statusOnTime else ext.statusMinorDelay,
+                        )
+                        Text(
+                          text = seatText,
+                          style = TelemetryNumericStyle,
+                          color = if (isConfirmed) MaterialTheme.colorScheme.primary else ext.onSurfaceMuted,
+                        )
+                      }
+                    }
+                  }
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    if (primaryConfirmed != null) {
+                      Button(
+                        onClick = {
+                          onInspectTrainWithPnr(pnr.trainNumber, primaryConfirmed.coachCode, primaryConfirmed.berthNumber)
+                        },
+                        modifier = Modifier
+                          .weight(1f)
+                          .heightIn(min = 48.dp)
+                          .testTag("locate_seat_${pnr.pnrNumber}"),
+                      ) {
+                        Text("Locate Seat", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                      }
+                    } else {
+                      OutlinedButton(
+                        onClick = {
+                          runCatching {
+                            val intent = Intent(
+                              Intent.ACTION_VIEW,
+                              android.net.Uri.parse("https://www.indianrail.gov.in/enquiry/PNR/PnrEnquiry.html"),
+                            )
+                            context.startActivity(intent)
+                          }
+                        },
+                        modifier = Modifier
+                          .weight(1f)
+                          .heightIn(min = 48.dp)
+                          .testTag("verify_irctc_${pnr.pnrNumber}"),
+                      ) {
+                        Text("Verify on indianrail.gov.in", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                      }
+                    }
+                    TextButton(
+                      onClick = { viewModel.refreshPnr(pnr.pnrNumber) },
+                      modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("refresh_pnr_${pnr.pnrNumber}"),
+                    ) {
+                      Text("Refresh")
+                    }
+                    TextButton(
+                      onClick = { viewModel.deletePnr(pnr.pnrNumber) },
+                      modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("delete_pnr_${pnr.pnrNumber}"),
+                    ) {
+                      Text("Delete", color = MaterialTheme.colorScheme.error)
+                    }
                   }
                 }
               }
@@ -694,7 +806,10 @@ fun ExploreScreen(
           }
 
           item(key = "fastest_header") {
-            Text("Fastest Now (Live Indian Railways)", style = MaterialTheme.typography.titleMedium)
+            Text(
+              text = if (state.isDelayCompareLive) "Fastest Now (Live Telemetry)" else "Fastest Now (Timetable Estimate)",
+              style = MaterialTheme.typography.titleMedium,
+            )
           }
 
           items(state.fastestTrains, key = { "fast_${it.trainNumber}" }) { train ->

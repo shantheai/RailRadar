@@ -263,6 +263,17 @@ enum class PnrLookupSource(val label: String) {
 }
 
 @Immutable
+@Serializable
+data class PnrPassenger(
+  val passengerNumber: Int = 1,
+  val bookingStatus: String = "",
+  val currentStatus: String = "",
+  val coachCode: String = "",
+  val berthNumber: Int = 0,
+  val berthType: String = "",
+)
+
+@Immutable
 data class PnrRecord(
   val pnrNumber: String,
   val trainNumber: String,
@@ -277,8 +288,13 @@ data class PnrRecord(
   val berthNumber: Int,
   val chartPrepared: Boolean,
   val lastCheckedMillis: Long,
-  val isDemoSimulated: Boolean = true,
+  val isDemoSimulated: Boolean = false,
   val source: PnrLookupSource = if (isDemoSimulated) PnrLookupSource.DEMO else PnrLookupSource.LIVE_API,
+  val passengers: List<PnrPassenger> = emptyList(),
+  val quota: String = "",
+  val boardingPoint: String = "",
+  val reservationUpto: String = "",
+  val chartStatus: String = "",
 )
 
 @Immutable

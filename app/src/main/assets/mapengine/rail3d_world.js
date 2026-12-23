@@ -37,12 +37,6 @@
       ballastTex.wrapT = THREE.RepeatWrapping;
       ballastTex.repeat.set(0.18, 0.14);
     }
-    const groundTex = texLib ? texLib.getCorridorGroundTexture() : null;
-    if (groundTex) {
-      groundTex.wrapS = THREE.RepeatWrapping;
-      groundTex.wrapT = THREE.RepeatWrapping;
-      groundTex.repeat.set(3, 3);
-    }
     const waterTex = texLib && texLib.getWaterRippleTexture ? texLib.getWaterRippleTexture() : null;
     if (waterTex) {
       waterTex.wrapS = THREE.RepeatWrapping;
@@ -55,16 +49,6 @@
       map: ballastTex || null,
       roughness: 0.96,
       metalness: 0.04
-    });
-    const groundSkirtMat = new THREE.MeshStandardMaterial({
-      color: 0x7A8C64,
-      map: groundTex || null,
-      roughness: 0.98,
-      metalness: 0.02,
-      transparent: true,
-      opacity: 0.92,
-      polygonOffset: true,
-      polygonOffsetFactor: -1
     });
     const sleeperMat = new THREE.MeshStandardMaterial({ color: 0x57534E, roughness: 0.88, metalness: 0.05 });
     const clipMat = new THREE.MeshStandardMaterial({ color: 0x292524, roughness: 0.72, metalness: 0.35 });
@@ -80,8 +64,6 @@
     const SEG_COUNT = 30;
     const SEG_LEN = 20.0;
     const mainBallastGeo = createTrapezoidGeo(3.6, 5.8, 0.26, SEG_LEN + 0.5);
-    const groundSkirtGeo = new THREE.PlaneGeometry(24.0, SEG_LEN + 0.4);
-    groundSkirtGeo.rotateX(-Math.PI / 2);
     const sleeperGeo = new THREE.BoxGeometry(2.74, 0.11, 0.28);
     const clipGeo = new THREE.BoxGeometry(0.18, 0.06, 0.16);
     const railWebGeo = new THREE.BoxGeometry(0.11, 0.11, SEG_LEN + 0.5);
@@ -641,8 +623,14 @@
 
     stop: function () {
       this.enabled = false;
+      const self = this;
       if (this.masterGain && this.ctx) {
         this.masterGain.gain.setTargetAtTime(0.0, this.ctx.currentTime, 0.08);
+        setTimeout(function () {
+          if (!self.enabled && self.ctx && self.ctx.state === 'running') {
+            self.ctx.suspend().catch(function () {});
+          }
+        }, 180);
       }
     },
 

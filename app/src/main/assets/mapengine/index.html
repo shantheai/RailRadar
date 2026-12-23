@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://appassets.androidplatform.net blob: data:; script-src 'self' 'unsafe-inline' https://appassets.androidplatform.net blob:; style-src 'self' 'unsafe-inline' https://appassets.androidplatform.net; img-src 'self' https://appassets.androidplatform.net https://tiles.openfreemap.org https://tiles.maps.eox.at https://server.arcgisonline.com https://s3.amazonaws.com blob: data:; connect-src 'self' https://appassets.androidplatform.net https://tiles.openfreemap.org https://tiles.maps.eox.at https://server.arcgisonline.com https://s3.amazonaws.com blob: data:; worker-src 'self' blob:; child-src 'self' blob:; font-src 'self' https://appassets.androidplatform.net https://tiles.openfreemap.org data:;" />
   <title>RailRadar Real 3D Map Engine</title>
   <link rel="icon" href="data:," />
   <link rel="stylesheet" href="./maplibre-gl.css" />
@@ -99,7 +100,7 @@
   // Runtime state
   let map = null;
   let currentStyleKey = bootParams.get('style') || 'STREET_ATLAS'; // 'SATELLITE_3D' | 'STREET_ATLAS' | 'TERRAIN_3D'
-  let satelliteProvider = (bootParams.get('satProvider') || 'ESRI').toUpperCase() === 'EOX' ? 'EOX' : 'ESRI';
+  let satelliteProvider = (bootParams.get('satProvider') || 'EOX').toUpperCase() === 'ESRI' ? 'ESRI' : 'EOX';
   let isNight = bootParams.has('night') ? bootParams.get('night') === 'true' : false;
   let ambientHour = (function () {
     if (!bootParams.has('hour')) return 12.0;
@@ -1744,6 +1745,7 @@
       },
       render: function (gl, options) {
         if (!threeRenderer || !threeScene || !threeCamera || !map) return;
+        if (isCinemaVisibleNow()) return;
 
         const nowMs = performance.now();
         if (batterySaver30Fps && (nowMs - lastRenderExecMs) < 32) {
@@ -2204,6 +2206,7 @@
   function startFollowCameraLoop() {
     if (followRafId !== null) return;
     lastFollowRafMs = performance.now();
+    let lastHiddenSyncMs = 0;
     function step(nowMs) {
       if (!isFollowActive && !isReplayActive) {
         followRafId = null;
@@ -2212,9 +2215,13 @@
       const dtSec = Math.min(0.1, Math.max(0.008, (nowMs - lastFollowRafMs) / 1000.0));
       lastFollowRafMs = nowMs;
       if (!isUserInteracting && map) {
-        const tgt = getActive3DTrainState();
-        if (tgt) {
-          updateFollowCamera(tgt, dtSec, false);
+        const cinemaHidden = isCinemaVisibleNow();
+        if (!cinemaHidden || (nowMs - lastHiddenSyncMs >= 2500)) {
+          if (cinemaHidden) lastHiddenSyncMs = nowMs;
+          const tgt = getActive3DTrainState();
+          if (tgt) {
+            updateFollowCamera(tgt, dtSec, false);
+          }
         }
       }
       followRafId = window.requestAnimationFrame(step);
@@ -2639,7 +2646,8 @@
     setMapStyle: async function (styleKey, nightFlag) {
       const nextStyleKey = styleKey || currentStyleKey;
       const nextNight = Boolean(nightFlag);
-      if ((isFollowActive || isReplayActive) && followCamMode !== 'MAP') {
+      const styleModeChanged = nextStyleKey !== currentStyleKey;
+      if ((isFollowActive || isReplayActive) && followCamMode !== 'MAP' && styleModeChanged) {
         // Explicit '3D' shows Cinema 3D Ride view; explicit 'Sat' or 'Map' reveals real MapLibre satellite/street map!
         cinemaModeEnabled = (nextStyleKey === 'TERRAIN_3D');
         syncCinemaVisibility();
@@ -2649,7 +2657,6 @@
         pendingNightFlag = nextNight;
         return;
       }
-      const styleModeChanged = nextStyleKey !== currentStyleKey;
       const nightChanged = nextNight !== isNight;
       if (!styleModeChanged && !nightChanged && styleReady) {
         applySkyAndAtmosphere();

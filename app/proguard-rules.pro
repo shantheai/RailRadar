@@ -1,4 +1,5 @@
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,JavascriptInterface
+-keepattributes SourceFile,LineNumberTable
 
 -keepclassmembers class * {
     @kotlinx.serialization.Serializable <fields>;

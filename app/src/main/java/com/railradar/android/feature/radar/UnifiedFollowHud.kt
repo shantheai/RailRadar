@@ -205,7 +205,7 @@ fun UnifiedFollowHud(
   var lightingCycle by remember { mutableStateOf(if (isNight) "NIGHT" else "SUNSET") }
   var isZenMode by remember { mutableStateOf(false) }
   var isCabView by remember { mutableStateOf(false) }
-  var activeRenderStyle by remember(train?.trainNumber, replayLandmark?.id) { mutableStateOf(RealMapStyle.TERRAIN_3D) }
+  val activeRenderStyle = mapStyle
 
   // Keep Rail3DCinema lighting aligned with initial HUD mood on entry
   LaunchedEffect(train?.trainNumber, replayLandmark?.id) {
@@ -428,7 +428,7 @@ fun UnifiedFollowHud(
                 shape = RoundedCornerShape(14.dp),
                 color = p.glassStrong,
                 border = BorderStroke(0.8.dp, p.border),
-                modifier = Modifier.size(44.dp).testTag("follow_hud_photo_thumb"),
+                modifier = Modifier.size(48.dp).testTag("follow_hud_photo_thumb"),
               ) {
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                   if (!thumbLoaded || thumbFailed) {
@@ -466,19 +466,11 @@ fun UnifiedFollowHud(
                 }
                 lightingCycle = nextPreset
                 onSelectLightingPreset(nextPreset)
-                onToggleLighting(
-                  when (nextPreset) {
-                    "DAY" -> LightingMode.DAYLIGHT_ATLAS
-                    "NIGHT" -> LightingMode.NIGHT_CAB
-                    "SUNSET" -> LightingMode.NIGHT_CAB
-                    else -> LightingMode.AUTO_IST
-                  },
-                )
               },
               shape = RoundedCornerShape(14.dp),
               color = p.glassStrong,
               border = BorderStroke(0.8.dp, p.border),
-              modifier = Modifier.size(44.dp).testTag("follow_hud_lighting_toggle"),
+              modifier = Modifier.size(48.dp).testTag("follow_hud_lighting_toggle"),
             ) {
               Box(contentAlignment = Alignment.Center) {
                 Icon(
@@ -496,7 +488,7 @@ fun UnifiedFollowHud(
               shape = RoundedCornerShape(14.dp),
               color = p.glassStrong,
               border = BorderStroke(0.8.dp, p.border),
-              modifier = Modifier.size(44.dp).testTag("follow_hud_zen_button"),
+              modifier = Modifier.size(48.dp).testTag("follow_hud_zen_button"),
             ) {
               Box(contentAlignment = Alignment.Center) {
                 Icon(
@@ -661,62 +653,61 @@ fun UnifiedFollowHud(
             }
 
             // Compact View Switcher: 3D (Cinema) | Sat (Real Satellite) | Map (Real Street)
-            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
-              Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = p.glass,
-                border = BorderStroke(0.8.dp, p.border),
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = p.glass,
+              border = BorderStroke(0.8.dp, p.border),
+            ) {
+              Row(
+                modifier = Modifier.padding(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(1.dp),
               ) {
-                Row(
-                  modifier = Modifier.padding(2.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(1.dp),
-                ) {
-                  listOf(
-                    RealMapStyle.TERRAIN_3D to "3D",
-                    RealMapStyle.SATELLITE_3D to "Sat",
-                    RealMapStyle.STREET_ATLAS to "Map",
-                  ).forEach { (st, shortLabel) ->
-                    val isActive = st == activeRenderStyle
-                    Box(
-                      modifier = Modifier
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(if (isActive) p.accentSoft else Color.Transparent)
-                        .clickable {
-                          activeRenderStyle = st
-                          onSelectMapStyle(st)
-                        }
-                        .padding(horizontal = 9.dp, vertical = 6.dp),
-                      contentAlignment = Alignment.Center,
-                    ) {
-                      Text(
-                        text = shortLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                          fontSize = 10.5.sp,
-                          fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                        ),
-                        color = if (isActive) p.accent else p.fgMuted,
-                      )
-                    }
+                listOf(
+                  RealMapStyle.TERRAIN_3D to "3D",
+                  RealMapStyle.SATELLITE_3D to "Sat",
+                  RealMapStyle.STREET_ATLAS to "Map",
+                ).forEach { (st, shortLabel) ->
+                  val isActive = st == activeRenderStyle
+                  Box(
+                    modifier = Modifier
+                      .minimumInteractiveComponentSize()
+                      .heightIn(min = 48.dp)
+                      .clip(RoundedCornerShape(9.dp))
+                      .background(if (isActive) p.accentSoft else Color.Transparent)
+                      .clickable {
+                        onSelectMapStyle(st)
+                      }
+                      .padding(horizontal = 10.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    Text(
+                      text = shortLabel,
+                      style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.5.sp,
+                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                      ),
+                      color = if (isActive) p.accent else p.fgMuted,
+                    )
                   }
                 }
               }
             }
 
-            // Mini Horn + Sound toggle buttons
+            // Mini Horn + Sound toggle buttons (48dp minimum touch targets)
             Surface(
               onClick = onTriggerHorn,
               shape = CircleShape,
               color = p.glass,
               border = BorderStroke(0.8.dp, p.border),
-              modifier = Modifier.size(34.dp).testTag("follow_hud_horn_button"),
+              modifier = Modifier.size(48.dp).testTag("follow_hud_horn_button"),
             ) {
               Box(contentAlignment = Alignment.Center) {
                 Icon(
                   imageVector = Icons.Outlined.Campaign,
                   contentDescription = "Sound locomotive horn",
                   tint = p.accentAmber,
-                  modifier = Modifier.size(16.dp),
+                  modifier = Modifier.size(18.dp),
                 )
               }
             }
@@ -726,14 +717,14 @@ fun UnifiedFollowHud(
               shape = CircleShape,
               color = if (isSoundMuted) p.glass else p.accentSoft,
               border = BorderStroke(0.8.dp, if (isSoundMuted) p.border else p.accent.copy(alpha = 0.65f)),
-              modifier = Modifier.size(34.dp).testTag("follow_hud_sound_toggle"),
+              modifier = Modifier.size(48.dp).testTag("follow_hud_sound_toggle"),
             ) {
               Box(contentAlignment = Alignment.Center) {
                 Icon(
                   imageVector = if (isSoundMuted) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp,
                   contentDescription = if (isSoundMuted) "Unmute 3D soundscape" else "Mute 3D soundscape",
                   tint = if (isSoundMuted) p.fgSubtle else p.accent,
-                  modifier = Modifier.size(16.dp),
+                  modifier = Modifier.size(18.dp),
                 )
               }
             }
@@ -910,6 +901,7 @@ fun UnifiedFollowHud(
                   val speedDisplay = when {
                     routeScrubberRatio != null -> "${(routeScrubberRatio * 100).toInt()}%"
                     train.isNotRunning || isArrived -> "0"
+                    train.hasReportedSpeed -> "${train.speedKmh}"
                     else -> "≈${train.speedKmh}"
                   }
                   val speedUnit = when {
@@ -983,7 +975,7 @@ fun UnifiedFollowHud(
                       },
                       shape = CircleShape,
                       color = Color(0xFF2563EB),
-                      modifier = Modifier.size(42.dp).testTag("follow_play_pause_button"),
+                      modifier = Modifier.size(48.dp).testTag("follow_play_pause_button"),
                     ) {
                       Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -1005,7 +997,7 @@ fun UnifiedFollowHud(
                       },
                       shape = RoundedCornerShape(10.dp),
                       color = Color.Transparent,
-                      modifier = Modifier.heightIn(min = 38.dp).testTag("follow_speed_multiplier_button"),
+                      modifier = Modifier.heightIn(min = 48.dp).testTag("follow_speed_multiplier_button"),
                     ) {
                       Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
                         Text(
@@ -1243,18 +1235,23 @@ private fun CabWindshieldOverlay(
   modifier: Modifier = Modifier,
 ) {
   val isRaining = rainIntensity > 0.15f
+  val reducedMotion = com.railradar.android.core.designsystem.LocalReducedMotion.current
   val wipeDurationMs = if (rainIntensity > 0.6f) 780 else 1150
-  val transition = rememberInfiniteTransition(label = "cab_wipers")
-  val sweepPhase by transition.animateFloat(
-    initialValue = 0f,
-    targetValue = 1f,
-    animationSpec = infiniteRepeatable(
-      animation = tween(durationMillis = wipeDurationMs, easing = LinearEasing),
-      repeatMode = RepeatMode.Reverse,
-    ),
-    label = "wiper_sweep",
-  )
-  val activePhase = if (isRaining) sweepPhase else 0.08f
+  val activePhase = if (isRaining && !reducedMotion) {
+    val transition = rememberInfiniteTransition(label = "cab_wipers")
+    val sweepPhase by transition.animateFloat(
+      initialValue = 0f,
+      targetValue = 1f,
+      animationSpec = infiniteRepeatable(
+        animation = tween(durationMillis = wipeDurationMs, easing = LinearEasing),
+        repeatMode = RepeatMode.Reverse,
+      ),
+      label = "wiper_sweep",
+    )
+    sweepPhase
+  } else {
+    0.08f
+  }
 
   Canvas(modifier = modifier) {
     val w = size.width

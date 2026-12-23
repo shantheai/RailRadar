@@ -25,16 +25,27 @@ class NetworkMonitor(context: Context) {
       }
 
       override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-        trySend(networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
+        trySend(hasValidatedInternet(networkCapabilities))
       }
     }
-    connectivityManager.registerDefaultNetworkCallback(callback)
-    awaitClose { connectivityManager.unregisterNetworkCallback(callback) }
+    val registered = runCatching {
+      connectivityManager.registerDefaultNetworkCallback(callback)
+    }.isSuccess
+    awaitClose {
+      if (registered) {
+        runCatching { connectivityManager.unregisterNetworkCallback(callback) }
+      }
+    }
   }.distinctUntilChanged()
 
   fun checkCurrentlyOnline(): Boolean {
     val active = connectivityManager.activeNetwork ?: return false
     val caps = connectivityManager.getNetworkCapabilities(active) ?: return false
-    return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    return hasValidatedInternet(caps)
+  }
+
+  private fun hasValidatedInternet(caps: NetworkCapabilities): Boolean {
+    return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+      caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
   }
 }

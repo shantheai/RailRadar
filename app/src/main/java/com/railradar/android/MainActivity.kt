@@ -356,6 +356,7 @@ private fun RadarMapHost(
     showPassportOverlay = radarState.showPassportOverlay,
     showDelayOverlay = radarState.showDelayOverlay,
     isActiveSurface = isRadarActive,
+    isCinemaActive = radarState.is3DSceneActive && radarState.mapStyle == com.railradar.android.domain.model.RealMapStyle.TERRAIN_3D,
     controller = mapController,
     onTrainSelected = { trainNo ->
       radarViewModel.selectTrain(trainNo, lockFollow = true, enter3D = true)

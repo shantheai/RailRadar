@@ -33,7 +33,9 @@ class JourneyForegroundService : Service() {
   private var trackingJob: Job? = null
   private var geofenceMonitorJob: Job? = null
   private var stopJob: Job? = null
-  private val triggeredAlarmIds = HashSet<Long>()
+  private val triggeredAlarmIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+  @Volatile private var latestGpsSpeedKmh: Int? = null
+  @Volatile private var latestGpsSpeedAtMillis: Long = 0L
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -155,14 +157,18 @@ class JourneyForegroundService : Service() {
         .collectLatest { trains ->
           val match = trains.firstOrNull { it.trainNumber == trainNumber } ?: return@collectLatest
           val nextStation = destCode.ifBlank { match.nextStationCode }
+          val gpsFresh = latestGpsSpeedKmh != null &&
+            (System.currentTimeMillis() - latestGpsSpeedAtMillis) <= 15_000L
+          val displaySpeed = if (gpsFresh) latestGpsSpeedKmh ?: match.speedKmh else match.speedKmh
           if (scheduler.hasNotificationPermission()) {
             val updated = buildNotification(
               trainNo = match.trainNumber,
-              speedKmh = match.speedKmh,
+              speedKmh = displaySpeed,
               delayMin = match.delayMinutes,
               nextStation = nextStation,
               platform = match.platformNumber ?: "—",
               isLivePlatform = match.isLiveApiFeed,
+              isGpsSpeed = gpsFresh,
             )
             val nm = ContextCompat.getSystemService(
               this@JourneyForegroundService,
@@ -175,7 +181,7 @@ class JourneyForegroundService : Service() {
             context = this@JourneyForegroundService,
             trainNumber = match.trainNumber,
             trainName = match.trainName,
-            speedKmh = match.speedKmh,
+            speedKmh = displaySpeed,
             delayMinutes = match.delayMinutes,
             nextStation = match.nextStationCode,
             platformNumber = match.platformNumber ?: "-",
@@ -189,6 +195,10 @@ class JourneyForegroundService : Service() {
       app.container.gpsTracker.observeLocationTelemetry(emptyList())
         .sample(5_000L)
         .collectLatest { sample ->
+          if (sample.isTracking && sample.latitude != null) {
+            latestGpsSpeedKmh = sample.speedKmh
+            latestGpsSpeedAtMillis = System.currentTimeMillis()
+          }
           val lat = sample.latitude ?: return@collectLatest
           val lon = sample.longitude ?: return@collectLatest
           val activeAlarms = app.container.passportRepository.getActiveAlarms()
@@ -233,6 +243,7 @@ class JourneyForegroundService : Service() {
     nextStation: String,
     platform: String,
     isLivePlatform: Boolean = false,
+    isGpsSpeed: Boolean = false,
   ): android.app.Notification {
     val delayText = if (delayMin <= 4) "On time" else "+$delayMin min"
     val pfLabel = when {
@@ -256,10 +267,15 @@ class JourneyForegroundService : Service() {
     )
     val fineGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
       PackageManager.PERMISSION_GRANTED
-    val approxSuffix = if (fineGranted) "" else " · Approx GPS"
+    val speedSourceSuffix = when {
+      isGpsSpeed && fineGranted -> " (GPS)"
+      isGpsSpeed -> " (Approx GPS)"
+      else -> ""
+    }
+    val approxSuffix = if (fineGranted || isGpsSpeed) "" else " · Approx GPS"
     return NotificationCompat.Builder(this, DestinationAlarmScheduler.JOURNEY_CHANNEL_ID)
       .setSmallIcon(R.drawable.ic_launcher_foreground)
-      .setContentTitle("Train $trainNo · $speedKmh km/h · $delayText")
+      .setContentTitle("Train $trainNo · $speedKmh km/h$speedSourceSuffix · $delayText")
       .setContentText("Next: $nextStation · $pfLabel$approxSuffix")
       .setOngoing(true)
       .setOnlyAlertOnce(true)

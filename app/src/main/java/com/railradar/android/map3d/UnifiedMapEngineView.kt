@@ -11,6 +11,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
+import android.content.Intent
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -136,8 +137,9 @@ fun UnifiedMapEngineView(
   onUserPanStarted: () -> Unit,
   onEngineError: (String) -> Unit = {},
   attributionBottomOffsetPx: Int = 96,
-  satelliteProvider: String = "ESRI",
+  satelliteProvider: String = "EOX",
   batterySaver30Fps: Boolean = false,
+  isCinemaActive: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -145,6 +147,7 @@ fun UnifiedMapEngineView(
   val isInspection = LocalInspectionMode.current
   var mapReady by remember { mutableStateOf(false) }
   var webViewEpoch by remember { mutableIntStateOf(0) }
+  var renderCrashRetries by remember { mutableIntStateOf(0) }
   val sentFullTrainSnapshot = remember(webViewEpoch) { mutableStateOf(false) }
   val lastSentTrainSignatures = remember(webViewEpoch) { mutableStateOf<Map<String, String>>(emptyMap()) }
   val lastSentSelectedTrain = remember(webViewEpoch) { mutableStateOf<String?>(null) }
@@ -190,6 +193,22 @@ fun UnifiedMapEngineView(
       }
 
       webViewClient = object : WebViewClient() {
+        override fun shouldOverrideUrlLoading(
+          view: WebView,
+          request: WebResourceRequest,
+        ): Boolean {
+          val uri = request.url ?: return true
+          if (uri.scheme.equals("https", ignoreCase = true) && uri.host.equals(VIRTUAL_ASSET_HOST, ignoreCase = true)) {
+            return false
+          }
+          if (uri.scheme.equals("https", ignoreCase = true) || uri.scheme.equals("http", ignoreCase = true)) {
+            runCatching {
+              context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+          }
+          return true
+        }
+
         override fun shouldInterceptRequest(
           view: WebView,
           request: WebResourceRequest,
@@ -215,12 +234,17 @@ fun UnifiedMapEngineView(
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-          Log.e("RailMapEngine", "WebView renderer gone (didCrash=${detail.didCrash()})")
+          Log.e("RailMapEngine", "WebView renderer gone (didCrash=${detail.didCrash()}, retries=$renderCrashRetries)")
           view.post {
             mapReady = false
             controller.detachIf(view)
-            webViewEpoch += 1
-            currentOnEngineError("Map renderer restarted")
+            if (renderCrashRetries < 2) {
+              renderCrashRetries += 1
+              webViewEpoch += 1
+              currentOnEngineError("Map renderer restarted")
+            } else {
+              currentOnEngineError("Map renderer stopped after repeated crashes. Restart app to retry.")
+            }
           }
           return true
         }
@@ -262,7 +286,6 @@ fun UnifiedMapEngineView(
           fun onPassingPlace(placeName: String, waterName: String) {
             val safePlace = MapBridgeInputValidator.sanitizeText(placeName, maxLength = 64)
             val safeWater = MapBridgeInputValidator.sanitizeText(waterName, maxLength = 64)
-            if (safePlace.isEmpty() && safeWater.isEmpty()) return
             post { currentOnPassingPlace(PassingPlaceInfo(safePlace, safeWater)) }
           }
 
@@ -280,7 +303,7 @@ fun UnifiedMapEngineView(
         "RailMapBridge",
       )
 
-      val bootSat = if (satelliteProvider.equals("EOX", ignoreCase = true)) "EOX" else "ESRI"
+      val bootSat = if (satelliteProvider.equals("ESRI", ignoreCase = true)) "ESRI" else "EOX"
       val bootUrl = "$MAP_ENGINE_URL?style=${android.net.Uri.encode(currentMapStyle.jsKey)}&night=$currentIsNight&online=$currentIsOnline&hour=$currentAmbientHour&attribBottom=$attributionBottomOffsetPx&satProvider=$bootSat"
       post { loadUrl(bootUrl) }
     }
@@ -399,8 +422,10 @@ fun UnifiedMapEngineView(
 
   // P-1 / P0-1.3: Stream initial full GeoJSON once, then compact per-train coordinate delta arrays
   // using an immutable signature map snapshot to prevent ConcurrentModificationException across frames.
-  LaunchedEffect(mapReady, trains, selectedTrainNumber, webViewEpoch) {
-    if (!mapReady) return@LaunchedEffect
+  // M-07: Pause full-fleet GeoJSON delta IPC pushes while off-tab or while Cinema 3D covers the map.
+  LaunchedEffect(mapReady, trains, selectedTrainNumber, webViewEpoch, isActiveSurface, isCinemaActive) {
+    if (!mapReady || !isActiveSurface) return@LaunchedEffect
+    if (isCinemaActive && sentFullTrainSnapshot.value) return@LaunchedEffect
     val previousSigs = lastSentTrainSignatures.value
     val countChanged = trains.size != previousSigs.size
     // V-3: Detect size-neutral roster swaps so removed trains never stay pinned as ghost markers

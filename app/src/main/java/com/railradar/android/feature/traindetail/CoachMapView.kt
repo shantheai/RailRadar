@@ -63,7 +63,7 @@ fun CoachMapView(
   selectedCoachLayout: CoachLayout?,
   highlightedPnrCoach: String? = null,
   highlightedPnrBerth: Int? = null,
-  platformSideLabel: String = "Platform Left",
+  platformSideLabel: String = "",
   onCoachClick: (CoachPosition) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -142,7 +142,7 @@ fun CoachMapView(
           color = MaterialTheme.colorScheme.primary,
         )
         Text(
-          text = "$platformSideLabel · Direction of travel",
+          text = if (platformSideLabel.isNotBlank()) "$platformSideLabel · Direction of travel" else "Direction of travel",
           style = MaterialTheme.typography.labelSmall,
           color = ext.onSurfaceMuted,
         )
@@ -254,7 +254,11 @@ fun CoachMapView(
           val selectedPos = coaches.firstOrNull { it.coachCode.equals(selectedCoachLayout.coachCode, ignoreCase = true) }?.positionIndex ?: 0
           val distMeters = selectedPos * 22
           Text(
-            text = "${selectedCoachLayout.rakeDesign} · ~$distMeters m from loco · $platformSideLabel",
+            text = if (platformSideLabel.isNotBlank()) {
+              "${selectedCoachLayout.rakeDesign} · ~$distMeters m from loco · $platformSideLabel"
+            } else {
+              "${selectedCoachLayout.rakeDesign} · ~$distMeters m from loco"
+            },
             style = MaterialTheme.typography.bodySmall,
             color = ext.onSurfaceMuted,
           )

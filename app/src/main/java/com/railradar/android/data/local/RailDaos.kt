@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 data class TrainBoardRow(
@@ -16,6 +17,23 @@ data class TrainBoardRow(
   val haltsJson: String,
   val coachesJson: String,
   val exceptionType: String,
+)
+
+data class StationBoardJoinRow(
+  val trainNumber: String,
+  val trainName: String,
+  val rakeType: String,
+  val originCode: String,
+  val destinationCode: String,
+  val exceptionType: String,
+  val coachesJson: String,
+  val haltSeq: Int,
+  val maxHaltSeq: Int,
+  val scheduledArrival: String,
+  val scheduledDeparture: String,
+  val expectedDelayMinutes: Int,
+  val platformNumber: String,
+  val dayOffset: Int,
 )
 
 @Dao
@@ -65,6 +83,69 @@ interface TrainDao {
 
   @Query("DELETE FROM rail_search_fts")
   suspend fun clearFtsEntries()
+
+  @Query("SELECT COUNT(*) FROM train_halts")
+  suspend fun countHalts(): Int
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertTrainHalts(halts: List<TrainHaltEntity>)
+
+  @Query("DELETE FROM train_halts")
+  suspend fun clearTrainHalts()
+
+  @Transaction
+  suspend fun replaceCatalog(
+    trains: List<TrainEntity>,
+    stations: List<StationEntity>,
+    halts: List<TrainHaltEntity>,
+    ftsEntries: List<RailSearchFtsEntity>,
+  ) {
+    clearTrainHalts()
+    clearTrains()
+    clearStations()
+    clearFtsEntries()
+    trains.chunked(500).forEach { insertTrains(it) }
+    stations.chunked(500).forEach { insertStations(it) }
+    halts.chunked(500).forEach { insertTrainHalts(it) }
+    ftsEntries.chunked(500).forEach { insertFtsEntries(it) }
+  }
+
+  @Query(
+    """
+    SELECT t.trainNumber, t.trainName, t.rakeType, t.originCode, t.destinationCode,
+           t.exceptionType, t.coachesJson, h.haltSeq,
+           (SELECT MAX(h2.haltSeq) FROM train_halts h2 WHERE h2.trainNumber = t.trainNumber) AS maxHaltSeq,
+           h.scheduledArrival, h.scheduledDeparture, h.expectedDelayMinutes,
+           h.platformNumber, h.dayOffset
+    FROM train_halts h
+    INNER JOIN trains t ON t.trainNumber = h.trainNumber
+    WHERE h.stationCode = :stationCode
+    ORDER BY t.trainNumber ASC
+    """
+  )
+  suspend fun getBoardRowsForStation(stationCode: String): List<StationBoardJoinRow>
+
+  @Query(
+    """
+    SELECT t.trainNumber, t.trainName, t.rakeType, t.originCode, t.destinationCode,
+           t.initialProgressRatio, t.haltsJson, t.coachesJson, t.exceptionType
+    FROM train_halts h
+    INNER JOIN trains t ON t.trainNumber = h.trainNumber
+    WHERE h.stationCode = :stationCode
+    GROUP BY t.trainNumber
+    ORDER BY t.trainNumber ASC
+    """
+  )
+  suspend fun getTrainsServingStation(stationCode: String): List<TrainBoardRow>
+
+  @Query(
+    """
+    SELECT * FROM train_halts
+    WHERE trainNumber IN (:trainNumbers)
+    ORDER BY trainNumber ASC, haltSeq ASC
+    """
+  )
+  suspend fun getHaltsForTrainNumbers(trainNumbers: List<String>): List<TrainHaltEntity>
 
   @Query(
     """

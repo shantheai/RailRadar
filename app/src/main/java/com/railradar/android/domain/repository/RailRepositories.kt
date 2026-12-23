@@ -33,7 +33,7 @@ data class UserPreferencesState(
   val showRegionalNames: Boolean = true,
   val activeJourneyTrainNumber: String = "",
   val activeJourneyDestinationCode: String = "",
-  val satelliteProvider: String = "ESRI", // "ESRI" (high-res real satellite) | "EOX" (CC BY 4.0)
+  val satelliteProvider: String = "EOX", // "EOX" (CC BY 4.0 default) | "ESRI" (dev/licensed)
   val customApiKeyVersion: Long = 0L,
 )
 
@@ -76,6 +76,7 @@ interface StationRepository {
     arrEndMin: Int,
   ): List<OvernightDestination>
   suspend fun lookupPnr(pnrNumber: String): Result<PnrRecord>
+  suspend fun deletePnr(pnrNumber: String)
   suspend fun getSavedPnrs(): Flow<List<PnrRecord>>
   suspend fun getDailyMysteryChallenge(): MysteryStationChallenge
   suspend fun submitMysteryGuess(dateKey: String, guessedCode: String): MysteryStationChallenge

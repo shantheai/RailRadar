@@ -59,6 +59,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -133,7 +134,8 @@ class RadarViewModel(
     } else {
       filtered
     }
-  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+  }.flowOn(Dispatchers.Default)
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
 
   init {
     loadCorridorsAndRoutes()
@@ -293,6 +295,11 @@ class RadarViewModel(
       ) { filter, scrubHour, minSpd, movingOnly ->
         StreamFilterBundle(filter, scrubHour, minSpd, movingOnly)
       }
+      var lastHeavySummaryMs = 0L
+      var cachedHighlights: List<com.railradar.android.domain.model.OnTheMoveHighlight> = emptyList()
+      var cachedNearMe: NearMeSummary? = null
+      var lastNearMePoint: GeoPoint? = null
+      var lastNearMeRadius: Int = -1
       combine(
         container.trainRepository.observeLiveTrains().sample(500L),
         container.trainRepository.observeDataSourceMode(),
@@ -304,7 +311,15 @@ class RadarViewModel(
       }.combine(filterFlow) { bundle, filterBundle ->
         bundle to filterBundle
       }.combine(container.networkMonitor.isOnline) { (bundle, fb), online ->
-        val (filtered, enrichedAll, delayMap, nearMe) = withContext(Dispatchers.Default) {
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val curUserPt = lastUserPoint
+        val curRadius = _uiState.value.nearMeRadiusKm
+        val curSelectedNo = _uiState.value.selectedTrainNumber
+        val needHeavyRefresh = (nowMs - lastHeavySummaryMs >= 12_000L) ||
+          cachedHighlights.isEmpty() ||
+          curUserPt != lastNearMePoint ||
+          curRadius != lastNearMeRadius
+        val computed = withContext(Dispatchers.Default) {
           val shiftedAll = applyTimeScrub(bundle.allTrains, fb.scrubHour)
           val f = applyRadarFilter(shiftedAll, fb.filter, fb.minSpd, fb.movingOnly)
           val dMap = HashMap<String, Int>(bundle.stations.size)
@@ -317,36 +332,51 @@ class RadarViewModel(
           delayBuckets.forEach { (code, vals) ->
             dMap[code] = vals.average().toInt()
           }
-          val nm = lastUserPoint?.let { pt ->
-            buildNearMeSummary(pt, _uiState.value.nearMeRadiusKm, bundle.stations, shiftedAll)
+          val nm = if (needHeavyRefresh) {
+            curUserPt?.let { pt ->
+              buildNearMeSummary(pt, curRadius, bundle.stations, shiftedAll)
+            }
+          } else {
+            cachedNearMe
           }
-          Quadruple(f, shiftedAll, dMap, nm)
+          val hl = if (needHeavyRefresh) {
+            RailwayStoriesAndArchive.buildOnTheMoveHighlights(shiftedAll, bundle.stations)
+          } else {
+            cachedHighlights
+          }
+          val crossing = curSelectedNo?.let { selectedNo ->
+            computeCrossingAlert(selectedNo, shiftedAll)
+          }
+          Triple(Triple(f, shiftedAll, dMap), Triple(nm, hl, crossing), needHeavyRefresh)
         }
-        val highlights = withContext(Dispatchers.Default) {
-          RailwayStoriesAndArchive.buildOnTheMoveHighlights(enrichedAll, bundle.stations)
+        val (f, shiftedAll, dMap) = computed.first
+        val (nm, hl, crossing) = computed.second
+        if (computed.third) {
+          lastHeavySummaryMs = nowMs
+          cachedHighlights = hl
+          cachedNearMe = nm
+          lastNearMePoint = curUserPt
+          lastNearMeRadius = curRadius
         }
 
         _uiState.update { current ->
           val updatedDetail = current.selectedTrainDetail?.let { detail ->
-            val liveTrain = enrichedAll.firstOrNull { it.trainNumber == detail.trainNumber }
+            val liveTrain = shiftedAll.firstOrNull { it.trainNumber == detail.trainNumber }
             if (liveTrain != null) recomputeDynamicHalts(detail, liveTrain) else detail
-          }
-          val crossing = current.selectedTrainNumber?.let { selectedNo ->
-            computeCrossingAlert(selectedNo, enrichedAll)
           }
 
           current.copy(
-            trains = filtered,
-            allTrains = enrichedAll,
-            onTheMoveHighlights = highlights,
+            trains = f,
+            allTrains = shiftedAll,
+            onTheMoveHighlights = hl,
             stations = bundle.stations,
-            stationDelays = delayMap,
+            stationDelays = dMap,
             selectedFilter = selectedFilter.value,
             minSpeedFilterKmh = minSpeedFilterFlow.value,
             movingOnlyFilter = movingOnlyFilterFlow.value,
             selectedTrainDetail = updatedDetail,
             crossingAlert = crossing,
-            nearMeSummary = nearMe,
+            nearMeSummary = nm,
             dataSourceMode = bundle.mode,
             lastTelemetryError = bundle.telemetryError,
             isOnline = online,
@@ -911,31 +941,34 @@ class RadarViewModel(
    * Long-press "Trackside Spotter" answering: Which train is passing now, just passed, or approaching?
    */
   fun onMapLongPressed(point: GeoPoint) {
-    val trains = _uiState.value.allTrains.filter { !it.isNotRunning }
-    val candidates = trains.mapNotNull { tr ->
-      val distKm = Haversine.distanceMeters(point.latitude, point.longitude, tr.latitude, tr.longitude) / 1000.0
-      if (distKm > 45.0) return@mapNotNull null
-      // Vector from train to pressed point
-      val dLat = point.latitude - tr.latitude
-      val dLon = (point.longitude - tr.longitude) * cos(Math.toRadians(point.latitude))
-      val hRad = Math.toRadians(tr.bearingDegrees.toDouble())
-      val forwardDot = (dLat * cos(hRad)) + (dLon * kotlin.math.sin(hRad))
-      Triple(tr, distKm, forwardDot)
-    }.sortedBy { it.second }
+    val trainsSnapshot = _uiState.value.allTrains
+    viewModelScope.launch(Dispatchers.Default) {
+      val trains = trainsSnapshot.filter { !it.isNotRunning }
+      val candidates = trains.mapNotNull { tr ->
+        val distKm = Haversine.distanceMeters(point.latitude, point.longitude, tr.latitude, tr.longitude) / 1000.0
+        if (distKm > 45.0) return@mapNotNull null
+        // Vector from train to pressed point
+        val dLat = point.latitude - tr.latitude
+        val dLon = (point.longitude - tr.longitude) * cos(Math.toRadians(point.latitude))
+        val hRad = Math.toRadians(tr.bearingDegrees.toDouble())
+        val forwardDot = (dLat * cos(hRad)) + (dLon * kotlin.math.sin(hRad))
+        Triple(tr, distKm, forwardDot)
+      }.sortedBy { it.second }
 
-    val passingNow = candidates.filter { it.second <= 4.5 }.map { it.first }.take(4)
-    val approaching = candidates.filter { it.second > 4.5 && it.third >= 0.0 }.map { it.first }.take(5)
-    val justPassed = candidates.filter { it.second > 4.5 && it.third < 0.0 }.map { it.first }.take(5)
+      val passingNow = candidates.filter { it.second <= 4.5 }.map { it.first }.take(4)
+      val approaching = candidates.filter { it.second > 4.5 && it.third >= 0.0 }.map { it.first }.take(5)
+      val justPassed = candidates.filter { it.second > 4.5 && it.third < 0.0 }.map { it.first }.take(5)
 
-    _uiState.update {
-      it.copy(
-        tracksideSpotter = TracksideSpotterSummary(
-          point = point,
-          passingNow = passingNow,
-          justPassed = justPassed,
-          approachingNext = approaching,
-        ),
-      )
+      _uiState.update {
+        it.copy(
+          tracksideSpotter = TracksideSpotterSummary(
+            point = point,
+            passingNow = passingNow,
+            justPassed = justPassed,
+            approachingNext = approaching,
+          ),
+        )
+      }
     }
   }
 
@@ -1218,26 +1251,28 @@ class RadarViewModel(
     viewModelScope.launch(Dispatchers.IO) {
       val result = runCatching {
         val snap = _uiState.value
-        val root = org.json.JSONObject()
-        root.put("app", "RailRadar")
-        root.put("stationCount", snap.stations.size)
-        root.put("trainCount", snap.allTrains.size)
-        val stArr = org.json.JSONArray()
-        snap.stations.forEach { st ->
-          stArr.put(
-            org.json.JSONObject()
-              .put("code", st.code)
-              .put("name", st.name)
-              .put("regionalName", st.regionalName)
-              .put("zone", st.zone)
-              .put("lat", st.latitude)
-              .put("lon", st.longitude),
-          )
-        }
-        root.put("stations", stArr)
         val dir = java.io.File(appContext.cacheDir, "shared").apply { mkdirs() }
         val file = java.io.File(dir, "railradar_open_data.json")
-        file.writeText(root.toString(2))
+        android.util.JsonWriter(java.io.BufferedWriter(java.io.FileWriter(file))).use { writer ->
+          writer.setIndent("  ")
+          writer.beginObject()
+          writer.name("app").value("RailRadar")
+          writer.name("stationCount").value(snap.stations.size.toLong())
+          writer.name("trainCount").value(snap.allTrains.size.toLong())
+          writer.name("stations").beginArray()
+          snap.stations.forEach { st ->
+            writer.beginObject()
+            writer.name("code").value(st.code)
+            writer.name("name").value(st.name)
+            writer.name("regionalName").value(st.regionalName)
+            writer.name("zone").value(st.zone)
+            writer.name("lat").value(st.latitude)
+            writer.name("lon").value(st.longitude)
+            writer.endObject()
+          }
+          writer.endArray()
+          writer.endObject()
+        }
         val uri = androidx.core.content.FileProvider.getUriForFile(
           appContext,
           "${appContext.packageName}.fileprovider",

@@ -411,6 +411,7 @@ fun TelemetrySettingsBottomSheet(
   onToggleBatterySaver: (Boolean) -> Unit,
   onToggleRegionalNames: (Boolean) -> Unit,
   onExportOpenData: () -> Unit = {},
+  onOpenCredits: () -> Unit = {},
   onSaveApi: (String, String) -> Unit,
   onSyncNow: () -> Unit,
   onDismiss: () -> Unit,
@@ -566,6 +567,16 @@ fun TelemetrySettingsBottomSheet(
         Text("Export open-data station catalog (JSON)")
       }
 
+      OutlinedButton(
+        onClick = onOpenCredits,
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(min = 48.dp)
+          .testTag("open_credits_button"),
+      ) {
+        Text("Data credits, licenses & disclaimer")
+      }
+
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -600,9 +611,10 @@ fun OsmCreditsDialog(onDismiss: () -> Unit) {
     text = {
       Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
         Text(
-          "Railway network & timetables: 5,100+ real Indian Railways trains and 8,500+ stations from MIT-licensed open dataset (prasenjit-27/Indian-Railway-Data) + curated OSM-verified corridors. Synchronized live to Indian Standard Time (IST).\n\n" +
+          "Independent App Disclaimer: RailRadar is an independent rail enthusiast application and is NOT affiliated with, endorsed by, or officially connected to Indian Railways, CRIS, or IRCTC.\n\n" +
+            "Railway network & timetables: 5,100+ real Indian Railways trains and 8,500+ stations from MIT-licensed open dataset (prasenjit-27/Indian-Railway-Data) + curated OSM-verified corridors. Synchronized live to Indian Standard Time (IST).\n\n" +
             "Vector tiles & railway geometry: © OpenStreetMap contributors (ODbL) and OpenFreeMap.\n\n" +
-            "High-resolution Satellite imagery: Tiles © Esri, Maxar, Earthstar Geographics. Alternate Satellite layer: Sentinel-2 cloudless – https://s2maps.eu by EOX IT Services GmbH (CC BY 4.0, Copernicus Sentinel 2025).\n\n" +
+            "High-resolution Satellite imagery: Sentinel-2 cloudless – https://s2maps.eu by EOX IT Services GmbH (CC BY 4.0, Copernicus Sentinel 2025). Alternate Satellite layer: Tiles © Esri, Maxar, Earthstar Geographics (development testing only).\n\n" +
             "Elevation relief DEM (Terrain 3D): AWS Terrain Tiles (Mapzen/Terrarium) with flat fallback.\n\n" +
             "Live weather: Open-Meteo (CC BY 4.0, 5-min refresh). Photos: Wikimedia Commons (CC BY-SA / Public Domain). Optional live GPS/delay sync supports RailRadar API (https://api.railradar.in/v1) or any HTTPS JSON feed. 3D rolling stock rendered procedurally on device.",
         )

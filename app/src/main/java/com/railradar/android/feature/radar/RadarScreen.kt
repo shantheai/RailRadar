@@ -306,6 +306,11 @@ fun RadarScreen(
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
                 )
+                val verifiedLiveCount = remember(state.trains) {
+                  state.trains.count { it.isStrictlyLive }
+                }
+                val isTrulyLive = state.dataSourceMode == com.railradar.android.domain.model.DataSourceMode.LIVE_API_CONNECTED &&
+                  verifiedLiveCount > 0
                 Row(
                   verticalAlignment = Alignment.CenterVertically,
                   horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -314,11 +319,15 @@ fun RadarScreen(
                     modifier = Modifier
                       .size(6.dp)
                       .clip(CircleShape)
-                      .background(ext.statusOnTime),
+                      .background(if (isTrulyLive) ext.statusOnTime else MaterialTheme.colorScheme.primary),
                   )
                   Text(
                     text = if (state.selectedFilter == RadarFilter.ALL) {
-                      String.format(Locale.US, "%,d live", state.trains.size)
+                      if (isTrulyLive) {
+                        String.format(Locale.US, "%,d live", verifiedLiveCount)
+                      } else {
+                        String.format(Locale.US, "%,d · Est", state.trains.size)
+                      }
                     } else {
                       String.format(Locale.US, "%,d · %s", state.trains.size, state.selectedFilter.label)
                     },
@@ -1416,6 +1425,10 @@ fun RadarScreen(
       onToggleBatterySaver = viewModel::setBatterySaver30Fps,
       onToggleRegionalNames = viewModel::setShowRegionalNames,
       onExportOpenData = { viewModel.exportOpenDataJson(context) },
+      onOpenCredits = {
+        viewModel.openSettings(false)
+        showCreditsDialog = true
+      },
       onSaveApi = viewModel::saveCustomApi,
       onSyncNow = viewModel::syncCacheNow,
       onDismiss = { viewModel.openSettings(false) },
