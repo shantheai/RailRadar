@@ -16,7 +16,7 @@ A pan-India live railway radar and 3D corridor viewer built with Kotlin, Jetpack
 | Asset | Version / Origin | SHA-256 |
 | :--- | :--- | :--- |
 | `mapengine/maplibre-gl.js` | MapLibre GL JS `v5.2.0` (3-Clause BSD) | `2670be9f8f920ce4d2d7cead9c05e1e7972c97a961eff81022b8f60b342b20b9` |
-| `mapengine/maplibre-gl.css` | MapLibre GL JS `v5.2.0` | `792ac997dcf6ae4c... (see file)` |
+| `mapengine/maplibre-gl.css` | MapLibre GL JS `v5.2.0` | `792ac997dcf6ae6f643eb4e2dee4630c85e7056526bd8fb85ffe83c67d6c41b4` |
 | `mapengine/three.min.js` | Three.js legacy UMD build (r150–r159; MIT) | `170c6789f43217c96b3170f4b42fafe135de7f7cd48497a4218f9757ee1d49fa` |
 | `mapengine/styles/liberty_fallback.json` | Pinned OpenMapTiles fallback snapshot | Regenerate intentionally alongside style updates |
 

@@ -13,7 +13,7 @@ Government source · **Roadmap** = designed, needs external dependency.
 | :--- | :---: | :---: | :---: | :--- |
 | Live train tracking on map | GPS crowdsourced | 2,413 trains | Have (5,177+ trains) | Radar tab, unified WebGL2 engine; crowd GPS via OnBoardGpsTracker + telemetry feed |
 | Official realtime run status | Proprietary API | OSM+board data | **Official (NTES)** | `NtesRepositoryImpl.getActiveRunStatus` → `ShowFullRunJson`; wired into Explore "Trains Between" results |
-| Live station board w/ delays & platforms | Yes | Yes (busy stations) | Have + **Official (NTES)** | Stations tab; NTES `TrainsAtStationJson` board toggle (patch) renders LIVE rows through the same `StationBoardEntry` UI |
+| Live station board w/ delays & platforms | Yes | Yes (busy stations) | Have + **Official (NTES)** | Stations tab; NTES `TrainsAtStationJson` board toggle (patch `0002`) renders LIVE rows through the same `StationBoardEntry` UI |
 | Trains between stations | Yes | Via map search | **Official (NTES)** | Explore → "Trains Between" section (`TrainsBetweenSection.kt`), direct `TrainBtwStnJson` search |
 | Timetables, halts, coach order | 13,000 trains | Yes | Have (5,177+ synced) | Room catalog + TrainDetailSheet; NTES `GetTrainSchedule` available through the same client |
 | Coach position (per-run) | Yes | Yes | Have + **Official (NTES)** | CoachMapView renders vector rake; NTES ships per-stop `departureCoachPosition` for this run |
@@ -42,16 +42,16 @@ NTES mobile API (CRIS)                        RailRadar
 enquiry.indianrail.gov.in
   /crisns/AppServAnd
         ▲   POST {"jsonIn": md5#AES}          NtesClient (Ktor/OkHttp)
-        └──────────────────────────── NtesWire (AES-128-CBC + MD5 sig)
+        └──────────────────────────────────── NtesWire (AES-128-CBC + MD5 sig)
                                               NtesParsers (pure parsers, fixture-tested)
                                                       │
-                        ┌───────────────────────────┤
+                        ┌─────────────────────────────┤
                  NtesRepositoryImpl ── TTL cache ── offline guard
-                        │                           │
-        ┌───────────────┼────────────────┐          │
+                        │                             │
+        ┌───────────────┼────────────────┐            │
   Explore: Trains   Stations: board   TrainDetail:  │
   Between (PR)      toggle (patch)    live strip    │
-                    (patch)           (patch)       │
+                    (patch 0002)      (patch 0003)  │
 ```
 
 - **Respectful polling**: live status 20s, board 45s, trains-between 10min,
@@ -83,6 +83,6 @@ enquiry.indianrail.gov.in
 - Official NTES engine: wire crypto (vector-tested), client, parsers,
   cached repository, DI wiring.
 - Explore → **Trains Between** section, fully wired end-to-end.
-- Patch `0001` (apply with `git am`): official station-board toggle,
-  NTES live strip inside the train inspector sheet.
+- Patches `0001`/`0002`/`0003` (apply with `git am`): official station-board
+  toggle, NTES live strip inside the train inspector sheet.
 - README data-honesty updates; `NtesWireTest` regression suite.
