@@ -9,6 +9,7 @@ import com.railradar.android.data.local.RailwayStoriesAndArchive
 import com.railradar.android.domain.model.LiveTrainTelemetry
 import com.railradar.android.domain.model.MultiLegItinerary
 import com.railradar.android.domain.model.MysteryStationChallenge
+import com.railradar.android.domain.model.NtesBetweenRow
 import com.railradar.android.domain.model.OvernightDestination
 import com.railradar.android.domain.model.PhotoCategory
 import com.railradar.android.domain.model.PnrRecord
@@ -31,6 +32,7 @@ import kotlinx.coroutines.launch
 enum class ExploreSection(val label: String) {
   PNR("PNR Status"),
   TRIP_PLANNER("Multi-Leg Trip"),
+  TRAINS_BETWEEN("Trains Between"),
   BY_BREAKFAST("By Breakfast"),
   LANDMARKS_FASTEST("Landmarks & Fastest"),
   PHOTO_ARCHIVE("Photo Archive"),
@@ -88,6 +90,12 @@ data class ExploreUiState(
   val tripToCode: String = "BSB",
   val itineraries: List<MultiLegItinerary> = emptyList(),
   val hasSearchedTrips: Boolean = false,
+  val tbFromCode: String = "NDLS",
+  val tbToCode: String = "PNBE",
+  val tbResults: List<NtesBetweenRow> = emptyList(),
+  val tbIsLoading: Boolean = false,
+  val tbHasSearched: Boolean = false,
+  val tbError: String? = null,
   val breakfastOriginCode: String = "NDLS",
   val breakfastPresetIndex: Int = 0,
   val overnightDestinations: List<OvernightDestination> = emptyList(),
@@ -407,6 +415,77 @@ class ExploreViewModel(
         state.tripToCode,
       )
       _uiState.update { it.copy(itineraries = routes, hasSearchedTrips = true) }
+    }
+  }
+
+  private var trainsBetweenJob: kotlinx.coroutines.Job? = null
+
+  fun onTrainsBetweenFromChanged(value: String) {
+    _uiState.update {
+      it.copy(
+        tbFromCode = value.uppercase(java.util.Locale.US).filter { ch -> ch.isLetterOrDigit() }.take(6),
+        tbError = null,
+      )
+    }
+  }
+
+  fun onTrainsBetweenToChanged(value: String) {
+    _uiState.update {
+      it.copy(
+        tbToCode = value.uppercase(java.util.Locale.US).filter { ch -> ch.isLetterOrDigit() }.take(6),
+        tbError = null,
+      )
+    }
+  }
+
+  fun swapTrainsBetweenEndpoints() {
+    _uiState.update { it.copy(tbFromCode = it.tbToCode, tbToCode = it.tbFromCode, tbError = null) }
+  }
+
+  /**
+   * Point-to-point train search straight from the official NTES (CRIS)
+   * enquiry API — the same source Indian Railways' own app uses. Falls
+   * back with a clear, honest message when the network or the upstream
+   * is unreachable; the bundled catalog is never faked into live results.
+   */
+  fun searchTrainsBetween() {
+    if (trainsBetweenJob?.isActive == true) return
+    val snap = _uiState.value
+    val from = snap.tbFromCode.trim()
+    val to = snap.tbToCode.trim()
+    if (from.length < 2 || to.length < 2) {
+      _uiState.update { it.copy(tbError = "Enter both station codes (e.g. NDLS, SBC)") }
+      return
+    }
+    if (from == to) {
+      _uiState.update { it.copy(tbError = "Origin and destination must differ") }
+      return
+    }
+    trainsBetweenJob?.cancel()
+    _uiState.update { it.copy(tbIsLoading = true, tbError = null) }
+    trainsBetweenJob = viewModelScope.launch {
+      val result = container.ntesRepository.getTrainsBetween(from, to)
+      result.fold(
+        onSuccess = { rows ->
+          _uiState.update {
+            it.copy(
+              tbResults = rows,
+              tbIsLoading = false,
+              tbHasSearched = true,
+              tbError = if (rows.isEmpty()) "No direct trains found between $from and $to on NTES right now" else null,
+            )
+          }
+        },
+        onFailure = { err ->
+          _uiState.update {
+            it.copy(
+              tbIsLoading = false,
+              tbHasSearched = true,
+              tbError = err.message ?: "NTES could not be reached; check internet and try again",
+            )
+          }
+        },
+      )
     }
   }
 

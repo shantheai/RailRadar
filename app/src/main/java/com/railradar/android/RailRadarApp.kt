@@ -52,10 +52,19 @@ class RailRadarContainer(application: Application) {
     com.railradar.android.data.remote.WikimediaPhotoClient()
   }
 
+  /** Official NTES (CRIS) realtime client + cached repository. */
+  val ntesClient: com.railradar.android.data.remote.NtesClient by lazy {
+    com.railradar.android.data.remote.NtesClient()
+  }
+  val ntesRepository: com.railradar.android.data.repository.NtesRepositoryImpl by lazy {
+    com.railradar.android.data.repository.NtesRepositoryImpl(ntesClient, networkMonitor)
+  }
+
   fun close() {
     telemetryDataSource.close()
     weatherClient.close()
     photoClient.close()
+    ntesClient.close()
   }
 }
 
