@@ -199,6 +199,7 @@ jobs:
           fi
 
           gh release create "$TAG" "$ASSET_PATH" \
+            --repo "$GITHUB_REPOSITORY" \
             --title "$TITLE" \
             --target "$GITHUB_SHA" \
             --notes "$(printf 'Automatically generated release APK for %s.\n\n- Workflow run number: %s\n- Source commit: %s\n\n%s' "${GITHUB_REF_NAME}" "${GITHUB_RUN_NUMBER}" "${GITHUB_SHA}" "${SIGNING_NOTE}")"
