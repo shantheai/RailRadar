@@ -14,8 +14,4 @@ class ComputeEtaUseCase {
     if (etaMillis <= 0L) return "--:--"
     return synchronized(istFormat) { istFormat.format(Date(etaMillis)) }
   }
-
-  fun minutesRemaining(etaMillis: Long, nowMillis: Long = System.currentTimeMillis()): Int {
-    return ((etaMillis - nowMillis) / 60_000L).toInt().coerceAtLeast(0)
-  }
 }

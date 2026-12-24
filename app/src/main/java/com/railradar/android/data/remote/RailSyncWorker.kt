@@ -4,9 +4,7 @@ import android.content.Context
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -39,7 +37,6 @@ class RailSyncWorker(
 
   companion object {
     private const val PERIODIC_WORK_NAME = "railradar_periodic_sync"
-    private const val IMMEDIATE_WORK_NAME = "railradar_immediate_sync"
 
     fun schedulePeriodic(context: Context) {
       val constraints = Constraints.Builder()
@@ -52,20 +49,6 @@ class RailSyncWorker(
       WorkManager.getInstance(context).enqueueUniquePeriodicWork(
         PERIODIC_WORK_NAME,
         ExistingPeriodicWorkPolicy.KEEP,
-        request,
-      )
-    }
-
-    fun triggerImmediate(context: Context) {
-      val constraints = Constraints.Builder()
-        .setRequiredNetworkType(NetworkType.CONNECTED)
-        .build()
-      val request = OneTimeWorkRequestBuilder<RailSyncWorker>()
-        .setConstraints(constraints)
-        .build()
-      WorkManager.getInstance(context).enqueueUniqueWork(
-        IMMEDIATE_WORK_NAME,
-        ExistingWorkPolicy.KEEP,
         request,
       )
     }
