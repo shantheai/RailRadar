@@ -7,17 +7,13 @@ import com.railradar.android.data.remote.ntesAlertMessage
 import com.railradar.android.data.remote.parseNtesExceptions
 import com.railradar.android.data.remote.parseNtesInstances
 import com.railradar.android.data.remote.parseNtesLiveStatus
-import com.railradar.android.data.remote.parseNtesSearch
 import com.railradar.android.data.remote.parseNtesStationBoard
 import com.railradar.android.data.remote.parseNtesTrainsBetween
 import com.railradar.android.domain.model.NtesBetweenRow
 import com.railradar.android.domain.model.NtesExceptionInfo
 import com.railradar.android.domain.model.NtesRunStatus
-import com.railradar.android.domain.model.NtesSearchHit
 import com.railradar.android.domain.model.NtesStationBoard
-import com.railradar.android.domain.model.NtesTrainInstances
 import com.railradar.android.domain.repository.NtesRepository
-import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -79,21 +75,6 @@ class NtesRepositoryImpl(
     return digits
   }
 
-  /** NTES start dates arrive in several shapes; canonical form is dd-MMM-yyyy. */
-  private fun normalizeStartDate(raw: String): String {
-    val value = raw.trim()
-    if (value.isEmpty()) return istTodayLabel()
-    val inputFormats = listOf("dd-MMM-yyyy", "yyyy-MM-dd", "dd-MM-yyyy", "dd/MM/yyyy", "d-MMM-yyyy", "MMM d, yyyy")
-    for (format in inputFormats) {
-      runCatching {
-        LocalDate.parse(value, DateTimeFormatter.ofPattern(format, Locale.US))
-      }.getOrNull()?.let { parsed ->
-        return parsed.format(DateTimeFormatter.ofPattern("dd-MMM-yyyy", Locale.US))
-      }
-    }
-    return value
-  }
-
   private fun requireLivePayload(payload: JsonObject) {
     // NTES answers HTTP 200 with AlertMsg instead of error codes. A live
     // status without its STNS list plus an alert is a genuine failure;
@@ -102,32 +83,6 @@ class NtesRepositoryImpl(
     if (alert != null && payload.get("STNS") == null) {
       throw NtesException(alert)
     }
-  }
-
-  override suspend fun searchTrains(query: String): Result<List<NtesSearchHit>> = guarded {
-    val trimmed = query.trim()
-    require(trimmed.length >= 2) { "Type at least two characters to search NTES" }
-    val payload = cached("search:$trimmed", 5 * 60_000L) { client.searchTrains(trimmed) }
-    ntesAlertMessage(payload)?.let { alert -> require(payload.get("Trains") != null) { alert } }
-    parseNtesSearch(payload)
-  }
-
-  override suspend fun getTrainInstances(trainNumber: String): Result<NtesTrainInstances> = guarded {
-    val number = normalizeTrainNumber(trainNumber)
-    val payload = cached("inst:$number", 60_000L) { client.getInstances(number) }
-    ntesAlertMessage(payload)?.let { alert -> require(payload.get("vInstanceList") != null) { alert } }
-    parseNtesInstances(payload)
-  }
-
-  override suspend fun getLiveRunStatus(
-    trainNumber: String,
-    startDateLabel: String,
-  ): Result<NtesRunStatus> = guarded {
-    val number = normalizeTrainNumber(trainNumber)
-    val date = normalizeStartDate(startDateLabel.ifBlank { istTodayLabel() })
-    val payload = cached("live:$number:$date", 20_000L) { client.liveStatus(number, date) }
-    requireLivePayload(payload)
-    parseNtesLiveStatus(payload)
   }
 
   override suspend fun getActiveRunStatus(trainNumber: String): Result<NtesRunStatus> = guarded {
