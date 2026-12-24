@@ -143,6 +143,14 @@ fun ExploreScreen(
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       when (state.section) {
+        ExploreSection.TRAINS_BETWEEN -> {
+          item(key = "trains_between_section") {
+            TrainsBetweenSection(
+              viewModel = viewModel,
+              onInspectTrain = { trainNo -> onInspectTrainWithPnr(trainNo, null, null) },
+            )
+          }
+        }
         ExploreSection.PNR -> {
           item(key = "pnr_lookup") {
             Surface(

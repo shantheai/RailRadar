@@ -3,6 +3,7 @@ package com.railradar.android
 import com.railradar.android.data.remote.NtesWire
 import com.railradar.android.data.remote.parseNtesLiveStatus
 import com.railradar.android.data.remote.parseNtesStationBoard
+import com.railradar.android.data.remote.toStationBoardEntry
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray

@@ -14,6 +14,7 @@ import com.railradar.android.domain.model.NtesBetweenRow
 import com.railradar.android.domain.model.NtesExceptionInfo
 import com.railradar.android.domain.model.NtesRunStatus
 import com.railradar.android.domain.model.NtesSearchHit
+import com.railradar.android.domain.model.NtesStationBoard
 import com.railradar.android.domain.model.NtesTrainInstances
 import com.railradar.android.domain.repository.NtesRepository
 import java.time.LocalDate

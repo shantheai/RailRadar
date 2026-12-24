@@ -195,7 +195,10 @@ fun parseNtesStationBoard(payload: JsonObject): NtesStationBoard {
     val train = element as? JsonObject ?: return@mapNotNull null
     val coachSegments = train.strOf("departureCoachPosition")
       .split("-")
-      .count { segment -> segment.isNotBlank() && !segment.uppercase(Locale.US).startsWith("ENG") }
+      .count { segment ->
+        val code = segment.trim().uppercase(Locale.US)
+        code.isNotEmpty() && !code.startsWith("ENG") && code != "LPR" && code != "EOG"
+      }
     NtesBoardRow(
       trainNumber = train.strOf("TrainNumber", "trainNo"),
       trainName = train.strOf("TrainName"),

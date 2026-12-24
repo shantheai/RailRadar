@@ -4,11 +4,12 @@ import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
-import io.ktor.client.request.userAgent
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import kotlinx.serialization.Serializable
@@ -68,7 +69,7 @@ class NtesClient {
   private suspend fun doRequest(payload: String): JsonObject {
     val wire = NtesWire.encode(payload)
     val response = client.post(NtesWire.BASE_URL) {
-      userAgent(NtesWire.MOBILE_USER_AGENT)
+      header(HttpHeaders.UserAgent, NtesWire.MOBILE_USER_AGENT)
       contentType(ContentType.Application.Json)
       setBody(json.encodeToString(Envelope(jsonIn = wire)))
     }
