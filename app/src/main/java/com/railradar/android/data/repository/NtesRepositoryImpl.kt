@@ -10,7 +10,10 @@ import com.railradar.android.data.remote.parseNtesLiveStatus
 import com.railradar.android.data.remote.parseNtesStationBoard
 import com.railradar.android.data.remote.parseNtesTrainsBetween
 import com.railradar.android.domain.model.NtesBetweenRow
+import com.railradar.android.domain.model.NtesExceptionCategory
+import com.railradar.android.domain.model.NtesExceptionEntry
 import com.railradar.android.domain.model.NtesExceptionInfo
+import com.railradar.android.domain.model.NtesExceptionSummary
 import com.railradar.android.domain.model.NtesRunStatus
 import com.railradar.android.domain.model.NtesStationBoard
 import com.railradar.android.domain.repository.NtesRepository
@@ -125,6 +128,132 @@ class NtesRepositoryImpl(
     val number = normalizeTrainNumber(trainNumber)
     val payload = cached("excp:$number", 5 * 60_000L) { client.exceptions(number) }
     parseNtesExceptions(payload)
+  }
+
+  override suspend fun getHubExceptionSummary(
+    stationCodes: List<String>,
+    probeTrainNumbers: List<String>,
+  ): Result<NtesExceptionSummary> = guarded {
+    val hubs = stationCodes
+      .map { it.trim().uppercase(Locale.US) }
+      .filter { it.length in 2..6 }
+      .distinct()
+      .take(4)
+      .ifEmpty { listOf("NDLS", "HWH", "CSMT", "MAS") }
+
+    val probes = probeTrainNumbers
+      .map { it.trim().filter(Char::isDigit) }
+      .filter { it.length == 5 }
+      .distinct()
+      .take(4)
+
+    val cacheKey = "hub_excp:${hubs.joinToString(",")}|${probes.joinToString(",")}"
+    cached(cacheKey, 2 * 60_000L) {
+      val now = System.currentTimeMillis()
+      val deduped = LinkedHashMap<String, NtesExceptionEntry>()
+      val succeededHubs = mutableListOf<String>()
+      var lastError: Exception? = null
+
+      hubs.forEach { code ->
+        try {
+          val payload = cached("board:$code:4", 45_000L) { client.stationBoard(code, 4) }
+          val board = parseNtesStationBoard(payload)
+          succeededHubs += code
+          board.rows.forEach { row ->
+            val route = listOf(row.sourceCode, row.destinationCode)
+              .filter { it.isNotBlank() }
+              .joinToString(" → ")
+            if (row.isCancelled) {
+              val key = "${row.trainNumber}|CANCELLED"
+              deduped.putIfAbsent(
+                key,
+                NtesExceptionEntry(
+                  trainNumber = row.trainNumber,
+                  trainName = row.trainName.ifBlank { "Train ${row.trainNumber}" },
+                  category = NtesExceptionCategory.CANCELLED,
+                  routeLabel = route,
+                  detail = "Reported cancelled on NTES live board at $code",
+                  stationCode = code,
+                  detectedAtMillis = now,
+                ),
+              )
+            }
+            if (row.isDiverted) {
+              val key = "${row.trainNumber}|DIVERTED"
+              deduped.putIfAbsent(
+                key,
+                NtesExceptionEntry(
+                  trainNumber = row.trainNumber,
+                  trainName = row.trainName.ifBlank { "Train ${row.trainNumber}" },
+                  category = NtesExceptionCategory.DIVERTED,
+                  routeLabel = route,
+                  detail = "Reported diverted on NTES live board at $code",
+                  stationCode = code,
+                  detectedAtMillis = now,
+                ),
+              )
+            }
+          }
+        } catch (cancellation: kotlinx.coroutines.CancellationException) {
+          throw cancellation
+        } catch (failure: Exception) {
+          lastError = failure
+        }
+      }
+
+      probes.forEach { number ->
+        try {
+          val payload = cached("excp:$number", 5 * 60_000L) { client.exceptions(number) }
+          val info = parseNtesExceptions(payload)
+          if (info.hasExceptions) {
+            val category = classifyExceptionMessage(info.message)
+            val key = "${info.trainNumber.ifBlank { number }}|${category.name}"
+            deduped.putIfAbsent(
+              key,
+              NtesExceptionEntry(
+                trainNumber = info.trainNumber.ifBlank { number },
+                trainName = info.trainName.ifBlank { "Train $number" },
+                category = category,
+                routeLabel = info.daysOfRun,
+                detail = info.message,
+                stationCode = hubs.firstOrNull().orEmpty(),
+                detectedAtMillis = now,
+              ),
+            )
+          }
+        } catch (cancellation: kotlinx.coroutines.CancellationException) {
+          throw cancellation
+        } catch (_: Exception) {
+          // Non-fatal: keep hub scan results even if a single train probe times out.
+        }
+      }
+
+      if (succeededHubs.isEmpty() && lastError != null) {
+        throw lastError!!
+      }
+
+      val entries = deduped.values.toList()
+      NtesExceptionSummary(
+        cancelledCount = entries.count { it.category == NtesExceptionCategory.CANCELLED },
+        divertedCount = entries.count { it.category == NtesExceptionCategory.DIVERTED },
+        rescheduledCount = entries.count { it.category == NtesExceptionCategory.RESCHEDULED },
+        partCancelCount = entries.count { it.category == NtesExceptionCategory.PART_CANCEL },
+        entries = entries,
+        scannedStations = succeededHubs,
+        scannedAtMillis = now,
+      )
+    }
+  }
+
+  private fun classifyExceptionMessage(message: String): NtesExceptionCategory {
+    val lower = message.lowercase(Locale.US)
+    return when {
+      lower.contains("part") && lower.contains("cancel") -> NtesExceptionCategory.PART_CANCEL
+      lower.contains("short term") || lower.contains("short orig") -> NtesExceptionCategory.PART_CANCEL
+      lower.contains("cancel") -> NtesExceptionCategory.CANCELLED
+      lower.contains("divert") -> NtesExceptionCategory.DIVERTED
+      else -> NtesExceptionCategory.RESCHEDULED
+    }
   }
 
   fun close() = client.close()

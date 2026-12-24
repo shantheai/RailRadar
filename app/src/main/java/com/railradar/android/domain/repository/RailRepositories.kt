@@ -11,6 +11,7 @@ import com.railradar.android.domain.model.MultiLegItinerary
 import com.railradar.android.domain.model.MysteryStationChallenge
 import com.railradar.android.domain.model.NtesBetweenRow
 import com.railradar.android.domain.model.NtesExceptionInfo
+import com.railradar.android.domain.model.NtesExceptionSummary
 import com.railradar.android.domain.model.NtesRunStatus
 import com.railradar.android.domain.model.NtesStationBoard
 import com.railradar.android.domain.model.OvernightDestination
@@ -130,4 +131,10 @@ interface NtesRepository {
 
   /** Official cancellation/diversion/reschedule alerts for a train. */
   suspend fun getTrainExceptions(trainNumber: String): Result<NtesExceptionInfo>
+
+  /** Live exception scan across real NTES station boards and optional probe trains. */
+  suspend fun getHubExceptionSummary(
+    stationCodes: List<String>,
+    probeTrainNumbers: List<String> = emptyList(),
+  ): Result<NtesExceptionSummary>
 }

@@ -14,15 +14,23 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.DepartureBoard
 import androidx.compose.material.icons.filled.DirectionsTransit
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.DepartureBoard
 import androidx.compose.material.icons.outlined.DirectionsTransit
 import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -57,6 +65,8 @@ import com.railradar.android.domain.model.GeoPoint
 import com.railradar.android.domain.repository.UserPreferencesState
 import com.railradar.android.feature.explore.ExploreScreen
 import com.railradar.android.feature.explore.ExploreViewModel
+import com.railradar.android.feature.home.HomeScreen
+import com.railradar.android.feature.home.HomeViewModel
 import com.railradar.android.feature.passport.JourneyLogViewModel
 import com.railradar.android.feature.passport.PassportScreen
 import com.railradar.android.feature.radar.RadarScreen
@@ -67,6 +77,7 @@ import com.railradar.android.map3d.UnifiedMapController
 import com.railradar.android.map3d.UnifiedMapEngineView
 import kotlinx.serialization.Serializable
 
+@Serializable data object HomeRoute
 @Serializable data object RadarRoute
 @Serializable data object StationsRoute
 @Serializable data object PassportRoute
@@ -78,13 +89,15 @@ private data class TopLevelDestination(
   val selectedIcon: ImageVector,
   val unselectedIcon: ImageVector,
   val testTag: String,
+  val badgeLabel: String? = null,
 )
 
 private val TopDestinations = listOf(
-  TopLevelDestination(RadarRoute, "Radar", Icons.Filled.DirectionsTransit, Icons.Outlined.DirectionsTransit, "nav_radar"),
+  TopLevelDestination(HomeRoute, "Home", Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
+  TopLevelDestination(RadarRoute, "Radar", Icons.Filled.DirectionsTransit, Icons.Outlined.DirectionsTransit, "nav_radar", badgeLabel = "3D"),
   TopLevelDestination(StationsRoute, "Stations", Icons.Filled.DepartureBoard, Icons.Outlined.DepartureBoard, "nav_stations"),
-  TopLevelDestination(PassportRoute, "Passport", Icons.Filled.Badge, Icons.Outlined.Badge, "nav_passport"),
   TopLevelDestination(ExploreRoute, "Explore", Icons.Filled.Explore, Icons.Outlined.Explore, "nav_explore"),
+  TopLevelDestination(PassportRoute, "Passport", Icons.Filled.Badge, Icons.Outlined.Badge, "nav_passport"),
 )
 
 class MainActivity : ComponentActivity() {
@@ -135,13 +148,14 @@ private fun RailRadarRoot(
   val reducedMotion = LocalReducedMotion.current
   val ext = LocalRailRadarColors.current
 
+  val homeViewModel: HomeViewModel = viewModel(factory = HomeViewModel.factory(container))
   val radarViewModel: RadarViewModel = viewModel(factory = RadarViewModel.factory(application, container))
   val stationViewModel: StationBoardViewModel = viewModel(factory = StationBoardViewModel.factory(container))
   val passportViewModel: JourneyLogViewModel = viewModel(factory = JourneyLogViewModel.factory(container))
   val exploreViewModel: ExploreViewModel = viewModel(factory = ExploreViewModel.factory(container))
 
   val radarState by radarViewModel.uiState.collectAsStateWithLifecycle()
-  val isRadarActive = currentDestination?.hasRoute(RadarRoute::class) ?: true
+  val isRadarActive = currentDestination?.hasRoute(RadarRoute::class) == true
   val hideNavChrome = isRadarActive && radarState.is3DSceneActive
 
   fun navigateTab(route: Any) {
@@ -189,10 +203,9 @@ private fun RailRadarRoot(
                 onClick = { navigateTab(dest.route) },
                 colors = navItemColors,
                 icon = {
-                  Icon(
-                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                    contentDescription = dest.label,
-                    modifier = Modifier.size(22.dp),
+                  NavDestinationIcon(
+                    dest = dest,
+                    selected = selected,
                   )
                 },
                 label = { Text(dest.label, maxLines = 1) },
@@ -219,10 +232,9 @@ private fun RailRadarRoot(
                 onClick = { navigateTab(dest.route) },
                 colors = railItemColors,
                 icon = {
-                  Icon(
-                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                    contentDescription = dest.label,
-                    modifier = Modifier.size(22.dp),
+                  NavDestinationIcon(
+                    dest = dest,
+                    selected = selected,
                   )
                 },
                 label = { Text(dest.label, maxLines = 1) },
@@ -257,8 +269,31 @@ private fun RailRadarRoot(
 
           NavHost(
             navController = navController,
-            startDestination = RadarRoute,
+            startDestination = HomeRoute,
           ) {
+            composable<HomeRoute> {
+              HomeScreen(
+                viewModel = homeViewModel,
+                onOpenRadar = { navigateTab(RadarRoute) },
+                onInspectTrainInRadar = { trainNo ->
+                  radarViewModel.selectTrain(trainNo, lockFollow = true, enter3D = true)
+                  navigateTab(RadarRoute)
+                },
+                onOpenLiveStation = { stationCode ->
+                  stationViewModel.selectStation(stationCode)
+                  navigateTab(StationsRoute)
+                },
+                onNavigateToExplore = { section ->
+                  exploreViewModel.selectSection(section)
+                  navigateTab(ExploreRoute)
+                },
+                onOpenPassport = { navigateTab(PassportRoute) },
+                onOpenRadarSettings = {
+                  navigateTab(RadarRoute)
+                  radarViewModel.openSettings(true)
+                },
+              )
+            }
             composable<RadarRoute> {
               RadarScreen(
                 viewModel = radarViewModel,
@@ -383,7 +418,42 @@ private fun RadarMapHost(
   )
 }
 
+@Composable
+private fun NavDestinationIcon(
+  dest: TopLevelDestination,
+  selected: Boolean,
+) {
+  Box(contentAlignment = Alignment.Center) {
+    Icon(
+      imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+      contentDescription = dest.label,
+      modifier = Modifier.size(22.dp),
+    )
+    dest.badgeLabel?.let { badge ->
+      Box(
+        modifier = Modifier
+          .align(Alignment.TopEnd)
+          .offset(x = 12.dp, y = (-6).dp)
+          .background(
+            color = androidx.compose.ui.graphics.Color(0xFF3B82F6),
+            shape = RoundedCornerShape(5.dp),
+          )
+          .padding(horizontal = 3.dp, vertical = 1.dp),
+      ) {
+        Text(
+          text = badge,
+          fontSize = 8.sp,
+          lineHeight = 9.sp,
+          fontWeight = FontWeight.Bold,
+          color = androidx.compose.ui.graphics.Color.White,
+        )
+      }
+    }
+  }
+}
+
 private fun currentIstHourFloat(): Float {
   val now = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Kolkata"))
   return now.hour + now.minute / 60f
 }
+

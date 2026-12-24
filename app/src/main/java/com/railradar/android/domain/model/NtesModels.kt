@@ -154,3 +154,39 @@ data class NtesBetweenRow(
   val travelTimeLabel: String,
   val daysOfRun: String,
 )
+
+@Serializable
+enum class NtesExceptionCategory(val label: String) {
+  CANCELLED("Cancelled"),
+  DIVERTED("Diverted"),
+  RESCHEDULED("Rescheduled"),
+  PART_CANCEL("Part Cancel"),
+}
+
+@Immutable
+@Serializable
+data class NtesExceptionEntry(
+  val trainNumber: String,
+  val trainName: String,
+  val category: NtesExceptionCategory,
+  val routeLabel: String,
+  val detail: String,
+  val stationCode: String,
+  val detectedAtMillis: Long,
+)
+
+@Immutable
+@Serializable
+data class NtesExceptionSummary(
+  val cancelledCount: Int,
+  val divertedCount: Int,
+  val rescheduledCount: Int,
+  val partCancelCount: Int,
+  val entries: List<NtesExceptionEntry>,
+  val scannedStations: List<String>,
+  val scannedAtMillis: Long,
+) {
+  val totalCount: Int
+    get() = cancelledCount + divertedCount + rescheduledCount + partCancelCount
+}
+
