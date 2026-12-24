@@ -141,18 +141,6 @@ data class NtesExceptionInfo(
 
 @Immutable
 @Serializable
-data class NtesSearchHit(
-  val trainNumber: String,
-  val trainName: String,
-  val trainType: String,
-  val sourceCode: String,
-  val sourceName: String,
-  val destinationCode: String,
-  val destinationName: String,
-)
-
-@Immutable
-@Serializable
 data class NtesBetweenRow(
   val trainNumber: String,
   val trainName: String,

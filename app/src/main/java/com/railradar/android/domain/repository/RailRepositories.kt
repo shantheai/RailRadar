@@ -12,9 +12,7 @@ import com.railradar.android.domain.model.MysteryStationChallenge
 import com.railradar.android.domain.model.NtesBetweenRow
 import com.railradar.android.domain.model.NtesExceptionInfo
 import com.railradar.android.domain.model.NtesRunStatus
-import com.railradar.android.domain.model.NtesSearchHit
 import com.railradar.android.domain.model.NtesStationBoard
-import com.railradar.android.domain.model.NtesTrainInstances
 import com.railradar.android.domain.model.OvernightDestination
 import com.railradar.android.domain.model.PnrRecord
 import com.railradar.android.domain.model.PunctualityDayStat
@@ -121,15 +119,6 @@ interface PreferencesRepository {
  * and returns Result so callers can degrade to the bundled catalog honestly.
  */
 interface NtesRepository {
-  /** Search trains by number, name or keyword (FindTrainJson). */
-  suspend fun searchTrains(query: String): Result<List<NtesSearchHit>>
-
-  /** Dated run instances for a train — resolves the today-or-yesterday ambiguity for overnight runs. */
-  suspend fun getTrainInstances(trainNumber: String): Result<NtesTrainInstances>
-
-  /** Full official run status for one dated instance (ShowFullRunJson). */
-  suspend fun getLiveRunStatus(trainNumber: String, startDateLabel: String): Result<NtesRunStatus>
-
   /** Live status of the run that is actually moving now (instances → status). */
   suspend fun getActiveRunStatus(trainNumber: String): Result<NtesRunStatus>
 
