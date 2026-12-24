@@ -99,10 +99,6 @@ class NtesClient {
   private fun encoded(value: String): String =
     URLEncoder.encode(value.trim(), Charsets.UTF_8.name())
 
-  /** FindTrainJson — search by number, name or keyword. */
-  suspend fun searchTrains(query: String): JsonObject =
-    request("${NtesWire.SERVICE_PREFIX}FindTrainJson&trainNo=${encoded(query)}")
-
   /** GetTrainInstance — dated runs with running-state flags. */
   suspend fun getInstances(trainNumber: String): JsonObject =
     request("${NtesWire.SERVICE_PREFIX}GetTrainInstance&trainNo=${encoded(trainNumber)}")

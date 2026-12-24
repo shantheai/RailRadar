@@ -60,6 +60,7 @@ import com.railradar.android.core.designsystem.StationCodeChip
 import com.railradar.android.core.designsystem.TactileFilterPill
 import com.railradar.android.core.designsystem.TelemetryNumericStyle
 import com.railradar.android.core.geo.Haversine
+import com.railradar.android.data.remote.toStationBoardEntry
 import com.railradar.android.domain.model.DataSourceMode
 import com.railradar.android.domain.model.LiveTrainTelemetry
 import com.railradar.android.domain.model.PunctualityDayStat
@@ -104,6 +105,8 @@ data class StationBoardUiState(
   val filteredStations: List<StationInfo> = emptyList(),
   val isLiveData: Boolean = false,
   val isLoading: Boolean = true,
+  val isOfficialBoard: Boolean = false,
+  val officialBoardNote: String? = null,
 )
 
 @OptIn(FlowPreview::class)
@@ -219,6 +222,18 @@ class StationBoardViewModel(
     _uiState.update { it.copy(boardMode = mode) }
   }
 
+  /**
+   * Toggles between the bundled catalog board (offline, estimated) and the
+   * official NTES (CRIS) board — first-hand Government data with expected
+   * times, delays and platforms, rendered through the same row UI with
+   * LIVE provenance badges.
+   */
+  fun setOfficialBoard(enabled: Boolean) {
+    if (_uiState.value.isOfficialBoard == enabled) return
+    _uiState.update { it.copy(isOfficialBoard = enabled) }
+    loadBoard(_uiState.value.selectedStationCode, _uiState.value.windowHours)
+  }
+
   fun toggleStationBookmark(station: StationInfo) {
     val key = "STATION:${station.code.uppercase(Locale.US)}"
     val saved = _uiState.value.savedBookmarks.any { it.bookmarkKey == key }
@@ -264,12 +279,44 @@ class StationBoardViewModel(
           isLoading = true,
         )
       }
+      if (_uiState.value.isOfficialBoard) {
+        container.ntesRepository.getStationBoard(upper, windowHours).fold(
+          onSuccess = { official ->
+            val officialEntries = official.rows.map { it.toStationBoardEntry(isArrivalBoard = false) }
+            _uiState.update { state ->
+              state.copy(
+                entries = officialEntries,
+                heatmap = emptyList(),
+                officialBoardNote = "Official NTES board · ${official.stationName.ifBlank { upper }} · next ${windowHours}h · live at query time",
+                passingTrains = computePassingTrains(
+                  stationCode = upper,
+                  stations = state.stations,
+                  stoppingNumbers = officialEntries.map { it.trainNumber }.toSet(),
+                  liveTrains = latestLiveTrains,
+                ),
+                isLoading = false,
+              )
+            }
+          },
+          onFailure = { error ->
+            _uiState.update { state ->
+              state.copy(
+                entries = emptyList(),
+                officialBoardNote = error.message ?: "Official NTES board unavailable right now; switch the toggle off to use the bundled catalog",
+                isLoading = false,
+              )
+            }
+          },
+        )
+        return@launch
+      }
       val board = container.stationRepository.getStationBoard(upper, windowHours)
       val heatmap = container.stationRepository.getSevenDayPunctuality(upper)
       _uiState.update { state ->
         state.copy(
           entries = board,
           heatmap = heatmap,
+          officialBoardNote = null,
           passingTrains = computePassingTrains(
             stationCode = upper,
             stations = state.stations,
@@ -489,7 +536,26 @@ fun StationBoardScreen(
             modifier = Modifier.testTag("window_${hours}h_pill"),
           )
         }
+        item(key = "official_ntes_pill") {
+          TactileFilterPill(
+            label = if (state.isOfficialBoard) "Official NTES ✓" else "Official NTES",
+            selected = state.isOfficialBoard,
+            onClick = { viewModel.setOfficialBoard(!state.isOfficialBoard) },
+            modifier = Modifier.testTag("official_ntes_pill"),
+          )
+        }
       }
+    }
+
+    state.officialBoardNote?.let { note ->
+      Text(
+        text = note,
+        style = MaterialTheme.typography.labelSmall,
+        color = ext.onSurfaceMuted,
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp),
+      )
     }
 
     if (state.isLoading) {
@@ -845,4 +911,3 @@ private fun IndianRailwaysNameboard(
     }
   }
 }
-

@@ -241,6 +241,10 @@ fun TrainDetailSheet(
           )
         }
 
+        NtesLiveStrip(
+          trainNumber = train.trainNumber,
+        )
+
         Row(
           modifier = Modifier.fillMaxWidth(),
           verticalAlignment = Alignment.CenterVertically,
@@ -1423,4 +1427,3 @@ internal fun computeTwinRunEncounters(
     .take(3)
     .toList()
 }
-

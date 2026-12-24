@@ -4,7 +4,6 @@ import com.railradar.android.domain.model.NtesBetweenRow
 import com.railradar.android.domain.model.NtesBoardRow
 import com.railradar.android.domain.model.NtesExceptionInfo
 import com.railradar.android.domain.model.NtesRunStatus
-import com.railradar.android.domain.model.NtesSearchHit
 import com.railradar.android.domain.model.NtesStationBoard
 import com.railradar.android.domain.model.NtesStop
 import com.railradar.android.domain.model.NtesTrainInstance
@@ -240,20 +239,6 @@ fun parseNtesExceptions(payload: JsonObject): NtesExceptionInfo {
     message = alert,
   )
 }
-
-fun parseNtesSearch(payload: JsonObject): List<NtesSearchHit> =
-  payload.arrayOf("Trains").mapNotNull { element ->
-    val train = element as? JsonObject ?: return@mapNotNull null
-    NtesSearchHit(
-      trainNumber = train.strOf("TrainNumber", "trainNo"),
-      trainName = train.strOf("TrainName"),
-      trainType = train.strOf("Type", "TrainTypeDesc"),
-      sourceCode = train.strOf("Source"),
-      sourceName = train.strOf("SourceName"),
-      destinationCode = train.strOf("Destination"),
-      destinationName = train.strOf("DestinationName"),
-    )
-  }
 
 /**
  * TrainBtwStnJson has shipped slightly different envelope names across
