@@ -334,6 +334,10 @@ private fun RailRadarRoot(
                   )
                   navigateTab(RadarRoute)
                 },
+                onOpenApiSettings = {
+                  navigateTab(RadarRoute)
+                  radarViewModel.openSettings(true)
+                },
                 onFlyToLandmark = { landmark ->
                   navigateTab(RadarRoute)
                   if (landmark.replayTrack.size >= 2) {

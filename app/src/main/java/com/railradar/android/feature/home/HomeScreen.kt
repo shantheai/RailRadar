@@ -355,9 +355,10 @@ fun HomeScreen(
         viewModel.fetchLiveTrainStatus(trainNo)
       },
       onOpenOfficialNtes = {
-        runCatching {
-          context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://enquiry.indianrail.gov.in/mntes/")))
-        }
+        com.railradar.android.core.links.OfficialRailApps.openNtes(
+          context = context,
+          trainNumber = state.exceptionCheckTrainNo.ifBlank { null },
+        )
       },
       onDismiss = viewModel::dismissExceptionsSheet,
     )
@@ -395,16 +396,16 @@ fun HomeScreen(
       onClassSelected = viewModel::onSeatsClassSelected,
       onDaySelected = viewModel::onSeatsDaySelected,
       onOpenIrctc = {
-        runCatching {
-          context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.irctc.co.in/nget/train-search")))
-        }
+        com.railradar.android.core.links.OfficialRailApps.openIrctcBooking(
+          context = context,
+          trainNumber = state.seatsTrainNo.ifBlank { null },
+        )
       },
       onOpenIndianRailSeats = {
-        runCatching {
-          context.startActivity(
-            Intent(Intent.ACTION_VIEW, Uri.parse("https://www.indianrail.gov.in/enquiry/SEAT/SeatAvailability.html")),
-          )
-        }
+        com.railradar.android.core.links.OfficialRailApps.openUrl(
+          context = context,
+          url = com.railradar.android.core.links.OfficialRailApps.URL_SEAT_AVAILABILITY,
+        )
       },
       onDismiss = viewModel::dismissSeatsSheet,
     )
@@ -1341,14 +1342,30 @@ private fun HomeMenuSheet(
       MenuActionRow("Explore & Daily Mystery", "Photo archive, By Breakfast & trivia", Icons.Outlined.Explore, onOpenExplore)
       MenuActionRow("Map & API Settings", "Lighting, satellite source & custom endpoint", Icons.Outlined.Settings, onOpenSettings)
       MenuActionRow(
-        "Official NTES Web Portal",
-        "enquiry.indianrail.gov.in",
+        "Official NTES App / Portal",
+        "cris.icms.ntes · enquiry.indianrail.gov.in",
         Icons.Outlined.OpenInBrowser,
         {
           onDismiss()
-          runCatching {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://enquiry.indianrail.gov.in/mntes/")))
-          }
+          com.railradar.android.core.links.OfficialRailApps.openNtes(context)
+        },
+      )
+      MenuActionRow(
+        "Official IRCTC Rail Connect",
+        "cris.org.in.prs.ima · PNR & booking",
+        Icons.Outlined.OpenInBrowser,
+        {
+          onDismiss()
+          com.railradar.android.core.links.OfficialRailApps.openIrctcBooking(context)
+        },
+      )
+      MenuActionRow(
+        "Official RailOne App (CRIS)",
+        "org.cris.aikyam · All-in-one railway app",
+        Icons.Outlined.OpenInBrowser,
+        {
+          onDismiss()
+          com.railradar.android.core.links.OfficialRailApps.openRailOne(context)
         },
       )
       MenuActionRow("About & Disclaimer", "Independent app · data sources & privacy", Icons.Outlined.Info, onOpenAbout)

@@ -84,6 +84,10 @@ data class ExploreUiState(
   val section: ExploreSection = ExploreSection.PNR,
   val pnrInput: String = "",
   val pnrError: String? = null,
+  val pnrIsLoading: Boolean = false,
+  val pnrAutoRefresh: Boolean = false,
+  val customApiEndpoint: String = "",
+  val hasCustomApiKey: Boolean = false,
   val savedPnrs: List<PnrRecord> = emptyList(),
   val stations: List<StationInfo> = emptyList(),
   val tripFromCode: String = "MMCT",
@@ -176,6 +180,8 @@ class ExploreViewModel(
             mysteryStreak = prefs.mysteryStreak,
             delayCompareByDay = delaySeries,
             isDelayCompareLive = isLive,
+            customApiEndpoint = prefs.customApiEndpoint,
+            hasCustomApiKey = prefs.hasCustomApiKey,
           )
         }
       }.collect {}
@@ -372,6 +378,7 @@ class ExploreViewModel(
       return
     }
     isCheckingPnr = true
+    _uiState.update { it.copy(pnrIsLoading = true, pnrError = null) }
     viewModelScope.launch {
       try {
         val result = container.stationRepository.lookupPnr(input)
@@ -380,6 +387,7 @@ class ExploreViewModel(
         }
       } finally {
         isCheckingPnr = false
+        _uiState.update { it.copy(pnrIsLoading = false) }
       }
     }
   }
@@ -388,11 +396,41 @@ class ExploreViewModel(
     val clean = pnrNumber.filter { it.isDigit() }.take(10)
     if (clean.length != 10) return
     viewModelScope.launch {
-      val result = container.stationRepository.lookupPnr(clean)
-      result.onFailure { err ->
-        _uiState.update { it.copy(pnrError = err.message ?: "Unable to refresh PNR") }
+      _uiState.update { it.copy(pnrIsLoading = true, pnrError = null) }
+      try {
+        val result = container.stationRepository.lookupPnr(clean)
+        result.onFailure { err ->
+          _uiState.update { it.copy(pnrError = err.message ?: "Unable to refresh PNR") }
+        }
+      } finally {
+        _uiState.update { it.copy(pnrIsLoading = false) }
       }
     }
+  }
+
+  fun refreshAllPnrs() {
+    val snap = _uiState.value
+    if (snap.customApiEndpoint.isBlank() || snap.savedPnrs.isEmpty() || snap.pnrIsLoading) return
+    viewModelScope.launch {
+      _uiState.update { it.copy(pnrIsLoading = true, pnrError = null) }
+      try {
+        var lastError: String? = null
+        snap.savedPnrs.forEach { pnr ->
+          container.stationRepository.lookupPnr(pnr.pnrNumber).onFailure { err ->
+            lastError = err.message ?: "Unable to refresh PNR ${pnr.pnrNumber}"
+          }
+        }
+        if (lastError != null) {
+          _uiState.update { it.copy(pnrError = lastError) }
+        }
+      } finally {
+        _uiState.update { it.copy(pnrIsLoading = false) }
+      }
+    }
+  }
+
+  fun togglePnrAutoRefresh() {
+    _uiState.update { it.copy(pnrAutoRefresh = !it.pnrAutoRefresh) }
   }
 
   fun deletePnr(pnrNumber: String) {

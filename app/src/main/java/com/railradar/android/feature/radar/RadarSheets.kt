@@ -67,6 +67,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -81,6 +82,7 @@ import com.railradar.android.core.designsystem.LocalRailRadarColors
 import com.railradar.android.core.designsystem.StationCodeChip
 import com.railradar.android.core.designsystem.TactileFilterPill
 import com.railradar.android.core.designsystem.TelemetryNumericStyle
+import com.railradar.android.core.links.OfficialRailApps
 import com.railradar.android.domain.model.DataSourceMode
 import com.railradar.android.domain.model.LiveTrainTelemetry
 import com.railradar.android.domain.model.NearMeSummary
@@ -516,10 +518,60 @@ fun TelemetrySettingsBottomSheet(
         )
       }
 
+      val sheetContext = LocalContext.current
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Real-time PNR & live telemetry provider", style = MaterialTheme.typography.titleSmall)
+        Text(
+          text = "IRCTC PNR/seat/fare endpoints are CAPTCHA-gated. For in-app real-time PNR & live GPS, connect an independent HTTPS API (e.g. api.railradar.in/v1 with your API key) or use our 1-tap official NTES/IRCTC app handoffs.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          item(key = "preset_railradar") {
+            val isRailRadar = endpointInput.trim().startsWith("https://api.railradar.in", ignoreCase = true)
+            TactileFilterPill(
+              label = "RailRadar API (v1)",
+              selected = isRailRadar,
+              onClick = { endpointInput = "https://api.railradar.in/v1" },
+              modifier = Modifier.testTag("api_preset_railradar"),
+            )
+          }
+          item(key = "preset_custom") {
+            val isCustom = endpointInput.isNotBlank() &&
+              !endpointInput.trim().startsWith("https://api.railradar.in", ignoreCase = true)
+            TactileFilterPill(
+              label = "Custom HTTPS",
+              selected = isCustom,
+              onClick = {
+                if (endpointInput.trim().startsWith("https://api.railradar.in", ignoreCase = true)) {
+                  endpointInput = ""
+                }
+              },
+              modifier = Modifier.testTag("api_preset_custom"),
+            )
+          }
+          item(key = "preset_off") {
+            TactileFilterPill(
+              label = "Bundled only",
+              selected = endpointInput.isBlank(),
+              onClick = { endpointInput = "" },
+              modifier = Modifier.testTag("api_preset_none"),
+            )
+          }
+        }
+        TextButton(
+          onClick = { OfficialRailApps.openUrl(sheetContext, OfficialRailApps.URL_RAILRADAR_API_QUICKSTART) },
+          modifier = Modifier.testTag("get_railradar_api_key_link"),
+        ) {
+          Text("Get a free API key (railradar.in/docs/quickstart)")
+        }
+      }
+
       OutlinedTextField(
         value = endpointInput,
         onValueChange = { endpointInput = it },
-        label = { Text("Optional live telemetry HTTPS URL") },
+        label = { Text("Live telemetry & PNR HTTPS URL") },
+        placeholder = { Text("https://api.railradar.in/v1") },
         isError = apiConfigError != null,
         supportingText = apiConfigError?.let { err -> { Text(err) } },
         singleLine = true,
@@ -533,6 +585,8 @@ fun TelemetrySettingsBottomSheet(
         placeholder = {
           if (hasCustomApiKey) {
             Text("Saved ($customApiKeyHint) · leave blank to keep")
+          } else {
+            Text("rg_YOUR_API_KEY")
           }
         },
         singleLine = true,

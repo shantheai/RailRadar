@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -29,16 +30,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.railradar.android.RailRadarApp
 import com.railradar.android.core.designsystem.LocalRailRadarColors
+import com.railradar.android.core.designsystem.TactileFilterPill
 import com.railradar.android.core.designsystem.TelemetryNumericStyle
+import com.railradar.android.core.links.OfficialRailApps
 import com.railradar.android.data.remote.NtesException
 import com.railradar.android.domain.model.NtesRunStatus
+import kotlinx.coroutines.delay
 
 /**
  * Official NTES (CRIS) live strip inside the train inspector sheet. Whenever
  * a train is opened, this asks the Government enquiry system directly where
  * that run is right now — position sentence, delay, next stop and distance
- * progress — and refreshes on demand. It never guesses: if the official
- * source is unreachable the strip says so instead of showing an estimate.
+ * progress — and refreshes on demand (or every 45s while Auto is toggled on).
+ * It never guesses: if the official source is unreachable the strip says so
+ * instead of showing an estimate.
  */
 @Composable
 fun NtesLiveStrip(
@@ -46,13 +51,23 @@ fun NtesLiveStrip(
   modifier: Modifier = Modifier,
 ) {
   val ext = LocalRailRadarColors.current
-  val container = (LocalContext.current.applicationContext as? RailRadarApp)?.container
+  val context = LocalContext.current
+  val container = (context.applicationContext as? RailRadarApp)?.container
 
   var status by remember(trainNumber) { mutableStateOf<NtesRunStatus?>(null) }
   var exceptionMessage by remember(trainNumber) { mutableStateOf<String?>(null) }
   var exceptionAlert by remember(trainNumber) { mutableStateOf<String?>(null) }
   var isLoading by remember(trainNumber) { mutableStateOf(false) }
+  var autoRefresh by remember(trainNumber) { mutableStateOf(false) }
   var refreshTick by remember(trainNumber) { mutableStateOf(0) }
+
+  LaunchedEffect(trainNumber, autoRefresh) {
+    if (!autoRefresh) return@LaunchedEffect
+    while (true) {
+      delay(45_000L)
+      refreshTick++
+    }
+  }
 
   LaunchedEffect(trainNumber, refreshTick) {
     val repository = container?.ntesRepository ?: return@LaunchedEffect
@@ -99,18 +114,42 @@ fun NtesLiveStrip(
           text = "OFFICIAL NTES · CRIS LIVE",
           style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
           color = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.weight(1f),
         )
-        IconButton(
-          onClick = { refreshTick++ },
-          modifier = Modifier
-            .height(28.dp)
-            .testTag("ntes_live_refresh"),
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-          Icon(
-            imageVector = Icons.Outlined.Refresh,
-            contentDescription = "Refresh official NTES status",
-            tint = ext.onSurfaceMuted,
+          TactileFilterPill(
+            label = if (autoRefresh) "Live 45s" else "Auto",
+            selected = autoRefresh,
+            onClick = { autoRefresh = !autoRefresh },
+            modifier = Modifier.testTag("ntes_live_auto_toggle"),
           )
+          IconButton(
+            onClick = { OfficialRailApps.openNtes(context, trainNumber = trainNumber) },
+            modifier = Modifier
+              .height(28.dp)
+              .testTag("ntes_open_official_app"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.OpenInBrowser,
+              contentDescription = "Open in official NTES app",
+              tint = ext.onSurfaceMuted,
+            )
+          }
+          IconButton(
+            onClick = { refreshTick++ },
+            modifier = Modifier
+              .height(28.dp)
+              .testTag("ntes_live_refresh"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Refresh,
+              contentDescription = "Refresh official NTES status",
+              tint = ext.onSurfaceMuted,
+            )
+          }
         }
       }
 

@@ -595,12 +595,13 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
       return SyncOutcome.Error(msg)
     }
     val cleanEndpoint = apiEndpoint.trim()
+    val probeUrl = buildHealthCheckUrl(cleanEndpoint)
     return try {
-      val response = httpClient.get(cleanEndpoint) {
+      val response = httpClient.get(probeUrl) {
         if (apiKey.isNotBlank()) {
           header(HttpHeaders.Authorization, "Bearer $apiKey")
         }
-        eTagsByEndpoint[cleanEndpoint]?.let { header(HttpHeaders.IfNoneMatch, it) }
+        eTagsByEndpoint[probeUrl]?.let { header(HttpHeaders.IfNoneMatch, it) }
       }
       when {
         response.status == HttpStatusCode.NotModified -> {
@@ -612,18 +613,19 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
           val parsed = runCatching { decodeTelemetryPayload(body) }.getOrNull()
           val now = System.currentTimeMillis()
           val validCount = parsed?.count { validateRemoteTrainDto(it, now) != null } ?: 0
-          if (parsed == null || validCount == 0) {
+          val envelopeOk = isRailRadarSuccessEnvelope(body)
+          if ((parsed == null || validCount == 0) && !envelopeOk) {
             val msg = "Sync endpoint returned invalid or empty telemetry payload"
             _lastError.value = msg
             SyncOutcome.Error(msg)
           } else {
-            response.headers[HttpHeaders.ETag]?.let { eTagsByEndpoint[cleanEndpoint] = it }
+            response.headers[HttpHeaders.ETag]?.let { eTagsByEndpoint[probeUrl] = it }
             _lastError.value = null
             SyncOutcome.Success
           }
         }
         else -> {
-          val msg = "Sync failed with HTTP ${response.status.value}"
+          val msg = friendlyHttpError("Sync", response.status.value)
           _lastError.value = msg
           SyncOutcome.Error(msg)
         }
@@ -654,9 +656,9 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
         }
       }
       if (!response.status.isSuccess()) {
-        error("PNR endpoint returned HTTP ${response.status.value}")
+        error(friendlyHttpError("PNR", response.status.value))
       }
-      val dto = jsonConfig.decodeFromString<RemotePnrDto>(response.bodyAsText())
+      val dto = decodeRemotePnrPayload(response.bodyAsText(), pnrNumber)
       if (dto.trainNumber.isBlank() || dto.fromCode.isBlank() || dto.toCode.isBlank() || dto.currentStatus.isBlank()) {
         error("PNR endpoint returned incomplete data")
       }
@@ -888,6 +890,132 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
       return runCatching {
         URI(parsed.scheme, parsed.userInfo, parsed.host, parsed.port, nextPath, null, null).toString()
       }.getOrElse { "$cleanBase/pnr/$pnrNumber" }
+    }
+
+    internal fun buildHealthCheckUrl(baseEndpoint: String): String {
+      val cleanBase = baseEndpoint.trim().trimEnd('/')
+      val parsed = runCatching { URI(cleanBase) }.getOrNull() ?: return cleanBase
+      val host = parsed.host.orEmpty().lowercase(java.util.Locale.US)
+      val path = parsed.path.orEmpty().trimEnd('/')
+      val isBaseApiPath = path.isEmpty() || path.equals("/v1", ignoreCase = true)
+      if (host == "api.railradar.in" && isBaseApiPath) {
+        val nextPath = if (path.isEmpty()) "/v1/trains/exceptions/summary" else "$path/trains/exceptions/summary"
+        return runCatching {
+          URI(parsed.scheme, parsed.userInfo, parsed.host, parsed.port, nextPath, null, null).toString()
+        }.getOrElse { "$cleanBase/trains/exceptions/summary" }
+      }
+      return cleanBase
+    }
+
+    internal fun friendlyHttpError(scope: String, statusCode: Int): String = when (statusCode) {
+      401 -> "$scope API key missing or invalid (HTTP 401). Check Settings."
+      403 -> "$scope access denied for this API key/plan (HTTP 403)."
+      404 -> "$scope record or endpoint not found (HTTP 404)."
+      429 -> "$scope rate limit reached (HTTP 429). Retry shortly."
+      502, 503, 504 -> "$scope upstream service temporarily unavailable (HTTP $statusCode)."
+      else -> "$scope endpoint returned HTTP $statusCode"
+    }
+
+    internal fun isRailRadarSuccessEnvelope(rawBody: String): Boolean {
+      val obj = runCatching { org.json.JSONObject(rawBody.trim()) }.getOrNull() ?: return false
+      return obj.optBoolean("success", false) && !obj.isNull("data")
+    }
+
+    /**
+     * Decodes either a flat [RemotePnrDto] JSON object (custom REST proxies)
+     * OR the documented `api.railradar.in/v1/pnr/{pnr}` `{ success, data, meta }` envelope.
+     */
+    internal fun decodeRemotePnrPayload(rawBody: String, fallbackPnr: String): RemotePnrDto {
+      val trimmed = rawBody.trim()
+      require(trimmed.isNotEmpty()) { "PNR endpoint returned an empty response" }
+      val root = org.json.JSONObject(trimmed)
+      if (root.has("success") && !root.optBoolean("success", true)) {
+        val errObj = root.optJSONObject("error")
+        val msg = errObj?.optString("message").orEmpty()
+          .ifBlank { root.optString("message") }
+          .ifBlank { "PNR lookup rejected by provider" }
+        error(msg)
+      }
+      val data = root.optJSONObject("data") ?: root
+      val trainObj = data.optJSONObject("train")
+      val journeyObj = data.optJSONObject("journey")
+      val chartingObj = data.optJSONObject("charting")
+
+      fun codeFromNode(obj: org.json.JSONObject?, key: String): String {
+        if (obj == null || obj.isNull(key)) return ""
+        return obj.optJSONObject(key)?.optString("code").orEmpty()
+          .ifBlank { obj.optString(key) }
+      }
+
+      val pnrNo = data.optString("pnrNumber").ifBlank { data.optString("pnr") }.ifBlank { fallbackPnr }
+      val trainNo = data.optString("trainNumber").ifBlank { trainObj?.optString("number").orEmpty() }
+      val trainName = data.optString("trainName").ifBlank { trainObj?.optString("name").orEmpty() }
+      val journeyDate = data.optString("journeyDateLabel")
+        .ifBlank { journeyObj?.optString("date").orEmpty() }
+        .ifBlank { data.optString("dateOfJourney") }
+      val fromCode = data.optString("fromCode")
+        .ifBlank { codeFromNode(trainObj, "source") }
+        .ifBlank { codeFromNode(trainObj, "boardingPoint") }
+      val toCode = data.optString("toCode")
+        .ifBlank { codeFromNode(trainObj, "destination") }
+        .ifBlank { codeFromNode(trainObj, "reservationUpto") }
+      val boardingPoint = data.optString("boardingPoint")
+        .ifBlank { codeFromNode(trainObj, "boardingPoint") }
+      val reservationUpto = data.optString("reservationUpto")
+        .ifBlank { codeFromNode(trainObj, "reservationUpto") }
+      val boardingClass = data.optString("boardingClass")
+        .ifBlank { journeyObj?.optString("class").orEmpty() }
+      val quota = data.optString("quota")
+        .ifBlank { journeyObj?.optString("quota").orEmpty() }
+      val chartPrepared = if (chartingObj != null && chartingObj.has("isPrepared")) {
+        chartingObj.optBoolean("isPrepared", false)
+      } else {
+        data.optBoolean("chartPrepared", false)
+      }
+      val chartStatus = data.optString("chartStatus")
+        .ifBlank { chartingObj?.optString("status").orEmpty() }
+
+      val paxList = mutableListOf<RemotePnrPassengerDto>()
+      val paxArr = data.optJSONArray("passengers")
+      if (paxArr != null) {
+        for (i in 0 until paxArr.length()) {
+          val p = paxArr.optJSONObject(i) ?: continue
+          val berthNum = p.optInt("berthNumber", p.optInt("berth", 0))
+          paxList += RemotePnrPassengerDto(
+            passengerNumber = p.optInt("passengerNumber", p.optInt("number", i + 1)),
+            bookingStatus = p.optString("bookingStatus"),
+            currentStatus = p.optString("currentStatus"),
+            coachCode = p.optString("coachCode").ifBlank { p.optString("coach") },
+            berthNumber = berthNum.coerceAtLeast(0),
+            berthType = p.optString("berthType").ifBlank { p.optString("berthCode") },
+          )
+        }
+      }
+      val firstPax = paxList.firstOrNull { it.coachCode.isNotBlank() && it.berthNumber > 0 } ?: paxList.firstOrNull()
+      val bookingStatus = data.optString("bookingStatus").ifBlank { firstPax?.bookingStatus.orEmpty() }
+      val currentStatus = data.optString("currentStatus").ifBlank { firstPax?.currentStatus.orEmpty() }
+      val coachCode = data.optString("coachCode").ifBlank { firstPax?.coachCode.orEmpty() }
+      val berthNumber = data.optInt("berthNumber", 0).takeIf { it > 0 } ?: (firstPax?.berthNumber ?: 0)
+
+      return RemotePnrDto(
+        pnrNumber = pnrNo.trim(),
+        trainNumber = trainNo.trim(),
+        trainName = trainName.trim(),
+        journeyDateLabel = journeyDate.trim(),
+        fromCode = fromCode.trim().uppercase(java.util.Locale.US),
+        toCode = toCode.trim().uppercase(java.util.Locale.US),
+        boardingClass = boardingClass.trim(),
+        bookingStatus = bookingStatus.trim(),
+        currentStatus = currentStatus.trim(),
+        coachCode = coachCode.trim(),
+        berthNumber = berthNumber,
+        chartPrepared = chartPrepared,
+        passengers = paxList,
+        quota = quota.trim(),
+        boardingPoint = boardingPoint.trim().uppercase(java.util.Locale.US),
+        reservationUpto = reservationUpto.trim().uppercase(java.util.Locale.US),
+        chartStatus = chartStatus.trim(),
+      )
     }
   }
 }

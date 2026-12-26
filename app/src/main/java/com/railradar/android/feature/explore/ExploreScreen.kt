@@ -47,6 +47,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,6 +72,7 @@ import com.railradar.android.core.designsystem.LocalRailRadarColors
 import com.railradar.android.core.designsystem.StationCodeChip
 import com.railradar.android.core.designsystem.TactileFilterPill
 import com.railradar.android.core.designsystem.TelemetryNumericStyle
+import com.railradar.android.core.links.OfficialRailApps
 import com.railradar.android.core.share.ShareCardExporter
 import com.railradar.android.domain.model.PhotoCategory
 import com.railradar.android.domain.model.PnrLookupSource
@@ -79,6 +81,7 @@ import com.railradar.android.domain.model.StationInfo
 import com.railradar.android.feature.radar.PhotoSpecsDialog
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -87,6 +90,7 @@ fun ExploreScreen(
   viewModel: ExploreViewModel,
   onInspectTrainWithPnr: (trainNumber: String, coachCode: String?, berthNumber: Int?) -> Unit,
   onFlyToLandmark: (RailwayLandmark) -> Unit,
+  onOpenApiSettings: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -94,6 +98,29 @@ fun ExploreScreen(
   val context = LocalContext.current
   val coroutineScope = rememberCoroutineScope()
   var stationPickerTarget by remember { mutableStateOf<String?>(null) }
+  val apiConfigured = state.customApiEndpoint.isNotBlank()
+  val apiHost = remember(state.customApiEndpoint) {
+    runCatching { java.net.URI(state.customApiEndpoint.trim()).host.orEmpty() }.getOrDefault("")
+  }.ifBlank { state.customApiEndpoint }
+  val hasIrctcApp = remember(context) {
+    OfficialRailApps.isInstalled(context, OfficialRailApps.PKG_IRCTC)
+  }
+  val hasRailOneApp = remember(context) {
+    OfficialRailApps.isInstalled(context, OfficialRailApps.PKG_RAILONE)
+  }
+
+  LaunchedEffect(state.section, state.pnrAutoRefresh, state.customApiEndpoint, state.savedPnrs.size) {
+    if (state.section == ExploreSection.PNR &&
+      state.pnrAutoRefresh &&
+      state.customApiEndpoint.isNotBlank() &&
+      state.savedPnrs.isNotEmpty()
+    ) {
+      while (true) {
+        delay(60_000L)
+        viewModel.refreshAllPnrs()
+      }
+    }
+  }
 
   Column(
     modifier = modifier
@@ -152,6 +179,51 @@ fun ExploreScreen(
           }
         }
         ExploreSection.PNR -> {
+          item(key = "pnr_connection_banner") {
+            Surface(
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("pnr_api_status_card"),
+              shape = MaterialTheme.shapes.medium,
+              color = if (apiConfigured) ext.statusOnTime.copy(alpha = 0.1f) else ext.statusMinorDelay.copy(alpha = 0.1f),
+              border = BorderStroke(
+                1.dp,
+                (if (apiConfigured) ext.statusOnTime else ext.statusMinorDelay).copy(alpha = 0.4f),
+              ),
+            ) {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                  Text(
+                    text = if (apiConfigured) "Real-time PNR API Connected" else "Official IRCTC / Live API Needed",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = if (apiConfigured) ext.statusOnTime else ext.statusMinorDelay,
+                  )
+                  Text(
+                    text = if (apiConfigured) {
+                      "$apiHost${if (state.hasCustomApiKey) " · API key saved" else " · No API key"}"
+                    } else {
+                      "IRCTC PNR is CAPTCHA-gated. Link api.railradar.in/v1 + key or launch IRCTC/indianrail below."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ext.onSurfaceMuted,
+                  )
+                }
+                TextButton(
+                  onClick = onOpenApiSettings,
+                  modifier = Modifier.testTag("pnr_configure_api_button"),
+                ) {
+                  Text(if (apiConfigured) "API" else "Configure")
+                }
+              }
+            }
+          }
+
           item(key = "pnr_lookup") {
             Surface(
               modifier = Modifier.fillMaxWidth(),
@@ -163,7 +235,7 @@ fun ExploreScreen(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
               ) {
-                Text("10-digit PNR tracker (offline-cached)", style = MaterialTheme.typography.titleSmall)
+                Text("10-digit PNR tracker (real-time + offline cache)", style = MaterialTheme.typography.titleSmall)
                 OutlinedTextField(
                   value = state.pnrInput,
                   onValueChange = viewModel::onPnrInputChanged,
@@ -177,14 +249,78 @@ fun ExploreScreen(
                     .fillMaxWidth()
                     .testTag("pnr_input"),
                 )
+                if (state.pnrIsLoading) {
+                  LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
                 Button(
                   onClick = viewModel::checkPnr,
+                  enabled = !state.pnrIsLoading,
                   modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
                     .testTag("check_pnr_button"),
                 ) {
-                  Text("Check PNR status")
+                  Text(if (state.pnrIsLoading) "Checking live PNR…" else "Check live PNR status")
+                }
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  OutlinedButton(
+                    onClick = { OfficialRailApps.openIrctcPnr(context, state.pnrInput) },
+                    modifier = Modifier
+                      .weight(1f)
+                      .heightIn(min = 44.dp)
+                      .testTag("pnr_open_irctc_app"),
+                  ) {
+                    Text(if (hasIrctcApp) "IRCTC App" else "IRCTC Web", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                  }
+                  OutlinedButton(
+                    onClick = { OfficialRailApps.openIndianRailPnrWeb(context, state.pnrInput) },
+                    modifier = Modifier
+                      .weight(1f)
+                      .heightIn(min = 44.dp)
+                      .testTag("pnr_open_indianrail_web"),
+                  ) {
+                    Text("indianrail.gov.in", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                  }
+                }
+                OutlinedButton(
+                  onClick = { OfficialRailApps.openRailOne(context, state.pnrInput) },
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .testTag("pnr_open_railone_app"),
+                ) {
+                  Text(
+                    text = if (hasRailOneApp) "Open Official RailOne App (copies PNR)" else "Get Official RailOne App (CRIS)",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              }
+            }
+          }
+
+          if (state.savedPnrs.isNotEmpty() && apiConfigured) {
+            item(key = "pnr_live_controls") {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                TactileFilterPill(
+                  label = if (state.pnrAutoRefresh) "Auto-refresh 60s ON" else "Auto-refresh 60s",
+                  selected = state.pnrAutoRefresh,
+                  onClick = viewModel::togglePnrAutoRefresh,
+                  modifier = Modifier.testTag("pnr_auto_refresh_toggle"),
+                )
+                TextButton(
+                  onClick = viewModel::refreshAllPnrs,
+                  enabled = !state.pnrIsLoading,
+                  modifier = Modifier.testTag("pnr_refresh_all_button"),
+                ) {
+                  Text("Refresh all (${state.savedPnrs.size})")
                 }
               }
             }
@@ -199,7 +335,7 @@ fun ExploreScreen(
                 border = BorderStroke(1.dp, ext.glassStroke),
               ) {
                 Text(
-                  text = "Enter any 10-digit IRCTC PNR above. Results cache locally in Room for zero-signal corridors.",
+                  text = "Enter a 10-digit PNR above. Live results cache locally in Room for zero-signal corridors, and tapping IRCTC App / indianrail.gov.in copies your PNR automatically.",
                   style = MaterialTheme.typography.bodySmall,
                   color = ext.onSurfaceMuted,
                   modifier = Modifier.padding(14.dp),
@@ -220,6 +356,16 @@ fun ExploreScreen(
                 )
               } else {
                 null
+              }
+              val checkedAgoLabel = remember(pnr.lastCheckedMillis) {
+                if (pnr.lastCheckedMillis <= 0L) "" else {
+                  val sec = ((System.currentTimeMillis() - pnr.lastCheckedMillis) / 1000L).coerceAtLeast(0L)
+                  when {
+                    sec < 60L -> "Checked ${sec}s ago"
+                    sec < 3600L -> "Checked ${sec / 60L}m ago"
+                    else -> "Checked ${sec / 3600L}h ago"
+                  }
+                }
               }
               Surface(
                 modifier = Modifier
@@ -291,6 +437,13 @@ fun ExploreScreen(
                       color = ext.onSurfaceMuted,
                     )
                   }
+                  if (checkedAgoLabel.isNotBlank()) {
+                    Text(
+                      text = checkedAgoLabel,
+                      style = MaterialTheme.typography.labelSmall,
+                      color = ext.onSurfaceMuted,
+                    )
+                  }
                   val paxRows = pnr.passengers.ifEmpty {
                     listOf(
                       com.railradar.android.domain.model.PnrPassenger(
@@ -350,22 +503,22 @@ fun ExploreScreen(
                       }
                     } else {
                       OutlinedButton(
-                        onClick = {
-                          runCatching {
-                            val intent = Intent(
-                              Intent.ACTION_VIEW,
-                              android.net.Uri.parse("https://www.indianrail.gov.in/enquiry/PNR/PnrEnquiry.html"),
-                            )
-                            context.startActivity(intent)
-                          }
-                        },
+                        onClick = { OfficialRailApps.openIrctcPnr(context, pnr.pnrNumber) },
                         modifier = Modifier
                           .weight(1f)
                           .heightIn(min = 48.dp)
                           .testTag("verify_irctc_${pnr.pnrNumber}"),
                       ) {
-                        Text("Verify on indianrail.gov.in", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (hasIrctcApp) "Verify in IRCTC App" else "Verify on indianrail", maxLines = 1, overflow = TextOverflow.Ellipsis)
                       }
+                    }
+                    TextButton(
+                      onClick = { OfficialRailApps.openIrctcPnr(context, pnr.pnrNumber) },
+                      modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("irctc_card_${pnr.pnrNumber}"),
+                    ) {
+                      Text("IRCTC")
                     }
                     TextButton(
                       onClick = { viewModel.refreshPnr(pnr.pnrNumber) },

@@ -872,5 +872,84 @@ class ExampleRobolectricTest {
     assertTrue("Expected NDLS board rows from SQL JOIN", stationRepo.getStationBoard("NDLS", 24).isNotEmpty())
     ds.close()
   }
+
+  @Test
+  fun livePnrEnvelope_andHealthCheckUrl_workProperly() {
+    // 1. Documented api.railradar.in/v1/pnr/{pnr} response envelope
+    val railRadarJson = """
+      {
+        "success": true,
+        "data": {
+          "pnrNumber": "1234567890",
+          "train": {
+            "number": "12951",
+            "name": "Mumbai Central - New Delhi Rajdhani Express",
+            "source": { "code": "MMCT", "name": "Mumbai Central" },
+            "destination": { "code": "NDLS", "name": "New Delhi" },
+            "boardingPoint": { "code": "MMCT", "name": "Mumbai Central" },
+            "reservationUpto": { "code": "NDLS", "name": "New Delhi" }
+          },
+          "journey": { "date": "2026-12-24", "class": "3A", "quota": "GN" },
+          "charting": { "isPrepared": false, "status": "Chart Not Prepared" },
+          "passengers": [
+            {
+              "passengerNumber": 1,
+              "bookingStatus": "WL/14/GN",
+              "currentStatus": "CNF",
+              "coach": "B4",
+              "berthNumber": 58,
+              "berthCode": "LB"
+            }
+          ]
+        }
+      }
+    """.trimIndent()
+    val parsed = KtorAndSimulatedTelemetryDataSource.decodeRemotePnrPayload(railRadarJson, "0000000000")
+    assertEquals("1234567890", parsed.pnrNumber)
+    assertEquals("12951", parsed.trainNumber)
+    assertEquals("MMCT", parsed.fromCode)
+    assertEquals("NDLS", parsed.toCode)
+    assertEquals("3A", parsed.boardingClass)
+    assertEquals("GN", parsed.quota)
+    assertEquals("Chart Not Prepared", parsed.chartStatus)
+    assertEquals("CNF", parsed.currentStatus)
+    assertEquals("B4", parsed.coachCode)
+    assertEquals(58, parsed.berthNumber)
+    assertEquals(1, parsed.passengers.size)
+    assertEquals("LB", parsed.passengers[0].berthType)
+
+    // 2. Flat custom proxy JSON stays supported
+    val flatJson = """
+      {"pnrNumber":"9876543210","trainNumber":"12301","trainName":"Howrah Rajdhani","journeyDateLabel":"2026-12-28","fromCode":"HWH","toCode":"NDLS","boardingClass":"2A","bookingStatus":"CNF","currentStatus":"CNF","coachCode":"A1","berthNumber":12,"chartPrepared":true}
+    """.trimIndent()
+    val flat = KtorAndSimulatedTelemetryDataSource.decodeRemotePnrPayload(flatJson, "9876543210")
+    assertEquals("12301", flat.trainNumber)
+    assertEquals("A1", flat.coachCode)
+    assertEquals(12, flat.berthNumber)
+    assertTrue(flat.chartPrepared)
+
+    // 3. Envelope error returns explicit failure message
+    val errJson = """{"success":false,"error":{"message":"PNR not found"}}"""
+    val thrown = runCatching {
+      KtorAndSimulatedTelemetryDataSource.decodeRemotePnrPayload(errJson, "1234567890")
+    }.exceptionOrNull()
+    assertNotNull(thrown)
+    assertTrue(thrown!!.message!!.contains("PNR not found"))
+
+    // 4. buildHealthCheckUrl routes api.railradar.in/v1 to exceptions/summary while preserving custom URLs
+    assertEquals(
+      "https://api.railradar.in/v1/trains/exceptions/summary",
+      KtorAndSimulatedTelemetryDataSource.buildHealthCheckUrl("https://api.railradar.in/v1"),
+    )
+    assertEquals(
+      "https://api.railradar.in/v1/trains/exceptions/summary",
+      KtorAndSimulatedTelemetryDataSource.buildHealthCheckUrl("https://api.railradar.in"),
+    )
+    assertEquals(
+      "https://custom.example.com/rail/live",
+      KtorAndSimulatedTelemetryDataSource.buildHealthCheckUrl("https://custom.example.com/rail/live/"),
+    )
+    assertTrue(KtorAndSimulatedTelemetryDataSource.isRailRadarSuccessEnvelope(railRadarJson))
+  }
 }
 

@@ -513,7 +513,7 @@ class StationRepositoryImpl(
     }
     Result.failure(
       IllegalStateException(
-        "No live PNR endpoint configured. Add an HTTPS rail API in Settings or check on indianrail.gov.in.",
+        "No live PNR API configured. Tap Configure API (e.g. api.railradar.in/v1 + key) or open IRCTC / indianrail.gov.in below.",
       ),
     )
   }
