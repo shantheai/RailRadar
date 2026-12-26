@@ -105,6 +105,7 @@ fun ExploreScreen(
   val coroutineScope = rememberCoroutineScope()
   var stationPickerTarget by remember { mutableStateOf<String?>(null) }
   var showOfficialServicesSheet by remember { mutableStateOf(false) }
+  var showOfficialPnrWebSheet by remember { mutableStateOf(false) }
   var showSmsImportDialog by remember { mutableStateOf(false) }
   var smsImportText by remember { mutableStateOf("") }
   var revealedPnrs by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -212,10 +213,10 @@ fun ExploreScreen(
                 .fillMaxWidth()
                 .testTag("pnr_api_status_card"),
               shape = MaterialTheme.shapes.medium,
-              color = if (apiConfigured) ext.statusOnTime.copy(alpha = 0.1f) else ext.statusMinorDelay.copy(alpha = 0.1f),
+              color = if (apiConfigured) ext.statusOnTime.copy(alpha = 0.1f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
               border = BorderStroke(
                 1.dp,
-                (if (apiConfigured) ext.statusOnTime else ext.statusMinorDelay).copy(alpha = 0.4f),
+                (if (apiConfigured) ext.statusOnTime else MaterialTheme.colorScheme.primary).copy(alpha = 0.4f),
               ),
             ) {
               Row(
@@ -227,15 +228,15 @@ fun ExploreScreen(
               ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                   Text(
-                    text = if (apiConfigured) "Real-time PNR API Connected" else "Official IRCTC / Live API Needed",
+                    text = if (apiConfigured) "Real-time PNR API Connected" else "Instant Live PNR (No Key Needed)",
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                    color = if (apiConfigured) ext.statusOnTime else ext.statusMinorDelay,
+                    color = if (apiConfigured) ext.statusOnTime else MaterialTheme.colorScheme.primary,
                   )
                   Text(
                     text = if (apiConfigured) {
                       "$apiHost${if (state.hasCustomApiKey) " · API key saved" else " · No API key"}"
                     } else {
-                      "IRCTC PNR is CAPTCHA-gated. Link api.railradar.in/v1 + key or launch IRCTC/indianrail below."
+                      "Opens official Indian Railways PNR right inside RailRadar — just solve the quick captcha. Optional API key in Settings."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = ext.onSurfaceMuted,
@@ -245,7 +246,7 @@ fun ExploreScreen(
                   onClick = onOpenApiSettings,
                   modifier = Modifier.testTag("pnr_configure_api_button"),
                 ) {
-                  Text(if (apiConfigured) "API" else "Configure")
+                  Text(if (apiConfigured) "API" else "API Key")
                 }
               }
             }
@@ -345,14 +346,42 @@ fun ExploreScreen(
                   LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
                 Button(
-                  onClick = viewModel::checkPnr,
+                  onClick = {
+                    if (state.pnrInput.length != 10) {
+                      viewModel.checkPnr()
+                    } else if (apiConfigured) {
+                      viewModel.checkPnr()
+                    } else {
+                      showOfficialPnrWebSheet = true
+                    }
+                  },
                   enabled = !state.pnrIsLoading,
                   modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
                     .testTag("check_pnr_button"),
                 ) {
-                  Text(if (state.pnrIsLoading) "Checking live PNR…" else "Check live PNR status")
+                  Text(
+                    when {
+                      state.pnrIsLoading -> "Checking live PNR…"
+                      apiConfigured -> "Check live PNR status"
+                      else -> "Check Live Official PNR (In-App)"
+                    },
+                  )
+                }
+                if (apiConfigured) {
+                  OutlinedButton(
+                    onClick = {
+                      if (state.pnrInput.length != 10) viewModel.checkPnr()
+                      else showOfficialPnrWebSheet = true
+                    },
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .heightIn(min = 44.dp)
+                      .testTag("pnr_open_in_app_official"),
+                  ) {
+                    Text("Check on Official Portal (In-App)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                  }
                 }
                 OutlinedButton(
                   onClick = {
@@ -1593,6 +1622,14 @@ fun ExploreScreen(
     com.railradar.android.feature.links.OfficialRailServicesSheet(
       prefillPnrNumber = state.pnrInput.ifBlank { null },
       onDismiss = { showOfficialServicesSheet = false },
+    )
+  }
+
+  if (showOfficialPnrWebSheet) {
+    OfficialPnrWebSheet(
+      pnrNumber = state.pnrInput,
+      onSaveResultText = { extractedText -> viewModel.importPnrFromText(extractedText) },
+      onDismiss = { showOfficialPnrWebSheet = false },
     )
   }
 

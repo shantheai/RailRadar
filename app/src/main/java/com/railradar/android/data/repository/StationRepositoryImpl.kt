@@ -555,7 +555,7 @@ class StationRepositoryImpl(
       lastCheckedMillis = System.currentTimeMillis(),
       isDemoSimulated = false,
       passengersJson = IndiaRailCatalog.json.encodeToString(passengers),
-      chartStatus = "Imported from SMS · verify chart on IRCTC",
+      chartStatus = "Imported from SMS / portal · verify chart on IRCTC",
     )
     passportDao.upsertPnr(entity)
     Result.success(entity.toDomain(sourceOverride = PnrLookupSource.IMPORTED_SMS))
@@ -673,7 +673,7 @@ class StationRepositoryImpl(
       isDemoSimulated = isDemoSimulated,
       source = sourceOverride ?: when {
         isDemoSimulated -> PnrLookupSource.DEMO
-        chartStatus.startsWith("Imported from SMS") -> PnrLookupSource.IMPORTED_SMS
+        chartStatus.startsWith("Imported from ") -> PnrLookupSource.IMPORTED_SMS
         else -> PnrLookupSource.CACHED
       },
       passengers = parsedPassengers,

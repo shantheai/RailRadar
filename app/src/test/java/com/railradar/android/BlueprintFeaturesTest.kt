@@ -158,4 +158,70 @@ class BlueprintFeaturesTest {
     assertNull(mealWindowForTime("23:30"))
     assertNull(mealWindowForTime("--"))
   }
+
+  @Test
+  fun `official pnr webview allowlist enforces https indianrail domain`() {
+    assertTrue(
+      com.railradar.android.feature.explore.isAllowedOfficialPnrUrl(
+        "https://www.indianrail.gov.in/enquiry/PNR/PnrEnquiry.html",
+      ),
+    )
+    assertTrue(
+      com.railradar.android.feature.explore.isAllowedOfficialPnrUrl(
+        "https://indianrail.gov.in/enquiry/PNR/PnrEnquiry.html",
+      ),
+    )
+    assertFalse(
+      com.railradar.android.feature.explore.isAllowedOfficialPnrUrl(
+        "http://www.indianrail.gov.in/enquiry/PNR/PnrEnquiry.html",
+      ),
+    )
+    assertFalse(
+      com.railradar.android.feature.explore.isAllowedOfficialPnrUrl(
+        "https://indianrail.gov.in.evil.example/pnr",
+      ),
+    )
+    assertFalse(
+      com.railradar.android.feature.explore.isAllowedOfficialPnrUrl(
+        "https://indianrail.gov.in@evil.example/pnr",
+      ),
+    )
+    assertFalse(com.railradar.android.feature.explore.isAllowedOfficialPnrUrl("javascript:alert(1)"))
+  }
+
+  @Test
+  fun `official pnr autofill script only accepts 10 digits and never touches captcha`() {
+    assertNull(com.railradar.android.feature.explore.buildPnrAutofillScript("12345"))
+    val script = com.railradar.android.feature.explore.buildPnrAutofillScript("4512367890")
+    assertNotNull(script)
+    assertTrue(script!!.contains("4512367890"))
+    assertFalse(script.lowercase().contains("captcha"))
+    assertFalse(script.lowercase().contains(".submit("))
+  }
+
+  @Test
+  fun `official pnr result extractor isolates queried block and ignores legends`() {
+    val preSubmit = "Enter PNR No. LEGENDS CNF Confirmed RAC Reservation Against Cancellation"
+    assertNull(com.railradar.android.feature.explore.extractOfficialPnrResultText(preSubmit, "4512367890"))
+
+    val loadedPage = """
+      Enter PNR No.
+      You Queried For : PNR Number: 4512367890
+      12951 MUMBAI RAJDHANI 28-12-2026 MMCT NDLS 3A
+      Passenger 1  RLWL/12  CNF/B4/27
+      Chart Prepared
+      LEGENDS
+      RAC Reservation Against Cancellation
+    """.trimIndent()
+    val extracted = com.railradar.android.feature.explore.extractOfficialPnrResultText(loadedPage, "4512367890")
+    assertNotNull(extracted)
+    assertTrue(extracted!!.contains("4512367890"))
+    assertFalse(extracted.contains("Reservation Against Cancellation"))
+    val parsed = PnrTextParser.parseTicketText(extracted)
+    assertNotNull(parsed)
+    assertEquals("4512367890", parsed!!.pnrNumber)
+    assertEquals("12951", parsed.trainNumber)
+    assertEquals("B4", parsed.coachCode)
+    assertEquals(27, parsed.berthNumber)
+  }
 }
