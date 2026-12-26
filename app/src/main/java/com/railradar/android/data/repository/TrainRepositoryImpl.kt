@@ -41,12 +41,16 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+import androidx.room.withTransaction
+import com.railradar.android.data.local.RailDatabase
+
 class TrainRepositoryImpl(
   private val appContext: Context,
   private val trainDao: TrainDao,
   private val telemetryDataSource: TelemetryDataSource,
   private val preferencesRepository: PreferencesRepositoryImpl,
   private val networkMonitor: NetworkMonitor,
+  private val database: RailDatabase? = null,
 ) : TrainRepository {
 
   private val seedMutex = Mutex()
@@ -65,39 +69,72 @@ class TrainRepositoryImpl(
     seedMutex.withLock {
       if (isCatalogSeeded) return
       withContext(Dispatchers.IO) {
-        val trains = IndiaRailCatalog.buildSeedTrains(appContext)
-        val stations = IndiaRailCatalog.stations
+        // Fast-path: skip re-parsing the 11.2 MB bundled dataset when already seeded cleanly.
+        val existingTrains = trainDao.countTrains()
+        val existingStations = trainDao.countStations()
+        val existingHalts = trainDao.countHalts()
         val flagshipPolyLen = trainDao.getTrainByNumber("22436")?.polylineJson?.length ?: 0
         if (
-          trainDao.countTrains() != trains.size ||
-          trainDao.countStations() < stations.size ||
-          trainDao.countHalts() == 0 ||
+          existingTrains >= 5_000 &&
+          existingStations >= 8_000 &&
+          existingHalts >= 300_000 &&
+          flagshipPolyLen >= 1200
+        ) {
+          isCatalogSeeded = true
+          return@withContext
+        }
+
+        val trains = IndiaRailCatalog.buildSeedTrains(appContext)
+        val stations = IndiaRailCatalog.stations
+        if (
+          existingTrains != trains.size ||
+          existingStations < stations.size ||
+          existingHalts == 0 ||
           flagshipPolyLen < 1200
         ) {
-          val haltEntities = ArrayList<TrainHaltEntity>(trains.size * 8)
-          trains.forEach { t ->
-            val halts = IndiaRailCatalog.decodeHalts(t.haltsJson, 0f)
-            halts.forEachIndexed { idx, h ->
-              haltEntities.add(
-                TrainHaltEntity(
-                  trainNumber = t.trainNumber,
-                  haltSeq = idx,
-                  stationCode = h.stationCode.uppercase(java.util.Locale.US),
-                  stationName = h.stationName,
-                  regionalName = h.regionalName,
-                  distanceKm = h.distanceKm,
-                  scheduledArrival = h.scheduledArrival,
-                  scheduledDeparture = h.scheduledDeparture,
-                  dayOffset = h.dayOffset,
-                  platformNumber = h.platformNumber,
-                  expectedDelayMinutes = h.expectedDelayMinutes,
-                ),
-              )
+          val seedBlock: suspend () -> Unit = {
+            trainDao.clearTrainHalts()
+            trainDao.clearTrains()
+            trainDao.clearStations()
+            trainDao.clearFtsEntries()
+            trains.chunked(500).forEach { trainDao.insertTrains(it) }
+            stations.chunked(500).forEach { trainDao.insertStations(it) }
+            // Stream-decode halts 50 trains at a time so 348k TrainHaltEntity rows are never all held in RAM.
+            val haltBatch = ArrayList<TrainHaltEntity>(2048)
+            trains.chunked(50).forEach { trainChunk ->
+              haltBatch.clear()
+              trainChunk.forEach { t ->
+                val halts = IndiaRailCatalog.decodeHalts(t.haltsJson, 0f)
+                halts.forEachIndexed { idx, h ->
+                  haltBatch.add(
+                    TrainHaltEntity(
+                      trainNumber = t.trainNumber,
+                      haltSeq = idx,
+                      stationCode = h.stationCode.uppercase(java.util.Locale.US),
+                      stationName = h.stationName,
+                      regionalName = h.regionalName,
+                      distanceKm = h.distanceKm,
+                      scheduledArrival = h.scheduledArrival,
+                      scheduledDeparture = h.scheduledDeparture,
+                      dayOffset = h.dayOffset,
+                      platformNumber = h.platformNumber,
+                      expectedDelayMinutes = h.expectedDelayMinutes,
+                    ),
+                  )
+                  if (haltBatch.size >= 500) {
+                    trainDao.insertTrainHalts(haltBatch)
+                    haltBatch.clear()
+                  }
+                }
+              }
+              if (haltBatch.isNotEmpty()) {
+                trainDao.insertTrainHalts(haltBatch)
+                haltBatch.clear()
+              }
             }
-          }
-          val ftsEntries = buildList {
+            val ftsBatch = ArrayList<RailSearchFtsEntity>(500)
             trains.forEach { t ->
-              add(
+              ftsBatch.add(
                 RailSearchFtsEntity(
                   codeOrNumber = t.trainNumber,
                   title = "${t.trainNumber} ${t.trainName}",
@@ -105,10 +142,14 @@ class TrainRepositoryImpl(
                   isStation = 0,
                 ),
               )
+              if (ftsBatch.size >= 500) {
+                trainDao.insertFtsEntries(ftsBatch)
+                ftsBatch.clear()
+              }
             }
             stations.forEach { s ->
               val nameDisplay = if (s.regionalName.isNotBlank()) "${s.code} ${s.name} ${s.regionalName}" else "${s.code} ${s.name}"
-              add(
+              ftsBatch.add(
                 RailSearchFtsEntity(
                   codeOrNumber = s.code,
                   title = nameDisplay,
@@ -116,14 +157,21 @@ class TrainRepositoryImpl(
                   isStation = 1,
                 ),
               )
+              if (ftsBatch.size >= 500) {
+                trainDao.insertFtsEntries(ftsBatch)
+                ftsBatch.clear()
+              }
+            }
+            if (ftsBatch.isNotEmpty()) {
+              trainDao.insertFtsEntries(ftsBatch)
+              ftsBatch.clear()
             }
           }
-          trainDao.replaceCatalog(
-            trains = trains,
-            stations = stations,
-            halts = haltEntities,
-            ftsEntries = ftsEntries,
-          )
+          if (database != null) {
+            database.withTransaction { seedBlock() }
+          } else {
+            seedBlock()
+          }
         }
         isCatalogSeeded = true
       }

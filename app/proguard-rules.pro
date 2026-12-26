@@ -26,6 +26,8 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keep,allowobfuscation,allowshrinking interface kotlinx.serialization.KSerializer
+-keep class kotlinx.serialization.Serializable
+-keep class kotlinx.serialization.SerialName
 
 # Navigation Compose @Serializable routes (including data objects and Companion)
 -keep @kotlinx.serialization.Serializable class com.railradar.android.*Route {

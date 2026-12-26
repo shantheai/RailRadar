@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -157,7 +158,7 @@ internal fun TrainsBetweenResultsSheet(
             contentPadding = PaddingValues(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
           ) {
-            items(results, key = { "${it.row.trainNumber}_${it.row.departureLabel}_${it.matchedViaLabel.orEmpty()}" }) { item ->
+            itemsIndexed(results, key = { idx, it -> "${idx}_${it.row.trainNumber}_${it.row.departureLabel}_${it.matchedViaLabel.orEmpty()}" }) { _, item ->
               val row = item.row
               Surface(
                 onClick = { onSelectTrain(row.trainNumber) },
@@ -386,7 +387,7 @@ internal fun LiveNtesStatusSheet(
               modifier = Modifier.fillMaxWidth(),
               contentPadding = PaddingValues(bottom = 24.dp),
             ) {
-              items(status.stops, key = { "${it.stopNumber}_${it.stationCode}" }) { stop ->
+              itemsIndexed(status.stops, key = { idx, it -> "${idx}_${it.stopNumber}_${it.stationCode}" }) { _, stop ->
                 Row(
                   modifier = Modifier
                     .fillMaxWidth()
@@ -618,7 +619,7 @@ internal fun TrainExceptionsSheet(
               .weight(1f, fill = false),
             verticalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            items(filtered, key = { "${it.trainNumber}_${it.category.name}" }) { entry ->
+            itemsIndexed(filtered, key = { idx, it -> "${idx}_${it.trainNumber}_${it.category.name}" }) { _, entry ->
               Surface(
                 onClick = { onInspectTrain(entry.trainNumber) },
                 shape = RoundedCornerShape(12.dp),
@@ -756,7 +757,7 @@ internal fun AvgDelaySheet(
             contentPadding = PaddingValues(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            items(topDelayed, key = { "${it.trainNumber}_${it.scheduledArrivalLabel}_${it.scheduledDepartureLabel}" }) { row ->
+            itemsIndexed(topDelayed, key = { idx, it -> "${idx}_${it.trainNumber}_${it.scheduledArrivalLabel}_${it.scheduledDepartureLabel}" }) { _, row ->
               val d = maxOf(row.arrivalDelayMinutes ?: 0, row.departureDelayMinutes ?: 0)
               Row(
                 modifier = Modifier

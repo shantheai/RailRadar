@@ -36,10 +36,26 @@ data class StationBoardJoinRow(
   val dayOffset: Int,
 )
 
+data class TrainRouteRow(
+  val trainNumber: String,
+  val corridorId: String,
+  val electrification: String,
+  val polylineJson: String,
+)
+
 @Dao
 interface TrainDao {
   @Query("SELECT * FROM trains ORDER BY trainNumber ASC")
   suspend fun getAllTrains(): List<TrainEntity>
+
+  @Query(
+    """
+    SELECT trainNumber, corridorId, electrification, polylineJson
+    FROM trains
+    ORDER BY trainNumber ASC
+    """
+  )
+  suspend fun getAllTrainRouteRows(): List<TrainRouteRow>
 
   @Query(
     """

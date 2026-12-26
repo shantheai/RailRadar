@@ -155,11 +155,7 @@ class HomeViewModel(
   init {
     viewModelScope.launch {
       container.networkMonitor.isOnline.collect { online ->
-        val wasOffline = !_uiState.value.isOnline
         _uiState.update { it.copy(isOnline = online) }
-        if (online && (wasOffline || _uiState.value.exceptionSummary == null)) {
-          refreshExceptions()
-        }
       }
     }
 

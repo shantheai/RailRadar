@@ -25,6 +25,7 @@ class RailRadarContainer(application: Application) {
       telemetryDataSource = telemetryDataSource,
       preferencesRepository = preferencesRepository,
       networkMonitor = networkMonitor,
+      database = database,
     )
   }
 
@@ -68,12 +69,45 @@ class RailRadarContainer(application: Application) {
   }
 }
 
+object CrashLogStore {
+  private const val FILE_NAME = "last_crash.txt"
+  private const val MAX_CHARS = 12_000
+
+  fun install(app: Application) {
+    if (android.os.Build.FINGERPRINT == "robolectric") return
+    val previous = Thread.getDefaultUncaughtExceptionHandler()
+    Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+      runCatching {
+        val header = "Time: ${java.time.Instant.now()}\nThread: ${thread.name}\n" +
+          "Android: ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT})\n" +
+          "App: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n\n"
+        val trace = android.util.Log.getStackTraceString(throwable)
+        val content = (header + trace).take(MAX_CHARS)
+        java.io.File(app.filesDir, FILE_NAME).writeText(content)
+      }
+      previous?.uncaughtException(thread, throwable)
+    }
+  }
+
+  fun read(context: android.content.Context): String? {
+    return runCatching {
+      val f = java.io.File(context.filesDir, FILE_NAME)
+      if (f.exists() && f.length() > 0L) f.readText().take(MAX_CHARS) else null
+    }.getOrNull()
+  }
+
+  fun clear(context: android.content.Context) {
+    runCatching { java.io.File(context.filesDir, FILE_NAME).delete() }
+  }
+}
+
 class RailRadarApp : Application() {
   lateinit var container: RailRadarContainer
     private set
 
   override fun onCreate() {
     super.onCreate()
+    CrashLogStore.install(this)
     container = RailRadarContainer(this)
     container.alarmScheduler.ensureChannel()
     if (android.os.Build.FINGERPRINT != "robolectric") {

@@ -231,7 +231,7 @@ class RadarViewModel(
   private fun loadCorridorsAndRoutes() {
     viewModelScope.launch(Dispatchers.IO) {
       container.trainRepository.ensureSeeded()
-      val entities = container.database.trainDao().getAllTrains()
+      val entities = container.database.trainDao().getAllTrainRouteRows()
       val routes = HashMap<String, List<GeoPoint>>(entities.size)
       val polyCache = HashMap<String, Pair<List<GeoPoint>, DoubleArray>>()
       val uniqueCorridors = LinkedHashMap<String, CorridorTrackLine>()

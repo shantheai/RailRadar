@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
@@ -717,7 +718,7 @@ fun StationBoardScreen(
           }
         }
       } else {
-        items(state.entries, key = { "${it.trainNumber}_${it.scheduledTimeLabel}_${it.isArrival}" }) { entry ->
+        itemsIndexed(state.entries, key = { idx, it -> "${idx}_${it.trainNumber}_${it.scheduledTimeLabel}_${it.isArrival}" }) { _, entry ->
           Surface(
             onClick = { onInspectTrain(entry.trainNumber) },
             modifier = Modifier
