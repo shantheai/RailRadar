@@ -15,3 +15,43 @@
 -dontwarn io.ktor.**
 -dontwarn org.slf4j.**
 -keep class androidx.glance.** { *; }
+
+# kotlinx.serialization Companion / serializer() safety
+-if @kotlinx.serialization.Serializable class **
+-keepclassmembers class <1> {
+    static <1>$Companion Companion;
+}
+-if @kotlinx.serialization.Serializable class **
+-keepclassmembers class <1>$Companion {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,allowobfuscation,allowshrinking interface kotlinx.serialization.KSerializer
+
+# Navigation Compose @Serializable routes (including data objects and Companion)
+-keep @kotlinx.serialization.Serializable class com.railradar.android.*Route {
+    public static ** INSTANCE;
+    public static ** Companion;
+    kotlinx.serialization.KSerializer serializer();
+}
+-keep class com.railradar.android.*Route$Companion {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+
+# Room Database and generated *_Impl constructors
+-keep class * extends androidx.room.RoomDatabase {
+    public <init>();
+}
+-keep class com.railradar.android.data.local.*_Impl {
+    public <init>();
+}
+
+# WorkManager CoroutineWorker reflective constructor
+-keep class com.railradar.android.data.remote.RailSyncWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+
+# Ktor ServiceLoader extension provider for kotlinx.serialization.json
+-keep class io.ktor.serialization.kotlinx.KotlinxSerializationExtensionProvider
+-keep class io.ktor.serialization.kotlinx.json.KotlinxSerializationJsonExtensionProvider {
+    public <init>();
+}

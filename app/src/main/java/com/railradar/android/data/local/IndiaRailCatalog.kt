@@ -22,10 +22,10 @@ data class SerializedHalt(
   val regionalName: String = "",
   val scheduledArrival: String,
   val scheduledDeparture: String,
-  val expectedDelayMinutes: Int,
-  val platformNumber: String,
+  val expectedDelayMinutes: Int = 0,
+  val platformNumber: String = "1",
   val distanceKm: Int,
-  val dayOffset: Int,
+  val dayOffset: Int = 0,
   val latitude: Double,
   val longitude: Double,
 )
@@ -115,12 +115,37 @@ object IndiaRailCatalog {
     encodeDefaults = true
   }
 
+  private val compactJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = false
+  }
+
+  private const val EMPTY_JSON_ARRAY = "[]"
+
+  @Volatile
+  internal var lastCompactLoadError: String? = null
+    private set
+
+  private fun logWarn(message: String, error: Throwable? = null) {
+    runCatching {
+      if (error != null) {
+        android.util.Log.w("IndiaRailCatalog", message, error)
+      } else {
+        android.util.Log.w("IndiaRailCatalog", message)
+      }
+    }.onFailure {
+      System.err.println("IndiaRailCatalog WARN: $message${error?.let { " (${it.message})" }.orEmpty()}")
+    }
+  }
+
   private data class CatalogSnapshot(
-    val payload: BundledCatalogPayload,
     val fromAssets: Boolean,
+    val hasCompactDataset: Boolean,
     val verifiedTrackNumbers: Set<String>,
     val runningDaysByTrain: Map<String, Int>,
     val stationEntities: List<StationEntity>,
+    val landmarks: List<RailwayLandmark>,
+    val mysteryPool: List<Triple<String, String, String>>,
   )
 
   private fun mapStations(dtos: List<BundledStationDto>): List<StationEntity> = dtos.map {
@@ -138,68 +163,181 @@ object IndiaRailCatalog {
     )
   }
 
+  private fun mapLandmarks(dtos: List<BundledLandmarkDto>): List<RailwayLandmark> = dtos.map {
+    RailwayLandmark(
+      id = it.id,
+      name = it.name,
+      region = it.region,
+      corridorName = it.corridorName,
+      latitude = it.latitude,
+      longitude = it.longitude,
+      elevationMeters = it.elevationMeters,
+      engineeringFact = it.engineeringFact,
+      scenicBearing = it.scenicBearing,
+      replayTrack = it.replayTrack,
+    )
+  }
+
+  private fun mapMysteryPool(dtos: List<BundledMysteryDto>): List<Triple<String, String, String>> =
+    dtos.map { Triple(it.code, it.title, it.clue) }
+
+  private fun buildSnapshot(
+    fromAssets: Boolean,
+    hasCompact: Boolean,
+    stations: List<BundledStationDto>,
+    verified: Set<String>,
+    runningDays: Map<String, Int>,
+    landmarks: List<BundledLandmarkDto>,
+    mysteryPool: List<BundledMysteryDto>,
+  ): CatalogSnapshot = CatalogSnapshot(
+    fromAssets = fromAssets,
+    hasCompactDataset = hasCompact,
+    verifiedTrackNumbers = verified,
+    runningDaysByTrain = runningDays,
+    stationEntities = mapStations(stations),
+    landmarks = mapLandmarks(landmarks),
+    mysteryPool = mapMysteryPool(mysteryPool),
+  )
+
   @Volatile
   private var cachedSnapshot: CatalogSnapshot? = null
 
-  fun loadCatalog(context: Context? = null): BundledCatalogPayload {
-    val existing = cachedSnapshot
-    if (existing != null && (existing.fromAssets || context == null)) {
-      return existing.payload
-    }
+  @Volatile
+  private var cachedFallbackPayload: BundledCatalogPayload? = null
+
+  private fun getOrBuildFallbackPayload(): BundledCatalogPayload {
+    cachedFallbackPayload?.let { return it }
     return synchronized(this) {
-      val recheck = cachedSnapshot
-      if (recheck != null && (recheck.fromAssets || context == null)) {
-        return@synchronized recheck.payload
-      }
-      val rawLoaded = if (context != null) {
-        readAssetCatalog(context, "india_rail_catalog.json")
-          ?: readAssetCatalog(context, "india_rail_catalog.json.gz")
-      } else {
-        null
-      }
-      if (rawLoaded != null) {
-        val curated = CuratedSuburbanAndRegionalRoutes.mergeIntoCatalog(rawLoaded)
-        val mergedWithOpenData = if (context != null) {
-          mergeCompactOpenDataset(context, curated)
-        } else {
-          curated
-        }
-        val authentic = if (mergedWithOpenData.trains.size >= 1000) {
-          mergedWithOpenData
-        } else {
-          addAuthenticReturnPairs(mergedWithOpenData)
-        }
-        val verified = authentic.trains.asSequence()
+      cachedFallbackPayload?.let { return@synchronized it }
+      val fallback = addAuthenticReturnPairs(
+        CuratedSuburbanAndRegionalRoutes.mergeIntoCatalog(buildFallbackPayload()),
+      )
+      cachedFallbackPayload = fallback
+      if (cachedSnapshot == null) {
+        val verified = fallback.trains.asSequence()
           .filter { it.isVerifiedTrack }
           .map { it.trainNumber }
           .toSet()
-        val runningDays = HashMap<String, Int>(authentic.trains.size)
-        authentic.trains.forEach { runningDays[it.trainNumber] = it.runningDaysMask }
-        cachedSnapshot = CatalogSnapshot(
-          payload = authentic,
-          fromAssets = true,
-          verifiedTrackNumbers = verified,
-          runningDaysByTrain = runningDays,
-          stationEntities = mapStations(authentic.stations),
+        val runningDays = HashMap<String, Int>(fallback.trains.size)
+        fallback.trains.forEach { runningDays[it.trainNumber] = it.runningDaysMask }
+        cachedSnapshot = buildSnapshot(
+          fromAssets = false,
+          hasCompact = false,
+          stations = fallback.stations,
+          verified = verified,
+          runningDays = runningDays,
+          landmarks = fallback.landmarks,
+          mysteryPool = fallback.mysteryPool,
         )
-        return@synchronized authentic
       }
-      if (recheck != null) return@synchronized recheck.payload
-      val fallback = addAuthenticReturnPairs(CuratedSuburbanAndRegionalRoutes.mergeIntoCatalog(buildFallbackPayload()))
-      val verified = fallback.trains.asSequence()
-        .filter { it.isVerifiedTrack }
-        .map { it.trainNumber }
-        .toSet()
-      val runningDays = HashMap<String, Int>(fallback.trains.size)
-      fallback.trains.forEach { runningDays[it.trainNumber] = it.runningDaysMask }
-      cachedSnapshot = CatalogSnapshot(
-        payload = fallback,
-        fromAssets = false,
-        verifiedTrackNumbers = verified,
-        runningDaysByTrain = runningDays,
-        stationEntities = mapStations(fallback.stations),
-      )
       fallback
+    }
+  }
+
+  private fun initFallbackSnapshot(): CatalogSnapshot {
+    getOrBuildFallbackPayload()
+    return cachedSnapshot ?: synchronized(this) {
+      cachedSnapshot ?: run {
+        val fallback = getOrBuildFallbackPayload()
+        val verified = fallback.trains.asSequence()
+          .filter { it.isVerifiedTrack }
+          .map { it.trainNumber }
+          .toSet()
+        val runningDays = HashMap<String, Int>(fallback.trains.size)
+        fallback.trains.forEach { runningDays[it.trainNumber] = it.runningDaysMask }
+        buildSnapshot(
+          fromAssets = false,
+          hasCompact = false,
+          stations = fallback.stations,
+          verified = verified,
+          runningDays = runningDays,
+          landmarks = fallback.landmarks,
+          mysteryPool = fallback.mysteryPool,
+        ).also { cachedSnapshot = it }
+      }
+    }
+  }
+
+  fun loadCatalog(context: Context? = null): BundledCatalogPayload {
+    val assetContext = context?.applicationContext ?: context ?: return getOrBuildFallbackPayload()
+    val trains = ArrayList<BundledTrainDto>(5200)
+    val meta = streamCatalogFromAssets(assetContext) { dto ->
+      trains.add(dto)
+    } ?: return getOrBuildFallbackPayload()
+    return BundledCatalogPayload(
+      stations = meta.stations,
+      trains = trains,
+      landmarks = meta.landmarks,
+      mysteryPool = meta.mysteryPool,
+    )
+  }
+
+  private data class LoadedCatalogMeta(
+    val stations: List<BundledStationDto>,
+    val landmarks: List<BundledLandmarkDto>,
+    val mysteryPool: List<BundledMysteryDto>,
+  )
+
+  private fun streamCatalogFromAssets(
+    assetContext: Context,
+    onTrain: (BundledTrainDto) -> Unit,
+  ): LoadedCatalogMeta? {
+    return synchronized(this) {
+      val rawLoaded = readAssetCatalog(assetContext, "india_rail_catalog.json")
+        ?: readAssetCatalog(assetContext, "india_rail_catalog.json.gz")
+        ?: return@synchronized null
+
+      val curated = CuratedSuburbanAndRegionalRoutes.mergeIntoCatalog(rawLoaded)
+      val usedTrainNos = HashSet<String>(curated.trains.size + 5200)
+      val verified = HashSet<String>(curated.trains.size)
+      val runningDays = HashMap<String, Int>(curated.trains.size + 5200)
+
+      curated.trains.forEach { dto ->
+        usedTrainNos.add(dto.trainNumber)
+        if (dto.isVerifiedTrack) verified.add(dto.trainNumber)
+        runningDays[dto.trainNumber] = dto.runningDaysMask
+        onTrain(dto)
+      }
+
+      val (mergedStations, compactAdded) = streamCompactOpenDataset(
+        context = assetContext,
+        baseStations = curated.stations,
+        usedTrainNos = usedTrainNos,
+      ) { compactTrain ->
+        if (compactTrain.isVerifiedTrack) verified.add(compactTrain.trainNumber)
+        runningDays[compactTrain.trainNumber] = compactTrain.runningDaysMask
+        onTrain(compactTrain)
+      }
+
+      val totalBeforePairs = curated.trains.size + compactAdded
+      val hasCompact = totalBeforePairs >= 1000
+      if (!hasCompact) {
+        val withPairs = addAuthenticReturnPairs(curated.copy(stations = mergedStations))
+        for (i in curated.trains.size until withPairs.trains.size) {
+          val pair = withPairs.trains[i]
+          if (usedTrainNos.add(pair.trainNumber)) {
+            if (pair.isVerifiedTrack) verified.add(pair.trainNumber)
+            runningDays[pair.trainNumber] = pair.runningDaysMask
+            onTrain(pair)
+          }
+        }
+      }
+
+      cachedSnapshot = buildSnapshot(
+        fromAssets = true,
+        hasCompact = hasCompact,
+        stations = mergedStations,
+        verified = verified,
+        runningDays = runningDays,
+        landmarks = curated.landmarks,
+        mysteryPool = curated.mysteryPool,
+      )
+
+      LoadedCatalogMeta(
+        stations = mergedStations,
+        landmarks = curated.landmarks,
+        mysteryPool = curated.mysteryPool,
+      )
     }
   }
 
@@ -340,253 +478,414 @@ object IndiaRailCatalog {
     return payload.copy(trains = result)
   }
 
+  internal fun openMaybeGzippedStream(raw: java.io.InputStream): java.io.InputStream {
+    val buffered = java.io.BufferedInputStream(raw)
+    buffered.mark(2)
+    val b0 = buffered.read()
+    val b1 = buffered.read()
+    buffered.reset()
+    val isGzip = (b0 == 0x1F && b1 == 0x8B)
+    return if (isGzip) GZIPInputStream(buffered) else buffered
+  }
+
   private fun readAssetCatalog(context: Context, assetName: String): BundledCatalogPayload? {
-    return runCatching {
+    return try {
       context.assets.open(assetName).use { raw ->
-        val buffered = java.io.BufferedInputStream(raw)
-        buffered.mark(2)
-        val b0 = buffered.read()
-        val b1 = buffered.read()
-        buffered.reset()
-        val isGzip = (b0 == 0x1f && b1 == 0x8b)
-        val stream = if (isGzip) GZIPInputStream(buffered) else buffered
-        stream.bufferedReader(Charsets.UTF_8).use { reader ->
+        openMaybeGzippedStream(raw).bufferedReader(Charsets.UTF_8).use { reader ->
           json.decodeFromString<BundledCatalogPayload>(reader.readText())
         }
       }
-    }.getOrNull()
+    } catch (_: java.io.FileNotFoundException) {
+      null
+    } catch (err: Exception) {
+      logWarn("Failed to load bundled catalog asset '$assetName'", err)
+      null
+    }
   }
 
-  private fun mergeCompactOpenDataset(
-    context: Context,
-    base: BundledCatalogPayload,
-  ): BundledCatalogPayload {
-    return runCatching {
-      context.assets.open("ir_network_compact.json.gz").use { raw ->
-        GZIPInputStream(java.io.BufferedInputStream(raw)).bufferedReader(Charsets.UTF_8).use { reader ->
-          val root = org.json.JSONObject(reader.readText())
-          val majorsArr = root.optJSONArray("m")
-          val majorSet = HashSet<String>(majorsArr?.length() ?: 0)
-          if (majorsArr != null) {
-            for (i in 0 until majorsArr.length()) {
-              majorSet.add(majorsArr.optString(i))
-            }
-          }
+  private fun nextStringOrEmpty(reader: android.util.JsonReader): String {
+    return if (reader.peek() == android.util.JsonToken.NULL) {
+      reader.nextNull()
+      ""
+    } else {
+      reader.nextString()
+    }
+  }
 
-          val stByCode = HashMap<String, BundledStationDto>(base.stations.size + 9000)
-          val mergedStations = ArrayList<BundledStationDto>(base.stations.size + 9000)
-          base.stations.forEach { st ->
-            val updated = if (st.code in majorSet && !st.isMajorJunction) st.copy(isMajorJunction = true) else st
-            stByCode[updated.code.uppercase()] = updated
-            mergedStations.add(updated)
-          }
+  private fun nextIntOrDefault(reader: android.util.JsonReader, default: Int): Int {
+    return if (reader.peek() == android.util.JsonToken.NULL) {
+      reader.nextNull()
+      default
+    } else {
+      reader.nextInt()
+    }
+  }
 
-          val extraSt = root.optJSONArray("s")
-          if (extraSt != null) {
-            for (i in 0 until extraSt.length()) {
-              val arr = extraSt.optJSONArray(i) ?: continue
-              val code = arr.optString(0).trim().uppercase()
-              if (code.isEmpty() || code in stByCode) continue
-              val name = arr.optString(1).ifBlank { code }
-              val zone = arr.optString(2).ifBlank { "IR" }
-              val state = arr.optString(3)
-              val lat = arr.optDouble(4, Double.NaN)
-              val lon = arr.optDouble(5, Double.NaN)
-              if (!lat.isFinite() || !lon.isFinite()) continue
-              val isMajor = code in majorSet
-              val dto = BundledStationDto(
-                code = code,
-                name = name,
-                regionalName = "",
-                zone = zone,
-                state = state,
-                latitude = lat,
-                longitude = lon,
-                platformsCount = if (isMajor) 6 else 2,
-                elevationMeters = 120,
-                isMajorJunction = isMajor,
-              )
-              stByCode[code] = dto
-              mergedStations.add(dto)
-            }
-          }
+  private fun nextDoubleOrNaN(reader: android.util.JsonReader): Double {
+    return if (reader.peek() == android.util.JsonToken.NULL) {
+      reader.nextNull()
+      Double.NaN
+    } else {
+      reader.nextDouble()
+    }
+  }
 
-          val rakeNames = arrayOf(
-            RakeType.VANDE_BHARAT.name,
-            RakeType.RAJDHANI_LHB.name,
-            RakeType.SHATABDI_LHB.name,
-            RakeType.EXPRESS_LHB.name,
-            RakeType.EXPRESS_ICF.name,
-            RakeType.FREIGHT.name,
-          )
-          val usedTrainNos = base.trains.map { it.trainNumber }.toHashSet()
-          val mergedTrains = ArrayList<BundledTrainDto>(base.trains.size + 5200)
-          mergedTrains.addAll(base.trains)
+  private data class RawCompactHalt(
+    val stationCode: String,
+    val arrival: String,
+    val departure: String,
+    val distanceKm: Int,
+    val dayOffset: Int,
+  )
 
-          val extraTr = root.optJSONArray("t")
-          if (extraTr != null) {
-            for (i in 0 until extraTr.length()) {
-              val tr = extraTr.optJSONArray(i) ?: continue
-              val num = tr.optString(0).trim()
-              if (num.isEmpty() || !usedTrainNos.add(num)) continue
-              val name = tr.optString(1).ifBlank { "Train $num" }
-              val rakeIdx = tr.optInt(2, 4).coerceIn(0, rakeNames.lastIndex)
-              val rakeName = rakeNames[rakeIdx]
-              val isDiesel = tr.optInt(3, 0) == 1
-              val distKm = tr.optInt(4, 100).coerceAtLeast(10)
-              val runMask = tr.optInt(5, 127).let { if (it in 1..127) it else 127 }
-              val hArr = tr.optJSONArray(6) ?: continue
-              if (hArr.length() < 2) continue
+  private data class RawCompactTrain(
+    val number: String,
+    val name: String,
+    val rakeIdx: Int,
+    val isDiesel: Boolean,
+    val distanceKm: Int,
+    val runMask: Int,
+    val halts: List<RawCompactHalt>,
+  )
 
-              val halts = ArrayList<SerializedHalt>(hArr.length())
-              for (j in 0 until hArr.length()) {
-                val h = hArr.optJSONArray(j) ?: continue
-                val sc = h.optString(0).uppercase()
-                val st = stByCode[sc] ?: continue
-                val arrS = h.optString(1).ifEmpty { "--" }
-                val depS = h.optString(2).ifEmpty { "--" }
-                val km = h.optInt(3, 0)
-                val dayOff = h.optInt(4, 0).coerceAtLeast(0)
-                halts.add(
-                  SerializedHalt(
-                    stationCode = st.code,
-                    stationName = st.name,
-                    regionalName = st.regionalName,
-                    scheduledArrival = arrS,
-                    scheduledDeparture = depS,
-                    expectedDelayMinutes = 0,
-                    platformNumber = "1",
-                    distanceKm = km,
-                    dayOffset = dayOff,
-                    latitude = st.latitude,
-                    longitude = st.longitude,
-                  ),
-                )
-              }
-              if (halts.size < 2) continue
-              val orig = halts.first()
-              val dest = halts.last()
-              val avgSpeed = when (rakeName) {
-                RakeType.VANDE_BHARAT.name -> 82
-                RakeType.RAJDHANI_LHB.name -> 78
-                RakeType.SHATABDI_LHB.name -> 74
-                RakeType.EXPRESS_LHB.name -> 58
-                RakeType.FREIGHT.name -> 38
-                else -> 44
-              }
-              val maxSpeed = when (rakeName) {
-                RakeType.VANDE_BHARAT.name -> 160
-                RakeType.RAJDHANI_LHB.name -> 130
-                RakeType.SHATABDI_LHB.name -> 130
-                RakeType.EXPRESS_LHB.name -> 110
-                RakeType.FREIGHT.name -> 75
-                else -> 95
-              }
-              mergedTrains.add(
-                BundledTrainDto(
-                  trainNumber = num,
-                  trainName = name,
-                  rakeType = rakeName,
-                  corridorId = "${orig.stationCode.lowercase()}_${dest.stationCode.lowercase()}",
-                  corridorName = "${orig.stationName} – ${dest.stationName}",
-                  electrification = if (isDiesel) ElectrificationType.DIESEL_BG.name else ElectrificationType.AC_25KV.name,
-                  originCode = orig.stationCode,
-                  destinationCode = dest.stationCode,
-                  averageSpeedKmh = avgSpeed,
-                  maxSpeedKmh = maxSpeed,
-                  distanceKm = distKm,
-                  initialProgressRatio = 0f,
-                  defaultDelayMinutes = 0,
-                  waypoints = halts.map { GeoPoint(it.latitude, it.longitude) },
-                  halts = halts,
-                  isVerifiedTrack = false,
-                  runningDaysMask = runMask,
-                ),
-              )
-            }
-          }
-          base.copy(stations = mergedStations, trains = mergedTrains)
+  private fun emitCompactTrain(
+    raw: RawCompactTrain,
+    stByCode: Map<String, BundledStationDto>,
+    usedTrainNos: MutableSet<String>,
+    rakeNames: Array<String>,
+    onTrain: (BundledTrainDto) -> Unit,
+  ): Boolean {
+    if (raw.number.isEmpty() || raw.halts.size < 2 || !usedTrainNos.add(raw.number)) return false
+    val rakeName = rakeNames[raw.rakeIdx.coerceIn(0, rakeNames.lastIndex)]
+    val halts = ArrayList<SerializedHalt>(raw.halts.size)
+    for (h in raw.halts) {
+      val st = stByCode[h.stationCode] ?: continue
+      halts.add(
+        SerializedHalt(
+          stationCode = st.code,
+          stationName = st.name,
+          regionalName = st.regionalName,
+          scheduledArrival = h.arrival.ifEmpty { "--" },
+          scheduledDeparture = h.departure.ifEmpty { "--" },
+          expectedDelayMinutes = 0,
+          platformNumber = "1",
+          distanceKm = h.distanceKm,
+          dayOffset = h.dayOffset.coerceAtLeast(0),
+          latitude = st.latitude,
+          longitude = st.longitude,
+        ),
+      )
+    }
+    if (halts.size < 2) return false
+    val orig = halts.first()
+    val dest = halts.last()
+    val avgSpeed = when (rakeName) {
+      RakeType.VANDE_BHARAT.name -> 82
+      RakeType.RAJDHANI_LHB.name -> 78
+      RakeType.SHATABDI_LHB.name -> 74
+      RakeType.EXPRESS_LHB.name -> 58
+      RakeType.FREIGHT.name -> 38
+      else -> 44
+    }
+    val maxSpeed = when (rakeName) {
+      RakeType.VANDE_BHARAT.name -> 160
+      RakeType.RAJDHANI_LHB.name -> 130
+      RakeType.SHATABDI_LHB.name -> 130
+      RakeType.EXPRESS_LHB.name -> 110
+      RakeType.FREIGHT.name -> 75
+      else -> 95
+    }
+    val runMask = if (raw.runMask in 1..127) raw.runMask else 127
+    onTrain(
+      BundledTrainDto(
+        trainNumber = raw.number,
+        trainName = raw.name.ifBlank { "Train ${raw.number}" },
+        rakeType = rakeName,
+        corridorId = "${orig.stationCode.lowercase(java.util.Locale.US)}_${dest.stationCode.lowercase(java.util.Locale.US)}",
+        corridorName = "${orig.stationName} – ${dest.stationName}",
+        electrification = if (raw.isDiesel) ElectrificationType.DIESEL_BG.name else ElectrificationType.AC_25KV.name,
+        originCode = orig.stationCode,
+        destinationCode = dest.stationCode,
+        averageSpeedKmh = avgSpeed,
+        maxSpeedKmh = maxSpeed,
+        distanceKm = raw.distanceKm.coerceAtLeast(10),
+        initialProgressRatio = 0f,
+        defaultDelayMinutes = 0,
+        waypoints = halts.map { GeoPoint(it.latitude, it.longitude) },
+        halts = halts,
+        isVerifiedTrack = false,
+        runningDaysMask = runMask,
+      ),
+    )
+    return true
+  }
+
+  private fun readRawCompactTrain(reader: android.util.JsonReader): RawCompactTrain? {
+    reader.beginArray()
+    if (!reader.hasNext()) {
+      reader.endArray()
+      return null
+    }
+    val num = nextStringOrEmpty(reader).trim()
+    val name = if (reader.hasNext()) nextStringOrEmpty(reader) else ""
+    val rakeIdx = if (reader.hasNext()) nextIntOrDefault(reader, 4) else 4
+    val isDiesel = if (reader.hasNext()) nextIntOrDefault(reader, 0) == 1 else false
+    val distKm = if (reader.hasNext()) nextIntOrDefault(reader, 100) else 100
+    val runMask = if (reader.hasNext()) nextIntOrDefault(reader, 127) else 127
+    val halts = ArrayList<RawCompactHalt>(16)
+    if (reader.hasNext() && reader.peek() == android.util.JsonToken.BEGIN_ARRAY) {
+      reader.beginArray()
+      while (reader.hasNext()) {
+        if (reader.peek() != android.util.JsonToken.BEGIN_ARRAY) {
+          reader.skipValue()
+          continue
+        }
+        reader.beginArray()
+        val sc = if (reader.hasNext()) nextStringOrEmpty(reader).uppercase(java.util.Locale.US) else ""
+        val arrS = if (reader.hasNext()) nextStringOrEmpty(reader) else ""
+        val depS = if (reader.hasNext()) nextStringOrEmpty(reader) else ""
+        val km = if (reader.hasNext()) nextIntOrDefault(reader, 0) else 0
+        val dayOff = if (reader.hasNext()) nextIntOrDefault(reader, 0) else 0
+        while (reader.hasNext()) reader.skipValue()
+        reader.endArray()
+        if (sc.isNotEmpty()) {
+          halts.add(RawCompactHalt(sc, arrS, depS, km, dayOff))
         }
       }
-    }.getOrElse { base }
+      reader.endArray()
+    }
+    while (reader.hasNext()) reader.skipValue()
+    reader.endArray()
+    return RawCompactTrain(num, name, rakeIdx, isDiesel, distKm, runMask, halts)
   }
 
-  fun runningDaysMaskForTrain(trainNumber: String): Int {
-    val snap = cachedSnapshot ?: run {
-      loadCatalog()
-      cachedSnapshot
+  private fun streamCompactOpenDataset(
+    context: Context,
+    baseStations: List<BundledStationDto>,
+    usedTrainNos: MutableSet<String>,
+    onTrain: (BundledTrainDto) -> Unit,
+  ): Pair<List<BundledStationDto>, Int> {
+    val candidates = listOf("ir_network_compact.json", "ir_network_compact.json.gz")
+    var foundAssetName: String? = null
+    var openedStream: java.io.InputStream? = null
+    for (candidate in candidates) {
+      try {
+        openedStream = context.assets.open(candidate)
+        foundAssetName = candidate
+        break
+      } catch (_: java.io.FileNotFoundException) {
+        // AAPT2 strips .gz during APK packaging; Robolectric/source assets may keep .gz.
+      } catch (err: Exception) {
+        val msg = "Failed to open compact open dataset '$candidate': ${err.message}"
+        logWarn(msg, err)
+        lastCompactLoadError = msg
+        throw IllegalStateException(msg, err)
+      }
     }
-    return snap?.runningDaysByTrain?.get(trainNumber) ?: 127
+    val rawStream = openedStream
+    if (rawStream == null || foundAssetName == null) {
+      val msg = "Compact open dataset not found in assets (tried ${candidates.joinToString()})"
+      logWarn(msg)
+      lastCompactLoadError = msg
+      return baseStations to 0
+    }
+
+    val rakeNames = arrayOf(
+      RakeType.VANDE_BHARAT.name,
+      RakeType.RAJDHANI_LHB.name,
+      RakeType.SHATABDI_LHB.name,
+      RakeType.EXPRESS_LHB.name,
+      RakeType.EXPRESS_ICF.name,
+      RakeType.FREIGHT.name,
+    )
+
+    return try {
+      rawStream.use { raw ->
+        android.util.JsonReader(openMaybeGzippedStream(raw).bufferedReader(Charsets.UTF_8)).use { reader ->
+          val baseCodes = HashSet<String>(baseStations.size * 2)
+          val stByCode = HashMap<String, BundledStationDto>(baseStations.size + 9000)
+          val mergedStations = ArrayList<BundledStationDto>(baseStations.size + 9000)
+          baseStations.forEach { st ->
+            val codeUpper = st.code.uppercase(java.util.Locale.US)
+            baseCodes.add(codeUpper)
+            stByCode[codeUpper] = st
+            mergedStations.add(st)
+          }
+          val majorSet = HashSet<String>(2400)
+          var seenStations = false
+          var deferredTrains: ArrayList<RawCompactTrain>? = null
+          var addedTrains = 0
+
+          reader.beginObject()
+          while (reader.hasNext()) {
+            when (reader.nextName()) {
+              "s" -> {
+                seenStations = true
+                reader.beginArray()
+                while (reader.hasNext()) {
+                  if (reader.peek() != android.util.JsonToken.BEGIN_ARRAY) {
+                    reader.skipValue()
+                    continue
+                  }
+                  reader.beginArray()
+                  val code = if (reader.hasNext()) nextStringOrEmpty(reader).trim().uppercase(java.util.Locale.US) else ""
+                  val name = if (reader.hasNext()) nextStringOrEmpty(reader) else ""
+                  val zone = if (reader.hasNext()) nextStringOrEmpty(reader) else ""
+                  val state = if (reader.hasNext()) nextStringOrEmpty(reader) else ""
+                  val lat = if (reader.hasNext()) nextDoubleOrNaN(reader) else Double.NaN
+                  val lon = if (reader.hasNext()) nextDoubleOrNaN(reader) else Double.NaN
+                  while (reader.hasNext()) reader.skipValue()
+                  reader.endArray()
+                  if (code.isEmpty() || code in stByCode || !lat.isFinite() || !lon.isFinite()) continue
+                  val isMajor = code in majorSet
+                  val dto = BundledStationDto(
+                    code = code,
+                    name = name.ifBlank { code },
+                    regionalName = "",
+                    zone = zone.ifBlank { "IR" },
+                    state = state,
+                    latitude = lat,
+                    longitude = lon,
+                    platformsCount = if (isMajor) 6 else 2,
+                    elevationMeters = 120,
+                    isMajorJunction = isMajor,
+                  )
+                  stByCode[code] = dto
+                  mergedStations.add(dto)
+                }
+                reader.endArray()
+              }
+              "m" -> {
+                reader.beginArray()
+                while (reader.hasNext()) {
+                  val code = nextStringOrEmpty(reader).uppercase(java.util.Locale.US)
+                  if (code.isNotEmpty()) majorSet.add(code)
+                }
+                reader.endArray()
+                for (idx in mergedStations.indices) {
+                  val st = mergedStations[idx]
+                  val codeUpper = st.code.uppercase(java.util.Locale.US)
+                  if (codeUpper in majorSet && !st.isMajorJunction) {
+                    val updated = st.copy(
+                      isMajorJunction = true,
+                      platformsCount = if (codeUpper in baseCodes) st.platformsCount else 6,
+                    )
+                    mergedStations[idx] = updated
+                    stByCode[codeUpper] = updated
+                  }
+                }
+              }
+              "t" -> {
+                reader.beginArray()
+                while (reader.hasNext()) {
+                  if (reader.peek() != android.util.JsonToken.BEGIN_ARRAY) {
+                    reader.skipValue()
+                    continue
+                  }
+                  val rawTrain = readRawCompactTrain(reader) ?: continue
+                  if (seenStations) {
+                    if (emitCompactTrain(rawTrain, stByCode, usedTrainNos, rakeNames, onTrain)) {
+                      addedTrains++
+                    }
+                  } else {
+                    val bucket = deferredTrains ?: ArrayList<RawCompactTrain>(5000).also { deferredTrains = it }
+                    bucket.add(rawTrain)
+                  }
+                }
+                reader.endArray()
+              }
+              else -> reader.skipValue()
+            }
+          }
+          reader.endObject()
+
+          if (deferredTrains != null) {
+            for (rawTrain in deferredTrains) {
+              if (emitCompactTrain(rawTrain, stByCode, usedTrainNos, rakeNames, onTrain)) {
+                addedTrains++
+              }
+            }
+          }
+          lastCompactLoadError = null
+          mergedStations to addedTrains
+        }
+      }
+    } catch (err: Exception) {
+      val msg = "Failed to load compact open dataset '$foundAssetName': ${err.message}"
+      logWarn(msg, err)
+      lastCompactLoadError = msg
+      throw IllegalStateException(msg, err)
+    }
   }
+
+  private fun currentSnapshot(): CatalogSnapshot = cachedSnapshot ?: initFallbackSnapshot()
+
+  fun runningDaysMaskForTrain(trainNumber: String): Int =
+    currentSnapshot().runningDaysByTrain[trainNumber] ?: 127
 
   val stations: List<StationEntity>
-    get() {
-      val snap = cachedSnapshot ?: run {
-        loadCatalog()
-        cachedSnapshot
-      }
-      return snap?.stationEntities ?: mapStations(loadCatalog().stations)
-    }
+    get() = currentSnapshot().stationEntities
 
-  fun isTrainVerifiedTrack(trainNumber: String): Boolean {
-    val snapshot = cachedSnapshot ?: run {
-      loadCatalog()
-      cachedSnapshot
-    }
-    return snapshot != null && trainNumber in snapshot.verifiedTrackNumbers
-  }
+  fun isTrainVerifiedTrack(trainNumber: String): Boolean =
+    trainNumber in currentSnapshot().verifiedTrackNumbers
 
   val landmarks: List<RailwayLandmark>
-    get() = loadCatalog().landmarks.map {
-      RailwayLandmark(
-        id = it.id,
-        name = it.name,
-        region = it.region,
-        corridorName = it.corridorName,
-        latitude = it.latitude,
-        longitude = it.longitude,
-        elevationMeters = it.elevationMeters,
-        engineeringFact = it.engineeringFact,
-        scenicBearing = it.scenicBearing,
-        replayTrack = it.replayTrack,
-      )
-    }
+    get() = currentSnapshot().landmarks
 
   val mysteryPool: List<Triple<String, String, String>>
-    get() = loadCatalog().mysteryPool.map { Triple(it.code, it.title, it.clue) }
+    get() = currentSnapshot().mysteryPool
+
+  private fun toTrainEntity(
+    dto: BundledTrainDto,
+    coachesJsonCache: MutableMap<RakeType, String>,
+  ): TrainEntity {
+    val rakeType = runCatching { RakeType.valueOf(dto.rakeType) }.getOrDefault(RakeType.EXPRESS_LHB)
+    val coachesJson = coachesJsonCache.getOrPut(rakeType) {
+      compactJson.encodeToString(buildDefaultCoaches(rakeType))
+    }
+    return TrainEntity(
+      trainNumber = dto.trainNumber,
+      trainName = dto.trainName,
+      rakeType = dto.rakeType,
+      corridorId = dto.corridorId,
+      corridorName = dto.corridorName,
+      electrification = dto.electrification,
+      originCode = dto.originCode,
+      destinationCode = dto.destinationCode,
+      averageSpeedKmh = dto.averageSpeedKmh,
+      maxSpeedKmh = dto.maxSpeedKmh,
+      distanceKm = dto.distanceKm,
+      initialProgressRatio = dto.initialProgressRatio,
+      defaultDelayMinutes = dto.defaultDelayMinutes,
+      polylineJson = compactJson.encodeToString(dto.waypoints),
+      haltsJson = compactJson.encodeToString(dto.halts),
+      coachesJson = coachesJson,
+      exceptionType = dto.exceptionType,
+      exceptionSummary = dto.exceptionSummary,
+      reroutePolylineJson = if (dto.reroutePolyline.isEmpty()) {
+        EMPTY_JSON_ARRAY
+      } else {
+        compactJson.encodeToString(dto.reroutePolyline)
+      },
+      scenicHighlight = dto.scenicHighlight,
+      maxGradientLabel = dto.maxGradientLabel,
+    )
+  }
 
   fun buildSeedTrains(context: Context? = null): List<TrainEntity> {
-    val payload = loadCatalog(context)
     val coachesJsonCache = HashMap<RakeType, String>(RakeType.entries.size)
-    return payload.trains.map { dto ->
-      val rakeType = runCatching { RakeType.valueOf(dto.rakeType) }.getOrDefault(RakeType.EXPRESS_LHB)
-      val coachesJson = coachesJsonCache.getOrPut(rakeType) {
-        json.encodeToString(buildDefaultCoaches(rakeType))
-      }
-      TrainEntity(
-        trainNumber = dto.trainNumber,
-        trainName = dto.trainName,
-        rakeType = dto.rakeType,
-        corridorId = dto.corridorId,
-        corridorName = dto.corridorName,
-        electrification = dto.electrification,
-        originCode = dto.originCode,
-        destinationCode = dto.destinationCode,
-        averageSpeedKmh = dto.averageSpeedKmh,
-        maxSpeedKmh = dto.maxSpeedKmh,
-        distanceKm = dto.distanceKm,
-        initialProgressRatio = dto.initialProgressRatio,
-        defaultDelayMinutes = dto.defaultDelayMinutes,
-        polylineJson = json.encodeToString(dto.waypoints),
-        haltsJson = json.encodeToString(dto.halts),
-        coachesJson = coachesJson,
-        exceptionType = dto.exceptionType,
-        exceptionSummary = dto.exceptionSummary,
-        reroutePolylineJson = json.encodeToString(dto.reroutePolyline),
-        scenicHighlight = dto.scenicHighlight,
-        maxGradientLabel = dto.maxGradientLabel,
-      )
+    val assetContext = context?.applicationContext ?: context
+    if (assetContext == null) {
+      return getOrBuildFallbackPayload().trains.map { toTrainEntity(it, coachesJsonCache) }
     }
+    val entities = ArrayList<TrainEntity>(5200)
+    val loaded = streamCatalogFromAssets(assetContext) { dto ->
+      entities.add(toTrainEntity(dto, coachesJsonCache))
+    }
+    if (loaded == null) {
+      return getOrBuildFallbackPayload().trains.map { toTrainEntity(it, coachesJsonCache) }
+    }
+    return entities
   }
 
   private fun buildDefaultCoaches(rakeType: RakeType): List<SerializedCoach> {

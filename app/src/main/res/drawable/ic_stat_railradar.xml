@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Monochrome white locomotive front silhouette with cutouts for windshield and headlights -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M7.5,3.5 C7.5,2.4 8.4,1.5 9.5,1.5 L14.5,1.5 C15.6,1.5 16.5,2.4 16.5,3.5 L17.3,13.2 C17.4,14.5 16.4,15.6 15.1,15.6 L8.9,15.6 C7.6,15.6 6.6,14.5 6.7,13.2 Z M8.8,4.6 L8.5,8.8 L15.5,8.8 L15.2,4.6 Z M9.6,12.2 m-1.1,0 a1.1,1.1 0,1 1,2.2 0 a1.1,1.1 0,1 1,-2.2 0 M14.4,12.2 m-1.1,0 a1.1,1.1 0,1 1,2.2 0 a1.1,1.1 0,1 1,-2.2 0" />
+    <!-- Diverging rails and sleeper bar -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M8.6,16.8 L5.3,22.2 L7.1,22.2 L10.1,16.8 Z M15.4,16.8 L18.7,22.2 L16.9,22.2 L13.9,16.8 Z M7.0,19.1 L17.0,19.1 L17.4,20.3 L6.6,20.3 Z" />
+</vector>

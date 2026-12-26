@@ -375,7 +375,11 @@ private fun RadarMapHost(
   mapController: UnifiedMapController,
   onStationSelected: (String) -> Unit,
 ) {
-  val mapTrains by radarViewModel.mapTrainsFlow.collectAsStateWithLifecycle()
+  val mapTrains = if (isRadarActive) {
+    radarViewModel.mapTrainsFlow.collectAsStateWithLifecycle().value
+  } else {
+    emptyList()
+  }
   val attribBottomPx = with(androidx.compose.ui.platform.LocalDensity.current) {
     (if (radarState.is3DSceneActive) 108.dp else 132.dp).roundToPx()
   }

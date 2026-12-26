@@ -14,7 +14,11 @@ android {
     applicationId = "com.railradar.android"
     minSdk = 29
     targetSdk = 36
-    versionCode = 4
+    val versionCodeOverride = providers.gradleProperty("versionCode").orNull?.let { raw ->
+      raw.toIntOrNull()?.takeIf { it > 0 }
+        ?: error("Invalid -PversionCode='$raw': expected a positive integer.")
+    } ?: 5
+    versionCode = versionCodeOverride
     versionName = "2.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

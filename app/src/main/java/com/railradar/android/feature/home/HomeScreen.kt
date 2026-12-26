@@ -36,8 +36,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.AltRoute
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
-import androidx.compose.material.icons.outlined.AltRoute
 import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ConfirmationNumber
@@ -265,11 +265,11 @@ fun HomeScreen(
             error = state.exceptionsError,
             onSelectCategory = viewModel::openExceptionsSheet,
           )
+          val summary = state.exceptionSummary
           val scanMeta = when {
-            state.exceptionsLoading && state.exceptionSummary == null -> "Scanning live NTES hub boards…"
-            state.exceptionSummary != null -> {
-              val s = state.exceptionSummary!!
-              "Live NTES scan (${s.scannedStations.joinToString(", ")}) · Tap any card for details or check any train"
+            state.exceptionsLoading && summary == null -> "Scanning live NTES hub boards…"
+            summary != null -> {
+              "Live NTES scan (${summary.scannedStations.joinToString(", ")}) · Tap any card for details or check any train"
             }
             !state.isOnline -> "Offline · Connect to internet to scan live NTES exceptions"
             state.exceptionsError != null -> "NTES scan unavailable · Tap View All to retry or open official alerts"
@@ -483,7 +483,29 @@ fun HomeScreen(
 }
 
 @Composable
-private fun HomeTopBar(
+internal fun RailRadarLogoMark(
+  modifier: Modifier = Modifier,
+  contentDescription: String? = "RailRadar logo",
+) {
+  Box(
+    modifier = modifier.clip(CircleShape),
+    contentAlignment = Alignment.Center,
+  ) {
+    Image(
+      painter = painterResource(id = R.drawable.ic_launcher_background),
+      contentDescription = null,
+      modifier = Modifier.fillMaxSize(),
+    )
+    Image(
+      painter = painterResource(id = R.drawable.ic_launcher_foreground),
+      contentDescription = contentDescription,
+      modifier = Modifier.fillMaxSize(),
+    )
+  }
+}
+
+@Composable
+internal fun HomeTopBar(
   isOnline: Boolean,
   onOpenMenu: () -> Unit,
   onPingConnection: () -> Unit,
@@ -507,12 +529,9 @@ private fun HomeTopBar(
       )
     }
 
-    Image(
-      painter = painterResource(id = R.mipmap.ic_launcher),
+    RailRadarLogoMark(
+      modifier = Modifier.size(32.dp),
       contentDescription = "RailRadar logo",
-      modifier = Modifier
-        .size(32.dp)
-        .clip(CircleShape),
     )
 
     Spacer(Modifier.width(10.dp))
@@ -751,7 +770,7 @@ private fun TrainsBetweenCard(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         Icon(
-          imageVector = Icons.Outlined.AltRoute,
+          imageVector = Icons.AutoMirrored.Outlined.AltRoute,
           contentDescription = null,
           tint = ext.onSurfaceMuted,
           modifier = Modifier.size(20.dp),
@@ -1027,7 +1046,7 @@ private fun QuickServicesGrid(
         VerticalDivider(color = ext.glassStroke, modifier = Modifier.fillMaxHeight())
         QuickServiceTile("Avg Delay", Icons.Outlined.Schedule, onAvgDelay, "home_qs_avg_delay", Modifier.weight(1f))
         VerticalDivider(color = ext.glassStroke, modifier = Modifier.fillMaxHeight())
-        QuickServiceTile("Trip Planner", Icons.Outlined.AltRoute, onTripPlanner, "home_qs_trip_planner", Modifier.weight(1f))
+        QuickServiceTile("Trip Planner", Icons.AutoMirrored.Outlined.AltRoute, onTripPlanner, "home_qs_trip_planner", Modifier.weight(1f))
       }
     }
   }
@@ -1297,7 +1316,7 @@ private fun StationPickerSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HomeMenuSheet(
+internal fun HomeMenuSheet(
   isOnline: Boolean,
   onOpenRadar: () -> Unit,
   onOpenPassport: () -> Unit,
@@ -1323,10 +1342,9 @@ private fun HomeMenuSheet(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.padding(bottom = 12.dp),
       ) {
-        Image(
-          painter = painterResource(id = R.mipmap.ic_launcher),
+        RailRadarLogoMark(
+          modifier = Modifier.size(36.dp),
           contentDescription = "RailRadar",
-          modifier = Modifier.size(36.dp).clip(CircleShape),
         )
         Column {
           Text("RailRadar", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
