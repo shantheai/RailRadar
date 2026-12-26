@@ -1085,10 +1085,7 @@ fun TrainDetailSheet(
 
           OutlinedButton(
             onClick = {
-              runCatching {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.irctc.co.in/online-charts/"))
-                context.startActivity(intent)
-              }
+              com.railradar.android.core.links.OfficialRailApps.openChartVacancy(context, train.trainNumber)
             },
             modifier = Modifier
               .fillMaxWidth()

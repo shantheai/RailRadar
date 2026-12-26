@@ -16,9 +16,16 @@
         <package android:name="cris.icms.ntes" />
         <package android:name="cris.org.in.prs.ima" />
         <package android:name="org.cris.aikyam" />
+        <package android:name="cris.railmadad" />
+        <package android:name="com.irctc.fot" />
+        <package android:name="com.irctc.tourism_new" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.DIAL" />
+            <data android:scheme="tel" />
         </intent>
     </queries>
 

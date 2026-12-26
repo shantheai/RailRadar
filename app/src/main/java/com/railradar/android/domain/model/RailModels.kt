@@ -416,7 +416,18 @@ fun List<LiveTrainTelemetry>.filteredBy(filter: RadarFilter): List<LiveTrainTele
     RadarFilter.FASTEST_NOW -> filter { !it.isNotRunning }.sortedByDescending { it.speedKmh }
     RadarFilter.LONGEST_ROUTES -> filter { !it.isNotRunning }
       .sortedByDescending { it.trainName.contains("Vivek", true) || it.trainName.contains("Himsagar", true) || it.trainName.contains("Rajdhani", true) }
-    RadarFilter.BUSY_STATIONS -> filter { !it.isNotRunning }.sortedBy { it.nextStationCode }
+    RadarFilter.BUSY_STATIONS -> {
+      val running = filter { !it.isNotRunning }
+      val freq = running
+        .filter { it.nextStationCode.isNotBlank() }
+        .groupingBy { it.nextStationCode }
+        .eachCount()
+      running.sortedWith(
+        compareByDescending<LiveTrainTelemetry> { freq[it.nextStationCode] ?: 0 }
+          .thenBy { it.nextStationCode }
+          .thenBy { it.trainNumber },
+      )
+    }
     RadarFilter.SPECIAL_TRAINS -> filter {
       it.rakeType == RakeType.VANDE_BHARAT || it.trainName.contains("Special", true) ||
         it.trainName.contains("Tejas", true) || it.trainName.contains("Duronto", true) ||

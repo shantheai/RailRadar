@@ -209,7 +209,8 @@ class HomeViewModel(
         }
     }
 
-    refreshExceptions()
+    // Hub exceptions scan is user-driven (tap Refresh or open Exceptions sheet)
+    // to avoid firing 4 POST requests to NTES automatically on every cold start.
   }
 
   private fun filterStations(stations: List<StationInfo>, rawQuery: String): List<StationInfo> {
@@ -380,10 +381,11 @@ class HomeViewModel(
       }
 
       val finalList = collected.values.toList()
+      val pf = primaryFailure
       val errMsg = when {
         finalList.isNotEmpty() -> null
-        primaryFailure != null -> (primaryFailure as? NtesException)?.userMessage
-          ?: primaryFailure?.message
+        pf != null -> (pf as? NtesException)?.userMessage
+          ?: pf.message
           ?: "NTES could not be reached. Check internet and try again."
         else -> "No direct trains found on NTES for $from → $to right now."
       }

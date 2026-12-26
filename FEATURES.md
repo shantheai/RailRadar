@@ -13,27 +13,28 @@ Government source · **Roadmap** = designed, needs external dependency.
 | :--- | :---: | :---: | :---: | :--- |
 | Live train tracking on map | GPS crowdsourced | 2,413 trains | Have (5,177+ trains) | Radar tab, unified WebGL2 engine; crowd GPS via OnBoardGpsTracker + telemetry feed |
 | Official realtime run status | Proprietary API | OSM+board data | **Official (NTES)** | `NtesRepositoryImpl.getActiveRunStatus` → `ShowFullRunJson`; wired into Explore "Trains Between" results |
-| Live station board w/ delays & platforms | Yes | Yes (busy stations) | Have + **Official (NTES)** | Stations tab; NTES `TrainsAtStationJson` board toggle (patch `0002`) renders LIVE rows through the same `StationBoardEntry` UI |
+| Live station board w/ delays & platforms | Yes | Yes (busy stations) | Have + **Official (NTES)** | Stations tab (`2h/4h/6h/8h` windows); NTES `TrainsAtStationJson` board toggle renders LIVE rows through the same `StationBoardEntry` UI |
 | Trains between stations | Yes | Via map search | **Official (NTES)** | Explore → "Trains Between" section (`TrainsBetweenSection.kt`), direct `TrainBtwStnJson` search |
-| Timetables, halts, coach order | 13,000 trains | Yes | Have (5,177+ synced) | Room catalog + TrainDetailSheet; NTES `GetTrainSchedule` available through the same client |
+| Timetables, halts, coach order | 13,000 trains | Yes | Have (5,177+ synced) | Room v7 catalog (`train_halts` + streaming `JsonReader`) + TrainDetailSheet; NTES `GetTrainSchedule` available through the same client |
 | Coach position (per-run) | Yes | Yes | Have + **Official (NTES)** | CoachMapView renders vector rake; NTES ships per-stop `departureCoachPosition` for this run |
-| Delay & punctuality stats | Yes | Station delays | Have | DelayHeatmap + 7-day punctuality + telemetry_observations history |
-| Cancelled / diverted / rescheduled list | Yes (123/88/129) | Partial | **Official (NTES)** | `getTrainExceptions` per train (`TrainExcpInfo`); catalog `TrainExceptionType` badges in Radar & detail |
-| PNR status | Yes | No | Have (cached/custom API) | Explore → PNR; genuine IRCTC PNR is captcha-gated upstream — kept honest via custom API contract (roadmap note below) |
-| Seat availability / fare enquiry | Yes | No | Roadmap | Requires IRCTC (captcha-gated) or a licensed aggregator; deliberately not faked |
+| Delay & punctuality stats | Yes | Station delays | Have (no fake history) | DelayHeatmap + `telemetry_observations` history (today-only when live; zero fabricated day offsets) |
+| Cancelled / diverted / rescheduled list | Yes (123/88/129) | Partial | **Official (NTES)** | User-driven `getTrainExceptions` per hub (`TrainExcpInfo`); catalog `TrainExceptionType` badges in Radar & detail |
+| PNR status | Yes | No | Have (custom/`api.railradar.in/v1` + Official handoff) | Explore → PNR (`GET /v1/pnr/{pnr}` envelope parser, auto-refresh 60s, clipboard pre-copy handoff to IRCTC/RailOne/`indianrail.gov.in`) |
+| Seat availability / fare enquiry | Yes | No | **Official Gov Handoff** | Estimated fare calculator + 1-tap launch to official `indianrail.gov.in` Fare Enquiry & IRCTC Reservation Charts (CAPTCHA-gated upstream, never faked) |
+| Official gov services hub & 139 | Partial | No | **Have (RailRadar Hub)** | `OfficialRailServicesSheet`: NTES, IRCTC, RailOne (replaces discontinued UTS), RailMadad, eCatering, Tourism, Retiring Rooms, Parcel, Air, NRM & `ACTION_DIAL` 139 |
 | Trip planner (multi-city) | Yes | No | Have | Explore → Multi-Leg Trip (two-hop itineraries from catalog) |
 | Community chat | Yes | No | Roadmap | Needs a backend service; no fake data possible for chat |
 | Trains / stations / locomotive directories | Yes | Partial | Have | Explore search (FTS4) + Photo Archive locomotive category |
 | "Fastest now" / "Longest routes" | No | Yes | Have | Radar filters (`RadarFilter.FASTEST_NOW`, `LONGEST_ROUTES`) |
-| "Busy stations" | No | Yes | Have (improvable) | Radar filter; can later rank by live `nextStationCode` frequency |
-| "Surprise me" | No | Yes | Roadmap (small) | One-tap random landmark/city jump using existing `startScenicReplay` |
+| "Busy stations" | No | Yes | **Have (frequency-ranked)** | `RadarFilter.BUSY_STATIONS` ranks active trains by `nextStationCode` frequency |
+| "Surprise me" | No | Yes | **Have** | Radar top bar (`RadarViewModel.surpriseMeTrain`) picks a random active train/corridor |
 | Rail Passport / My journeys | No | Yes | Have (deeper) | Passport tab: GPS-verified journey log, spotted stations, zone badges, alarms |
 | Photo archive / Daily photo | No | Yes (294) | Have | Explore → Photo Archive (curated + Wikimedia CC hydration) |
 | Mystery station game | No | Yes | Have (original twist) | Explore → Daily Mystery with streaks + clue system |
 | Search or ask the map | No | Yes | Have | `NaturalLanguageRailQuery` — offline NL query for trains/rivers/places |
 | 7-day map replay | No | Yes | Roadmap | Needs historical frame store; telemetry table already records daily observations |
 | Developer REST API | Yes (paid tiers) | No | N/A | RailRadar is a client app; its open-data export (FileProvider) covers sharing |
-| Native 3D cab ride, satellite 3D, cinema engine | No | No | **RailRadar exclusive** | Three.js cinema ride, ESRI/EOX satellite 3D, terrain DEM |
+| Native 3D cab ride, satellite 3D, cinema engine | No | No | **RailRadar exclusive** | Three.js cinema ride, EOX Sentinel-2 default (optional dev Esri) satellite 3D, terrain DEM |
 
 ## 2. Official realtime data flow
 
@@ -50,13 +51,14 @@ enquiry.indianrail.gov.in
                         │                             │
         ┌───────────────┼────────────────┐            │
   Explore: Trains   Stations: board   TrainDetail:  │
-  Between (PR)      toggle (patch)    live strip    │
-                    (patch 0002)      (patch 0003)  │
+  Between           toggle            live strip    │
 ```
 
 - **Respectful polling**: live status 20s, board 45s, trains-between 10min,
-  exceptions 5min TTLs; one retry on transport drops; no background polling
-  loop — all fetches are user-driven.
+  exceptions 5min TTLs; bounded cache (120 entries); `callTimeout(25s)` with
+  jittered retry on transport drops; no automatic cold-start hub burst.
+  Bare `https://api.railradar.in/v1` endpoints are never polled every 15s in
+  the background (protects the 500 req/mo free tier).
 - **Honesty contract**: official rows carry `Official NTES` provenance labels;
   demo rows stay `DEMO`/`≈ Est`; network failures say "NTES could not be
   reached" instead of degrading estimates into fake live data.
@@ -66,9 +68,10 @@ enquiry.indianrail.gov.in
 
 ## 3. Deliberate anti-copy choices
 
-1. **NTES first-party instead of a reseller relay** — competitors proxy
-   paid aggregators; RailRadar speaks the government enquiry protocol
-   directly and labels provenance on every row.
+1. **NTES first-party + Official Gov Apps Hub** — competitors proxy
+   paid aggregators; RailRadar queries NTES directly and routes CAPTCHA-gated
+   flows (PNR, booking, charts, unreserved/UTS→RailOne, RailMadad, eCatering,
+   helpline 139) straight to official CRIS/IRCTC apps & government portals.
 2. **Original section architecture** — "Trains Between" is implemented as a
    native Explore section reusing the app's TactileFilterPill design system,
    not a web-view clone of either competitor's page.
@@ -76,13 +79,10 @@ enquiry.indianrail.gov.in
    spotter geofences and daily mystery streaks go beyond both sites' diary
    features.
 4. **No captcha circumvention** — PNR, seat and fare enquiry stay behind the
-   honest custom-API contract until an official/licensed channel exists.
+   honest custom-API contract or official gov handoff.
 
-## 4. Shipped in this change set
+## 4. Non-Affiliation Notice
 
-- Official NTES engine: wire crypto (vector-tested), client, parsers,
-  cached repository, DI wiring.
-- Explore → **Trains Between** section, fully wired end-to-end.
-- Patches `0001`/`0002`/`0003` (apply with `git am`): official station-board
-  toggle, NTES live strip inside the train inspector sheet.
-- README data-honesty updates; `NtesWireTest` regression suite.
+RailRadar is an independent open-source app and is not affiliated with Indian
+Railways, CRIS, IRCTC, or Orthar Technologies (`railradar.in` /
+`in.railradar.trainrunning`).

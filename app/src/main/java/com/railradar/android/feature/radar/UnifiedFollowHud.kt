@@ -360,7 +360,7 @@ fun UnifiedFollowHud(
               shape = RoundedCornerShape(14.dp),
               color = p.glassStrong,
               border = BorderStroke(0.8.dp, p.border),
-              modifier = Modifier.size(44.dp).testTag("follow_hud_back_button"),
+              modifier = Modifier.size(48.dp).testTag("follow_hud_back_button"),
             ) {
               Box(contentAlignment = Alignment.Center) {
                 Icon(
@@ -846,7 +846,7 @@ fun UnifiedFollowHud(
                     fillColor = Color(0xFF3B82F6),
                     modifier = Modifier
                       .weight(1f)
-                      .height(24.dp)
+                      .height(48.dp)
                       .testTag("follow_route_scrubber"),
                   )
                   Text(

@@ -44,9 +44,17 @@ class NtesRepositoryImpl(
 
   private data class CacheEntry<T>(val value: T, val expiresAtMillis: Long)
 
+  @Suppress("UNCHECKED_CAST")
   private suspend fun <T> cached(key: String, ttlMillis: Long, loader: suspend () -> T): T {
+    val now = System.currentTimeMillis()
     (cache[key] as? CacheEntry<T>)?.let { hit ->
-      if (System.currentTimeMillis() < hit.expiresAtMillis) return hit.value
+      if (now < hit.expiresAtMillis) return hit.value
+    }
+    if (cache.size >= 120) {
+      cache.entries.removeIf { now >= it.value.expiresAtMillis }
+      if (cache.size >= 120) {
+        cache.keys.firstOrNull()?.let { cache.remove(it) }
+      }
     }
     val value = loader()
     cache[key] = CacheEntry(value, System.currentTimeMillis() + ttlMillis)
@@ -228,8 +236,8 @@ class NtesRepositoryImpl(
         }
       }
 
-      if (succeededHubs.isEmpty() && lastError != null) {
-        throw lastError!!
+      if (succeededHubs.isEmpty()) {
+        lastError?.let { throw it }
       }
 
       val entries = deduped.values.toList()

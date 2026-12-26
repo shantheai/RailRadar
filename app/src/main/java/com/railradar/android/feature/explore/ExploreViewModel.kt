@@ -190,14 +190,10 @@ class ExploreViewModel(
 
   private fun computeDelaySeries(baseAvg: Int, isLive: Boolean): List<Pair<String, Int>> {
     val todayIdx = LocalDate.now(ZoneId.of("Asia/Kolkata")).dayOfWeek.value - 1
-    val dayOffsets = listOf(2, -1, 0, 1, 4, 3, -2)
     val labels = DayOfWeek.entries.map { it.name.take(3).lowercase(java.util.Locale.US).replaceFirstChar(Char::uppercase) }
+    // Never fabricate historical offsets; only populate today's bar when strictly live telemetry exists.
     return labels.mapIndexed { idx, label ->
-      val value = if (isLive && idx == todayIdx) {
-        baseAvg
-      } else {
-        (baseAvg + dayOffsets[idx]).coerceAtLeast(0)
-      }
+      val value = if (isLive && idx == todayIdx) baseAvg else 0
       label to value
     }
   }

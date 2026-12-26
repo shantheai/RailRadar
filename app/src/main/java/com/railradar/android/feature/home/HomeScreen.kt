@@ -75,6 +75,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -424,13 +425,21 @@ fun HomeScreen(
       onClassSelected = viewModel::onFareClassSelected,
       onQuotaSelected = viewModel::onFareQuotaSelected,
       onOpenOfficialFare = {
-        runCatching {
-          context.startActivity(
-            Intent(Intent.ACTION_VIEW, Uri.parse("https://www.indianrail.gov.in/enquiry/FARE/FareEnquiry.html")),
-          )
-        }
+        com.railradar.android.core.links.OfficialRailApps.openFareEnquiry(
+          context = context,
+          trainNumber = state.selectedLiveTrainNo.ifBlank { null },
+        )
       },
       onDismiss = viewModel::dismissFareSheet,
+    )
+  }
+
+  var showOfficialServicesSheet by remember { mutableStateOf(false) }
+  if (showOfficialServicesSheet) {
+    com.railradar.android.feature.links.OfficialRailServicesSheet(
+      prefillTrainNumber = state.selectedLiveTrainNo.ifBlank { null },
+      prefillStationCode = state.fromCode.ifBlank { null },
+      onDismiss = { showOfficialServicesSheet = false },
     )
   }
 
@@ -453,6 +462,10 @@ fun HomeScreen(
       onOpenSettings = {
         viewModel.setMenuSheetVisible(false)
         onOpenRadarSettings()
+      },
+      onOpenOfficialServices = {
+        viewModel.setMenuSheetVisible(false)
+        showOfficialServicesSheet = true
       },
       onOpenAbout = {
         viewModel.setMenuSheetVisible(false)
@@ -1322,6 +1335,7 @@ internal fun HomeMenuSheet(
   onOpenPassport: () -> Unit,
   onOpenExplore: () -> Unit,
   onOpenSettings: () -> Unit,
+  onOpenOfficialServices: () -> Unit = {},
   onOpenAbout: () -> Unit,
   onDismiss: () -> Unit,
 ) {
@@ -1349,7 +1363,7 @@ internal fun HomeMenuSheet(
         Column {
           Text("RailRadar", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
           Text(
-            text = if (isOnline) "Connected · Official NTES live mode" else "Offline · Bundled catalog ready",
+            text = if (isOnline) "Online · Live queries enabled" else "Offline · Bundled catalog ready",
             style = MaterialTheme.typography.labelSmall,
             color = if (isOnline) ext.statusOnTime else ext.statusMinorDelay,
           )
@@ -1358,7 +1372,13 @@ internal fun HomeMenuSheet(
       MenuActionRow("Open 3D Live Radar", "Follow trains in 3D with weather & soundscape", Icons.Outlined.ViewInAr, onOpenRadar)
       MenuActionRow("My Rail Passport", "Logged journeys, spots & wake-up alarms", Icons.Outlined.Badge, onOpenPassport)
       MenuActionRow("Explore & Daily Mystery", "Photo archive, By Breakfast & trivia", Icons.Outlined.Explore, onOpenExplore)
-      MenuActionRow("Map & API Settings", "Lighting, satellite source & custom endpoint", Icons.Outlined.Settings, onOpenSettings)
+      MenuActionRow("Map & API Settings", "Lighting, satellite source & API key", Icons.Outlined.Settings, onOpenSettings)
+      MenuActionRow(
+        "All Official Railway Services & 139",
+        "NTES, IRCTC, RailOne, Charts, RailMadad, Food & Parcels",
+        Icons.Outlined.OpenInBrowser,
+        onOpenOfficialServices,
+      )
       MenuActionRow(
         "Official NTES App / Portal",
         "cris.icms.ntes · enquiry.indianrail.gov.in",
@@ -1379,7 +1399,7 @@ internal fun HomeMenuSheet(
       )
       MenuActionRow(
         "Official RailOne App (CRIS)",
-        "org.cris.aikyam · All-in-one railway app",
+        "org.cris.aikyam · Replaces discontinued UTS",
         Icons.Outlined.OpenInBrowser,
         {
           onDismiss()

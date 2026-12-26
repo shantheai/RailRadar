@@ -10,6 +10,7 @@ import com.railradar.android.domain.model.GeoPoint
 import com.railradar.android.domain.model.LiveTrainTelemetry
 import com.railradar.android.domain.model.RakeType
 import com.railradar.android.domain.model.StationHalt
+import com.railradar.android.domain.model.filteredBy
 import com.railradar.android.feature.traindetail.computeMidnightCrossings
 import com.railradar.android.feature.traindetail.computeSegmentSpeedProfile
 import com.railradar.android.feature.traindetail.computeTwinRunEncounters
@@ -148,5 +149,69 @@ class RailRadarDomainTest {
     val unrelated = dummyTrain("22690", "MAS", "CBE")
     val matches = computeTwinRunEncounters(self, listOf(self, twin, unrelated))
     assertEquals(listOf("22692"), matches.map { it.trainNumber })
+  }
+
+  @Test
+  fun busyStations_ranksByActiveNextStationFrequency() {
+    fun train(no: String, next: String) = LiveTrainTelemetry(
+      trainNumber = no,
+      trainName = "Train $no",
+      rakeType = RakeType.EXPRESS_LHB,
+      latitude = 28.6,
+      longitude = 77.2,
+      bearingDegrees = 0f,
+      speedKmh = 90,
+      delayMinutes = 0,
+      nextStationCode = next,
+      nextStationEtaMillis = 0L,
+      platformNumber = "1",
+      routeProgressRatio = 0.5f,
+      lastUpdatedMillis = 0L,
+      originCode = "A",
+      destinationCode = next,
+    )
+
+    val list = listOf(
+      train("10001", "AAA"),
+      train("10002", "NDLS"),
+      train("10003", "NDLS"),
+      train("10004", "BCT"),
+      train("10005", "NDLS"),
+      train("10006", "BCT"),
+    )
+    val ranked = list.filteredBy(com.railradar.android.domain.model.RadarFilter.BUSY_STATIONS)
+    // NDLS (3 trains) > BCT (2 trains) > AAA (1 train), not alphabetical AAA first
+    assertEquals(listOf("NDLS", "NDLS", "NDLS", "BCT", "BCT", "AAA"), ranked.map { it.nextStationCode })
+  }
+
+  @Test
+  fun officialRailApps_usesRailOneAndHttpsPortals() {
+    val apps = com.railradar.android.core.links.OfficialRailApps
+    assertEquals("org.cris.aikyam", apps.PKG_RAILONE)
+    assertEquals("cris.icms.ntes", apps.PKG_NTES)
+    assertEquals("cris.org.in.prs.ima", apps.PKG_IRCTC)
+    assertEquals("cris.railmadad", apps.PKG_RAILMADAD)
+    listOf(
+      apps.URL_NTES_WEB,
+      apps.URL_INDIANRAIL_HOME,
+      apps.URL_PNR_WEB,
+      apps.URL_SEAT_AVAILABILITY,
+      apps.URL_FARE_ENQUIRY,
+      apps.URL_TRAIN_SCHEDULE,
+      apps.URL_TBIS,
+      apps.URL_IRCTC_BOOKING,
+      apps.URL_IRCTC_CHARTS,
+      apps.URL_ECATERING_WEB,
+      apps.URL_IRCTC_TOURISM_WEB,
+      apps.URL_RETIRING_ROOMS,
+      apps.URL_IRCTC_AIR,
+      apps.URL_RAILMADAD_WEB,
+      apps.URL_INDIAN_RAILWAYS_PORTAL,
+      apps.URL_PARCEL_TRACKING,
+      apps.URL_NRM,
+      apps.URL_RAILONE_PLAY,
+    ).forEach { url ->
+      assertTrue("Expected HTTPS official URL, got $url", url.startsWith("https://"))
+    }
   }
 }

@@ -299,6 +299,12 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
         _lastError.value = null
         lastRealByTrain.clear()
         activeMode = if (currentlyOnline) DataSourceMode.SIMULATOR_ACTIVE else DataSourceMode.OFFLINE_DEAD_RECKONING
+      } else if (isRailRadarBaseEndpoint(apiEndpoint)) {
+        // api.railradar.in/v1 uses per-train/per-PNR REST paths with strict monthly quotas
+        // (500 req/mo free tier); never blindly poll the base URL every 15 seconds.
+        _lastError.value = null
+        lastRealByTrain.clear()
+        activeMode = if (currentlyOnline) DataSourceMode.SIMULATOR_ACTIVE else DataSourceMode.OFFLINE_DEAD_RECKONING
       } else if (currentlyOnline && nowElapsed - lastApiPollElapsed >= DEFAULT_POLL_INTERVAL_MS) {
         lastApiPollElapsed = nowElapsed
         if (!isValidHttpsUrl(apiEndpoint)) {
@@ -892,13 +898,18 @@ class KtorAndSimulatedTelemetryDataSource : TelemetryDataSource {
       }.getOrElse { "$cleanBase/pnr/$pnrNumber" }
     }
 
+    internal fun isRailRadarBaseEndpoint(baseEndpoint: String): Boolean {
+      val parsed = runCatching { URI(baseEndpoint.trim().trimEnd('/')) }.getOrNull() ?: return false
+      val host = parsed.host.orEmpty().lowercase(java.util.Locale.US)
+      val path = parsed.path.orEmpty().trimEnd('/')
+      return host == "api.railradar.in" && (path.isEmpty() || path.equals("/v1", ignoreCase = true))
+    }
+
     internal fun buildHealthCheckUrl(baseEndpoint: String): String {
       val cleanBase = baseEndpoint.trim().trimEnd('/')
       val parsed = runCatching { URI(cleanBase) }.getOrNull() ?: return cleanBase
-      val host = parsed.host.orEmpty().lowercase(java.util.Locale.US)
       val path = parsed.path.orEmpty().trimEnd('/')
-      val isBaseApiPath = path.isEmpty() || path.equals("/v1", ignoreCase = true)
-      if (host == "api.railradar.in" && isBaseApiPath) {
+      if (isRailRadarBaseEndpoint(cleanBase)) {
         val nextPath = if (path.isEmpty()) "/v1/trains/exceptions/summary" else "$path/trains/exceptions/summary"
         return runCatching {
           URI(parsed.scheme, parsed.userInfo, parsed.host, parsed.port, nextPath, null, null).toString()

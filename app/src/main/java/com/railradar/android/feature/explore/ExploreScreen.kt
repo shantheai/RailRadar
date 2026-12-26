@@ -98,6 +98,7 @@ fun ExploreScreen(
   val context = LocalContext.current
   val coroutineScope = rememberCoroutineScope()
   var stationPickerTarget by remember { mutableStateOf<String?>(null) }
+  var showOfficialServicesSheet by remember { mutableStateOf(false) }
   val apiConfigured = state.customApiEndpoint.isNotBlank()
   val apiHost = remember(state.customApiEndpoint) {
     runCatching { java.net.URI(state.customApiEndpoint.trim()).host.orEmpty() }.getOrDefault("")
@@ -294,6 +295,19 @@ fun ExploreScreen(
                 ) {
                   Text(
                     text = if (hasRailOneApp) "Open Official RailOne App (copies PNR)" else "Get Official RailOne App (CRIS)",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+                OutlinedButton(
+                  onClick = { showOfficialServicesSheet = true },
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .testTag("pnr_open_official_services"),
+                ) {
+                  Text(
+                    text = "All Official Railway Services & 139",
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                   )
@@ -1458,6 +1472,13 @@ fun ExploreScreen(
         stationPickerTarget = null
       },
       onDismiss = { stationPickerTarget = null },
+    )
+  }
+
+  if (showOfficialServicesSheet) {
+    com.railradar.android.feature.links.OfficialRailServicesSheet(
+      prefillPnrNumber = state.pnrInput.ifBlank { null },
+      onDismiss = { showOfficialServicesSheet = false },
     )
   }
 }

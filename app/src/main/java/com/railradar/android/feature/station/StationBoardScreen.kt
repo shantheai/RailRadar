@@ -528,7 +528,7 @@ fun StationBoardScreen(
         )
       }
       if (state.boardMode == "STOPPING") {
-        items(listOf(2, 4, 8), key = { "win_$it" }) { hours ->
+        items(listOf(2, 4, 6, 8), key = { "win_$it" }) { hours ->
           TactileFilterPill(
             label = "${hours}h",
             selected = state.windowHours == hours,

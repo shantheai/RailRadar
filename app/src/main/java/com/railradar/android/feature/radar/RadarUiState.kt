@@ -72,7 +72,7 @@ data class RadarUiState(
   val isOnline: Boolean = true,
   val lightingMode: LightingMode = LightingMode.AUTO_IST,
   val batterySaver30Fps: Boolean = false,
-  val satelliteProvider: String = "ESRI",
+  val satelliteProvider: String = "EOX",
   val savedBookmarks: List<SavedBookmark> = emptyList(),
   val minSpeedFilterKmh: Int = 0,
   val movingOnlyFilter: Boolean = false,

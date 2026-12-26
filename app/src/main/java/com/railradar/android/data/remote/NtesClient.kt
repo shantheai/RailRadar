@@ -37,6 +37,9 @@ class NtesClient {
       config {
         connectTimeout(15, TimeUnit.SECONDS)
         readTimeout(20, TimeUnit.SECONDS)
+        callTimeout(25, TimeUnit.SECONDS)
+        followRedirects(false)
+        followSslRedirects(false)
         retryOnConnectionFailure(true)
       }
     }
@@ -47,18 +50,22 @@ class NtesClient {
 
   /**
    * Encrypts `payload`, POSTs it, decrypts the response envelope and returns
-   * the decoded JSON object. Retries once on transport errors because NTES
-   * connections are frequently dropped mid-flight by the gov gateway.
+   * the decoded JSON object. Retries once with brief jittered backoff on
+   * transport errors because NTES connections are frequently dropped mid-flight.
    */
   private suspend fun request(payload: String): JsonObject {
     var lastError: Exception? = null
-    repeat(2) {
+    repeat(2) { attempt ->
       try {
         return doRequest(payload)
       } catch (cancellation: kotlinx.coroutines.CancellationException) {
         throw cancellation
       } catch (failure: Exception) {
         lastError = failure
+        if (attempt == 0) {
+          val jitter = (0..180).random().toLong()
+          kotlinx.coroutines.delay(350L + jitter)
+        }
       }
     }
     throw NtesException(

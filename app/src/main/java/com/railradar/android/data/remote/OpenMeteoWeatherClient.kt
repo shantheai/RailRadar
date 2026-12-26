@@ -26,6 +26,9 @@ class OpenMeteoWeatherClient {
       config {
         connectTimeout(6, TimeUnit.SECONDS)
         readTimeout(8, TimeUnit.SECONDS)
+        callTimeout(10, TimeUnit.SECONDS)
+        followRedirects(false)
+        followSslRedirects(false)
       }
     }
   }

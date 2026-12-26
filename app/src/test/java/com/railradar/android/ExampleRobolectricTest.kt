@@ -950,6 +950,12 @@ class ExampleRobolectricTest {
       KtorAndSimulatedTelemetryDataSource.buildHealthCheckUrl("https://custom.example.com/rail/live/"),
     )
     assertTrue(KtorAndSimulatedTelemetryDataSource.isRailRadarSuccessEnvelope(railRadarJson))
+
+    // 5. isRailRadarBaseEndpoint prevents 15s polling of quota-limited api.railradar.in/v1 base URLs
+    assertTrue(KtorAndSimulatedTelemetryDataSource.isRailRadarBaseEndpoint("https://api.railradar.in/v1"))
+    assertTrue(KtorAndSimulatedTelemetryDataSource.isRailRadarBaseEndpoint("https://api.railradar.in/v1/"))
+    assertTrue(KtorAndSimulatedTelemetryDataSource.isRailRadarBaseEndpoint("https://api.railradar.in"))
+    assertTrue(!KtorAndSimulatedTelemetryDataSource.isRailRadarBaseEndpoint("https://api.railradar.in/v1/trains/12951/live"))
+    assertTrue(!KtorAndSimulatedTelemetryDataSource.isRailRadarBaseEndpoint("https://custom.example.com/v1"))
   }
 }
-
