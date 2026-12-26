@@ -518,6 +518,49 @@ class StationRepositoryImpl(
     )
   }
 
+  override suspend fun importPnrFromText(rawText: String): Result<PnrRecord> = withContext(Dispatchers.IO) {
+    val parsed = com.railradar.android.core.pnr.PnrTextParser.parseTicketText(rawText)
+      ?: return@withContext Result.failure(
+        IllegalArgumentException("No valid 10-digit PNR found in the pasted SMS or ticket text"),
+      )
+
+    trainRepository.ensureSeeded()
+    val matchedTrain = if (parsed.trainNumber.length == 5) {
+      trainDao.getTrainByNumber(parsed.trainNumber)
+    } else {
+      null
+    }
+    val passengers = listOf(
+      PnrPassenger(
+        passengerNumber = 1,
+        bookingStatus = parsed.currentStatus,
+        currentStatus = parsed.currentStatus,
+        coachCode = parsed.coachCode,
+        berthNumber = parsed.berthNumber,
+      ),
+    )
+    val entity = PnrRecordEntity(
+      pnrNumber = parsed.pnrNumber,
+      trainNumber = parsed.trainNumber,
+      trainName = matchedTrain?.trainName ?: if (parsed.trainNumber.isNotBlank()) "Train ${parsed.trainNumber}" else "Imported IRCTC Ticket",
+      journeyDateLabel = parsed.journeyDateLabel,
+      fromCode = parsed.fromCode.ifBlank { matchedTrain?.originCode.orEmpty() },
+      toCode = parsed.toCode.ifBlank { matchedTrain?.destinationCode.orEmpty() },
+      boardingClass = parsed.boardingClass,
+      bookingStatus = parsed.currentStatus,
+      currentStatus = parsed.currentStatus,
+      coachCode = parsed.coachCode,
+      berthNumber = parsed.berthNumber,
+      chartPrepared = false,
+      lastCheckedMillis = System.currentTimeMillis(),
+      isDemoSimulated = false,
+      passengersJson = IndiaRailCatalog.json.encodeToString(passengers),
+      chartStatus = "Imported from SMS · verify chart on IRCTC",
+    )
+    passportDao.upsertPnr(entity)
+    Result.success(entity.toDomain(sourceOverride = PnrLookupSource.IMPORTED_SMS))
+  }
+
   override suspend fun deletePnr(pnrNumber: String) = withContext(Dispatchers.IO) {
     passportDao.deletePnr(pnrNumber.trim())
   }
@@ -628,7 +671,11 @@ class StationRepositoryImpl(
       chartPrepared = chartPrepared,
       lastCheckedMillis = lastCheckedMillis,
       isDemoSimulated = isDemoSimulated,
-      source = sourceOverride ?: if (isDemoSimulated) PnrLookupSource.DEMO else PnrLookupSource.CACHED,
+      source = sourceOverride ?: when {
+        isDemoSimulated -> PnrLookupSource.DEMO
+        chartStatus.startsWith("Imported from SMS") -> PnrLookupSource.IMPORTED_SMS
+        else -> PnrLookupSource.CACHED
+      },
       passengers = parsedPassengers,
       quota = quota,
       boardingPoint = boardingPoint,

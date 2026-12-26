@@ -44,6 +44,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -83,6 +87,8 @@ internal fun TrainsBetweenResultsSheet(
 ) {
   val ext = LocalRailRadarColors.current
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  var sortMode by remember { mutableStateOf(BetweenSortMode.DEFAULT) }
+  val displayedResults = remember(results, sortMode) { sortBetweenResults(results, sortMode) }
 
   ModalBottomSheet(
     onDismissRequest = onDismiss,
@@ -153,12 +159,22 @@ internal fun TrainsBetweenResultsSheet(
           }
         }
         else -> {
+          LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(BetweenSortMode.entries, key = { it.name }) { mode ->
+              TactileFilterPill(
+                label = mode.label,
+                selected = sortMode == mode,
+                onClick = { sortMode = mode },
+                modifier = Modifier.testTag("between_sort_${mode.name.lowercase(Locale.US)}"),
+              )
+            }
+          }
           LazyColumn(
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
           ) {
-            itemsIndexed(results, key = { idx, it -> "${idx}_${it.row.trainNumber}_${it.row.departureLabel}_${it.matchedViaLabel.orEmpty()}" }) { _, item ->
+            itemsIndexed(displayedResults, key = { idx, it -> "${idx}_${it.row.trainNumber}_${it.row.departureLabel}_${it.matchedViaLabel.orEmpty()}" }) { _, item ->
               val row = item.row
               Surface(
                 onClick = { onSelectTrain(row.trainNumber) },
@@ -876,7 +892,7 @@ internal fun SeatsQuickSheet(
         }
       }
       LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items((0..6).toList(), key = { it }) { offset ->
+        items((0..59).toList(), key = { it }) { offset ->
           val label = when (offset) {
             0 -> "Today"
             1 -> "Tomorrow"
@@ -885,6 +901,11 @@ internal fun SeatsQuickSheet(
           TactileFilterPill(label = label, selected = selectedDayOffset == offset, onClick = { onDaySelected(offset) })
         }
       }
+      Text(
+        text = "60-day ARP · Tatkal opens 10:00 AM AC / 11:00 AM Non-AC IST (1 day prior)",
+        style = MaterialTheme.typography.labelSmall,
+        color = ext.onSurfaceMuted,
+      )
       if (loadingCoaches) {
         LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = TransitCobalt)
       } else if (coaches.isNotEmpty()) {
@@ -978,7 +999,7 @@ internal fun FareEstimatorSheet(
         Text("Fare Estimator", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
         Surface(shape = RoundedCornerShape(6.dp), color = ext.statusMinorDelay.copy(alpha = 0.16f)) {
           Text(
-            text = "ESTIMATED",
+            text = "FORMULA EST (±₹20)",
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
             color = ext.statusMinorDelay,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -1014,6 +1035,14 @@ internal fun FareEstimatorSheet(
         }
       }
 
+      if (fareClass == FareClass.AC_1A && quota == FareQuota.TATKAL) {
+        Text(
+          text = "Tatkal N/A in 1A — Indian Railways does not offer Tatkal quota in First AC.",
+          style = MaterialTheme.typography.labelSmall,
+          color = ext.statusMinorDelay,
+        )
+      }
+
       Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -1024,7 +1053,7 @@ internal fun FareEstimatorSheet(
           FareRow("Base fare (${fareClass.label})", "₹${breakdown.baseFare}")
           FareRow("Reservation fee", "₹${breakdown.reservationFee}")
           if (breakdown.superfastCharge > 0) FareRow("Superfast surcharge", "₹${breakdown.superfastCharge}")
-          if (breakdown.tatkalExtra > 0) FareRow("Tatkal charge (approx)", "₹${breakdown.tatkalExtra}")
+          if (breakdown.tatkalExtra > 0) FareRow("Tatkal charge (capped)", "₹${breakdown.tatkalExtra}")
           if (breakdown.gst > 0) FareRow("GST (5%)", "₹${breakdown.gst}")
           HorizontalDivider(color = ext.glassStroke, modifier = Modifier.padding(vertical = 4.dp))
           Row(

@@ -84,6 +84,7 @@ data class ExploreUiState(
   val section: ExploreSection = ExploreSection.PNR,
   val pnrInput: String = "",
   val pnrError: String? = null,
+  val pnrNotice: String? = null,
   val pnrIsLoading: Boolean = false,
   val pnrAutoRefresh: Boolean = false,
   val customApiEndpoint: String = "",
@@ -363,7 +364,42 @@ class ExploreViewModel(
 
   fun onPnrInputChanged(value: String) {
     val clean = value.filter { it.isDigit() }.take(10)
-    _uiState.update { it.copy(pnrInput = clean, pnrError = null) }
+    _uiState.update { it.copy(pnrInput = clean, pnrError = null, pnrNotice = null) }
+  }
+
+  fun clearPnrNotice() {
+    _uiState.update { it.copy(pnrNotice = null) }
+  }
+
+  fun importPnrFromText(rawText: String) {
+    if (isCheckingPnr) return
+    if (rawText.isBlank()) {
+      _uiState.update { it.copy(pnrError = "Paste an IRCTC booking SMS or e-ticket confirmation text first") }
+      return
+    }
+    isCheckingPnr = true
+    _uiState.update { it.copy(pnrIsLoading = true, pnrError = null, pnrNotice = null) }
+    viewModelScope.launch {
+      try {
+        val result = container.stationRepository.importPnrFromText(rawText)
+        result
+          .onSuccess { record ->
+            val masked = com.railradar.android.core.pnr.PnrTextParser.maskPnr(record.pnrNumber)
+            _uiState.update {
+              it.copy(
+                pnrInput = record.pnrNumber,
+                pnrNotice = "Saved PNR $masked locally from SMS — verify chart status on IRCTC before boarding.",
+              )
+            }
+          }
+          .onFailure { err ->
+            _uiState.update { it.copy(pnrError = err.message ?: "Could not parse a 10-digit PNR from text") }
+          }
+      } finally {
+        isCheckingPnr = false
+        _uiState.update { it.copy(pnrIsLoading = false) }
+      }
+    }
   }
 
   fun checkPnr() {
@@ -374,7 +410,7 @@ class ExploreViewModel(
       return
     }
     isCheckingPnr = true
-    _uiState.update { it.copy(pnrIsLoading = true, pnrError = null) }
+    _uiState.update { it.copy(pnrIsLoading = true, pnrError = null, pnrNotice = null) }
     viewModelScope.launch {
       try {
         val result = container.stationRepository.lookupPnr(input)
@@ -413,7 +449,8 @@ class ExploreViewModel(
         var lastError: String? = null
         snap.savedPnrs.forEach { pnr ->
           container.stationRepository.lookupPnr(pnr.pnrNumber).onFailure { err ->
-            lastError = err.message ?: "Unable to refresh PNR ${pnr.pnrNumber}"
+            val masked = com.railradar.android.core.pnr.PnrTextParser.maskPnr(pnr.pnrNumber)
+            lastError = err.message ?: "Unable to refresh PNR $masked"
           }
         }
         if (lastError != null) {

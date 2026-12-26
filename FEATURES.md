@@ -19,12 +19,13 @@ Government source · **Roadmap** = designed, needs external dependency.
 | Coach position (per-run) | Yes | Yes | Have + **Official (NTES)** | CoachMapView renders vector rake; NTES ships per-stop `departureCoachPosition` for this run |
 | Delay & punctuality stats | Yes | Station delays | Have (no fake history) | DelayHeatmap + `telemetry_observations` history (today-only when live; zero fabricated day offsets) |
 | Cancelled / diverted / rescheduled list | Yes (123/88/129) | Partial | **Official (NTES)** | User-driven `getTrainExceptions` per hub (`TrainExcpInfo`); catalog `TrainExceptionType` badges in Radar & detail |
-| PNR status | Yes | No | Have (custom/`api.railradar.in/v1` + Official handoff) | Explore → PNR (`GET /v1/pnr/{pnr}` envelope parser, auto-refresh 60s, clipboard pre-copy handoff to IRCTC/RailOne/`indianrail.gov.in`) |
-| Seat availability / fare enquiry | Yes | No | **Official Gov Handoff** | Estimated fare calculator + 1-tap launch to official `indianrail.gov.in` Fare Enquiry & IRCTC Reservation Charts (CAPTCHA-gated upstream, never faked) |
-| Official gov services hub & 139 | Partial | No | **Have (RailRadar Hub)** | `OfficialRailServicesSheet`: NTES, IRCTC, RailOne (replaces discontinued UTS), RailMadad, eCatering, Tourism, Retiring Rooms, Parcel, Air, NRM & `ACTION_DIAL` 139 |
+| PNR status | Yes | No | Have (custom/`api.railradar.in/v1` + Clipboard/SMS + Official handoff) | Explore → PNR (`GET /v1/pnr/{pnr}` envelope parser, auto-refresh 60s, ON_RESUME clipboard auto-detect chip, on-device IRCTC SMS/ticket parser, DPDP middle-digit masking `12****7890`, clipboard pre-copy handoff to IRCTC/RailOne/`indianrail.gov.in`) |
+| Seat availability / fare enquiry | Yes | No | **Official Gov Handoff + 60-day ARP** | Per-class Tatkal-capped formula estimator (`FORMULA EST ±₹20`, `1A` Tatkal N/A), 60-day ARP calendar with Tatkal IST windows, smart sort (`Default`/`Fastest`/`Earliest`), and 1-tap launch to official `indianrail.gov.in` Fare Enquiry & IRCTC Reservation Charts |
+| Official gov services hub & 139 | Partial | No | **Have (RailRadar Hub)** | `OfficialRailServicesSheet`: NTES, IRCTC, RailOne (replaces discontinued UTS), RailMadad, eCatering (plus meal-stop badges on upcoming halts), Tourism, Retiring Rooms, Parcel, Air, NRM & `ACTION_DIAL` 139 |
 | Trip planner (multi-city) | Yes | No | Have | Explore → Multi-Leg Trip (two-hop itineraries from catalog) |
 | Community chat | Yes | No | Roadmap | Needs a backend service; no fake data possible for chat |
-| Trains / stations / locomotive directories | Yes | Partial | Have | Explore search (FTS4) + Photo Archive locomotive category |
+| Trains / stations / locomotive directories | Yes | Partial | Have (Aliases + Fuzzy + Voice) | Explore search (FTS4) + colloquial/legacy Indian city aliases (`StationAliases`), bounded Levenshtein typo fallback, and `RecognizerIntent` voice search |
+| "My Seat Guide" coach map | Partial | No | **Have (RailRadar)** | `CoachMapView`: reverse coach flip + berth grid + **My Seat Guide** card (berth name, window/aisle, charging bay socket hint, door/washroom proximity) |
 | "Fastest now" / "Longest routes" | No | Yes | Have | Radar filters (`RadarFilter.FASTEST_NOW`, `LONGEST_ROUTES`) |
 | "Busy stations" | No | Yes | **Have (frequency-ranked)** | `RadarFilter.BUSY_STATIONS` ranks active trains by `nextStationCode` frequency |
 | "Surprise me" | No | Yes | **Have** | Radar top bar (`RadarViewModel.surpriseMeTrain`) picks a random active train/corridor |

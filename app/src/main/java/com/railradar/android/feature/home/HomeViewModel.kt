@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.railradar.android.RailRadarContainer
 import com.railradar.android.core.geo.Haversine
+import com.railradar.android.core.geo.StationAliases
 import com.railradar.android.data.remote.NtesException
 import com.railradar.android.domain.model.CoachPosition
 import com.railradar.android.domain.model.NtesBetweenRow
@@ -215,24 +216,52 @@ class HomeViewModel(
       return stations.filter { it.isMajorJunction }.take(40).ifEmpty { stations.take(40) }
     }
     val upper = q.uppercase(Locale.US)
-    return stations
+    val aliasCodes = StationAliases.expandAliasCodes(q)
+    val primary = stations
       .asSequence()
       .filter {
-        it.code.uppercase(Locale.US).startsWith(upper) ||
+        val codeUpper = it.code.uppercase(Locale.US)
+        codeUpper.startsWith(upper) ||
+          codeUpper in aliasCodes ||
           it.name.contains(q, ignoreCase = true) ||
           it.regionalName.contains(q, ignoreCase = true) ||
           it.state.contains(q, ignoreCase = true)
       }
       .sortedByDescending {
+        val codeUpper = it.code.uppercase(Locale.US)
         when {
-          it.code.equals(upper, ignoreCase = true) -> 3
-          it.code.uppercase(Locale.US).startsWith(upper) -> 2
+          codeUpper == upper -> 4
+          codeUpper.startsWith(upper) -> 3
+          codeUpper in aliasCodes -> 2
           it.isMajorJunction -> 1
           else -> 0
         }
       }
       .take(60)
       .toList()
+
+    if (primary.size >= 10 || q.length < 4) return primary
+    val seenCodes = primary.mapTo(HashSet()) { it.code.uppercase(Locale.US) }
+    val fuzzyAliasCodes = if (aliasCodes.isEmpty()) StationAliases.expandFuzzyAliasCodes(q) else emptySet()
+    val fuzzy = stations
+      .asSequence()
+      .filter {
+        val codeUpper = it.code.uppercase(Locale.US)
+        codeUpper !in seenCodes &&
+          (codeUpper in fuzzyAliasCodes || StationAliases.isFuzzyMatch(q, it.name))
+      }
+      .sortedByDescending {
+        val codeUpper = it.code.uppercase(Locale.US)
+        when {
+          codeUpper in fuzzyAliasCodes && it.isMajorJunction -> 3
+          codeUpper in fuzzyAliasCodes -> 2
+          it.isMajorJunction -> 1
+          else -> 0
+        }
+      }
+      .take(60 - primary.size)
+      .toList()
+    return primary + fuzzy
   }
 
   fun openStationPicker(target: String) {
@@ -815,7 +844,13 @@ fun computeEstimatedIrFare(
   }
   val subtotal = baseRounded + cls.resFee + sf
   val tatkalExtra = if (quota == FareQuota.TATKAL) {
-    ((baseRounded * (quota.multiplier - 1f)).roundToInt()).coerceIn(100, 500)
+    when (cls) {
+      FareClass.SECOND_S -> (baseRounded * 0.10).roundToInt().coerceIn(10, 15)
+      FareClass.SL -> (baseRounded * 0.30).roundToInt().coerceIn(100, 200)
+      FareClass.AC_3E, FareClass.AC_3A, FareClass.CC -> (baseRounded * 0.30).roundToInt().coerceIn(300, 400)
+      FareClass.AC_2A, FareClass.EC -> (baseRounded * 0.30).roundToInt().coerceIn(400, 500)
+      FareClass.AC_1A -> 0 // Tatkal is not offered in First AC (1A) on Indian Railways.
+    }
   } else {
     0
   }
@@ -829,4 +864,64 @@ fun computeEstimatedIrFare(
     gst = gst,
     totalFare = taxable + gst,
   )
+}
+
+enum class BetweenSortMode(val label: String) {
+  DEFAULT("Default"),
+  FASTEST("Fastest"),
+  EARLIEST("Earliest"),
+}
+
+private val durationDayRegex = Regex("""(\d+)\s*d""", RegexOption.IGNORE_CASE)
+private val durationHourRegex = Regex("""(\d+)\s*h""", RegexOption.IGNORE_CASE)
+private val durationMinRegex = Regex("""(\d+)\s*m""", RegexOption.IGNORE_CASE)
+private val colonTimeRegex = Regex("""\b(\d{1,2}):(\d{2})\b""")
+
+/** Parses duration labels like `17h 20m`, `1d 4h 5m`, or `17:20` into minutes (`Int.MAX_VALUE` if unknown). */
+internal fun parseDurationMinutes(label: String): Int {
+  val trimmed = label.trim()
+  if (trimmed.isEmpty()) return Int.MAX_VALUE
+  val d = durationDayRegex.find(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()
+  val h = durationHourRegex.find(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()
+  val m = durationMinRegex.find(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()
+  if (d != null || h != null || m != null) {
+    return (d ?: 0) * 1440 + (h ?: 0) * 60 + (m ?: 0)
+  }
+  val colon = colonTimeRegex.find(trimmed)
+  if (colon != null) {
+    val ch = colon.groupValues[1].toIntOrNull() ?: return Int.MAX_VALUE
+    val cm = colon.groupValues[2].toIntOrNull() ?: return Int.MAX_VALUE
+    return ch * 60 + cm
+  }
+  return Int.MAX_VALUE
+}
+
+/** Parses 24h clock labels like `06:30` or `19:55` into minutes past midnight (`Int.MAX_VALUE` if unknown). */
+internal fun parseClockMinutes(label: String): Int {
+  val match = colonTimeRegex.find(label.trim()) ?: return Int.MAX_VALUE
+  val h = match.groupValues[1].toIntOrNull() ?: return Int.MAX_VALUE
+  val m = match.groupValues[2].toIntOrNull() ?: return Int.MAX_VALUE
+  if (h !in 0..23 || m !in 0..59) return Int.MAX_VALUE
+  return h * 60 + m
+}
+
+internal fun sortBetweenResults(
+  results: List<HomeBetweenResult>,
+  mode: BetweenSortMode,
+): List<HomeBetweenResult> = when (mode) {
+  BetweenSortMode.DEFAULT -> results
+  BetweenSortMode.FASTEST -> results.sortedBy { parseDurationMinutes(it.row.travelTimeLabel) }
+  BetweenSortMode.EARLIEST -> results.sortedBy { parseClockMinutes(it.row.departureLabel) }
+}
+
+/** Normalizes speech recognizer output so spoken digit sequences become compact train numbers. */
+internal fun extractVoiceSearchQuery(spoken: String): String {
+  val trimmed = spoken.trim()
+  if (trimmed.isEmpty()) return ""
+  val compactDigits = trimmed.replace(Regex("""[\s-]+"""), "")
+  return if (compactDigits.all(Char::isDigit) && compactDigits.length in 3..5) {
+    compactDigits
+  } else {
+    trimmed
+  }
 }

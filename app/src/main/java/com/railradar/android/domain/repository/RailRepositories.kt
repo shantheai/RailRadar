@@ -81,6 +81,7 @@ interface StationRepository {
     arrEndMin: Int,
   ): List<OvernightDestination>
   suspend fun lookupPnr(pnrNumber: String): Result<PnrRecord>
+  suspend fun importPnrFromText(rawText: String): Result<PnrRecord>
   suspend fun deletePnr(pnrNumber: String)
   suspend fun getSavedPnrs(): Flow<List<PnrRecord>>
   suspend fun getDailyMysteryChallenge(): MysteryStationChallenge

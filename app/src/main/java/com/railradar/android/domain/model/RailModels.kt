@@ -259,6 +259,7 @@ data class DestinationAlarm(
 enum class PnrLookupSource(val label: String) {
   LIVE_API("Live API"),
   CACHED("Cached"),
+  IMPORTED_SMS("Imported SMS"),
   DEMO("Demo"),
 }
 

@@ -1,6 +1,7 @@
 package com.railradar.android.data.repository
 
 import android.content.Context
+import com.railradar.android.core.geo.StationAliases
 import com.railradar.android.core.network.NetworkMonitor
 import com.railradar.android.data.local.IndiaRailCatalog
 import com.railradar.android.data.local.PreferencesRepositoryImpl
@@ -354,7 +355,7 @@ class TrainRepositoryImpl(
       trainDao.searchLikeFallback("%$trimmed%")
     }
 
-    rows.take(40).map { fts ->
+    val baseItems = rows.take(40).map { fts ->
       SearchResultItem(
         id = "${fts.isStation}_${fts.codeOrNumber}",
         title = fts.title,
@@ -363,6 +364,68 @@ class TrainRepositoryImpl(
         isStation = fts.isStation == 1,
       )
     }
+
+    val aliasCodes = StationAliases.expandAliasCodes(trimmed)
+    if (aliasCodes.isEmpty() && (baseItems.size >= 10 || trimmed.length < 4)) {
+      return@withContext baseItems
+    }
+
+    val seenIds = baseItems.mapTo(HashSet()) { it.id }
+    val allStations = trainDao.getAllStations()
+    val aliasHits = if (aliasCodes.isNotEmpty()) {
+      allStations
+        .asSequence()
+        .filter { it.code.uppercase(java.util.Locale.US) in aliasCodes }
+        .sortedByDescending { if (it.isMajorJunction) 1 else 0 }
+        .map { st ->
+          SearchResultItem(
+            id = "1_${st.code}",
+            title = st.name,
+            subtitle = "${st.zone} · ${st.state}",
+            codeOrNumber = st.code,
+            isStation = true,
+          )
+        }
+        .filter { seenIds.add(it.id) }
+        .toList()
+    } else {
+      emptyList()
+    }
+
+    val combined = (aliasHits + baseItems).toMutableList()
+    if (combined.size < 10 && trimmed.length >= 4) {
+      val fuzzyAliasCodes = if (aliasCodes.isEmpty()) StationAliases.expandFuzzyAliasCodes(trimmed) else emptySet()
+      val fuzzyHits = allStations
+        .asSequence()
+        .filter {
+          val codeUpper = it.code.uppercase(java.util.Locale.US)
+          codeUpper in fuzzyAliasCodes || StationAliases.isFuzzyMatch(trimmed, it.name)
+        }
+        .sortedByDescending {
+          val codeUpper = it.code.uppercase(java.util.Locale.US)
+          when {
+            codeUpper in fuzzyAliasCodes && it.isMajorJunction -> 3
+            codeUpper in fuzzyAliasCodes -> 2
+            it.isMajorJunction -> 1
+            else -> 0
+          }
+        }
+        .map { st ->
+          SearchResultItem(
+            id = "1_${st.code}",
+            title = st.name,
+            subtitle = "${st.zone} · ${st.state}",
+            codeOrNumber = st.code,
+            isStation = true,
+          )
+        }
+        .filter { seenIds.add(it.id) }
+        .take(40 - combined.size)
+        .toList()
+      combined.addAll(fuzzyHits)
+    }
+
+    combined.take(40)
   }
 
   override suspend fun refreshTelemetryCache(): SyncOutcome = withContext(Dispatchers.IO) {

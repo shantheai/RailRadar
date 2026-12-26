@@ -1133,7 +1133,12 @@ fun TrainDetailSheet(
           Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             detail.halts.forEach { halt ->
               val isReported = halt.isReported
-              Row(
+              val mealLabel = if (!halt.isPassed && !halt.isSkipped) {
+                mealWindowForTime(halt.scheduledArrival.ifBlank { halt.scheduledDeparture })
+              } else {
+                null
+              }
+              Column(
                 modifier = Modifier
                   .fillMaxWidth()
                   .clip(RoundedCornerShape(8.dp))
@@ -1145,50 +1150,70 @@ fun TrainDetailSheet(
                     },
                   )
                   .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
               ) {
                 Row(
-                  modifier = Modifier.weight(1f),
+                  modifier = Modifier.fillMaxWidth(),
                   verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                  horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                  StationCodeChip(
-                    code = halt.stationCode,
-                    highlighted = halt.stationCode == train.nextStationCode,
-                    regionalLabel = if (showRegionalNames) halt.regionalName else null,
-                  )
-                  Column {
+                  Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                  ) {
+                    StationCodeChip(
+                      code = halt.stationCode,
+                      highlighted = halt.stationCode == train.nextStationCode,
+                      regionalLabel = if (showRegionalNames) halt.regionalName else null,
+                    )
+                    Column {
+                      Text(
+                        text = halt.stationName,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (halt.isPassed || halt.isSkipped) ext.onSurfaceMuted else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                      Text(
+                        text = buildString {
+                          append("${halt.distanceKm} km · PF ${halt.platformNumber}")
+                          if (halt.isSkipped) append(" · SKIPPED")
+                          else if (halt.isPassed) append(" · Departed")
+                          append(if (isReported) " · ✓ Reported" else " · ≈ Est")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (halt.isSkipped) ext.statusDelayed else ext.onSurfaceMuted,
+                      )
+                    }
+                  }
+                  Column(horizontalAlignment = Alignment.End) {
                     Text(
-                      text = halt.stationName,
-                      style = MaterialTheme.typography.bodyMedium,
-                      color = if (halt.isPassed || halt.isSkipped) ext.onSurfaceMuted else MaterialTheme.colorScheme.onSurface,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
+                      text = halt.scheduledDeparture,
+                      style = TelemetryNumericStyle,
+                      color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                      text = buildString {
-                        append("${halt.distanceKm} km · PF ${halt.platformNumber}")
-                        if (halt.isSkipped) append(" · SKIPPED")
-                        else if (halt.isPassed) append(" · Departed")
-                        append(if (isReported) " · ✓ Reported" else " · ≈ Est")
-                      },
+                      text = if (halt.isSkipped) "Skipped" else if (halt.expectedDelayMinutes <= 4) "On time" else "+${halt.expectedDelayMinutes}m",
                       style = MaterialTheme.typography.labelSmall,
-                      color = if (halt.isSkipped) ext.statusDelayed else ext.onSurfaceMuted,
+                      color = if (halt.isSkipped || halt.expectedDelayMinutes > 4) ext.statusDelayed else ext.statusOnTime,
                     )
                   }
                 }
-                Column(horizontalAlignment = Alignment.End) {
-                  Text(
-                    text = halt.scheduledDeparture,
-                    style = TelemetryNumericStyle,
-                    color = MaterialTheme.colorScheme.onSurface,
-                  )
-                  Text(
-                    text = if (halt.isSkipped) "Skipped" else if (halt.expectedDelayMinutes <= 4) "On time" else "+${halt.expectedDelayMinutes}m",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (halt.isSkipped || halt.expectedDelayMinutes > 4) ext.statusDelayed else ext.statusOnTime,
-                  )
+                if (mealLabel != null) {
+                  Surface(
+                    onClick = { com.railradar.android.core.links.OfficialRailApps.openECatering(context) },
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                  ) {
+                    Text(
+                      text = "$mealLabel stop · Order eCatering",
+                      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                      color = MaterialTheme.colorScheme.primary,
+                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                  }
                 }
               }
             }
@@ -1423,4 +1448,21 @@ internal fun computeTwinRunEncounters(
     )
     .take(3)
     .toList()
+}
+
+private val haltClockRegex = Regex("""\b(\d{1,2}):(\d{2})\b""")
+
+/** Returns `"Breakfast"`, `"Lunch"`, or `"Dinner"` when [hhMm] falls inside an IRCTC meal window. */
+internal fun mealWindowForTime(hhMm: String): String? {
+  val m = haltClockRegex.find(hhMm.trim()) ?: return null
+  val hour = m.groupValues[1].toIntOrNull() ?: return null
+  val minute = m.groupValues[2].toIntOrNull() ?: return null
+  if (hour !in 0..23 || minute !in 0..59) return null
+  val total = hour * 60 + minute
+  return when (total) {
+    in (7 * 60)..(9 * 60 + 30) -> "Breakfast"
+    in (12 * 60)..(14 * 60 + 30) -> "Lunch"
+    in (19 * 60)..(21 * 60 + 30) -> "Dinner"
+    else -> null
+  }
 }

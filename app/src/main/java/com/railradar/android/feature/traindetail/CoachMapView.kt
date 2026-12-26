@@ -270,6 +270,38 @@ fun CoachMapView(
               color = ext.onSurfaceMuted,
             )
           } else {
+            val mySeatSlot = highlightBerth?.let { num ->
+              selectedCoachLayout.berths.firstOrNull { it.number == num }
+            }
+            if (mySeatSlot != null) {
+              val guide = remember(mySeatSlot, selectedCoachLayout.totalBerths, selectedCoachLayout.coachClass) {
+                buildMySeatGuide(mySeatSlot, selectedCoachLayout.totalBerths, selectedCoachLayout.coachClass)
+              }
+              Surface(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .testTag("my_seat_guide_card"),
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+              ) {
+                Column(
+                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                  verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                  Text(
+                    text = "MY SEAT GUIDE · ${selectedCoachLayout.coachCode} / ${mySeatSlot.number} · ${guide.berthFullName}",
+                    style = TelemetryNumericStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary,
+                  )
+                  Text(
+                    text = "${guide.positionLabel} · ${guide.doorProximity} · ${guide.powerHint}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                }
+              }
+            }
             FullCoachBayGrid(
               layout = selectedCoachLayout,
               highlightedBerth = highlightBerth,
@@ -279,6 +311,59 @@ fun CoachMapView(
       }
     }
   }
+}
+
+internal data class MySeatGuide(
+  val berthFullName: String,
+  val positionLabel: String,
+  val powerHint: String,
+  val doorProximity: String,
+)
+
+internal fun buildMySeatGuide(
+  slot: BerthSlot,
+  totalBerths: Int,
+  coachClass: CoachClass,
+): MySeatGuide {
+  val code = slot.berthType.trim().uppercase(java.util.Locale.US)
+  val berthFullName = when (code) {
+    "LB", "L" -> "Lower Berth"
+    "MB", "M" -> "Middle Berth"
+    "UB", "U" -> "Upper Berth"
+    "SL" -> "Side Lower Berth"
+    "SU" -> "Side Upper Berth"
+    "WS", "W" -> "Window Seat"
+    "AS", "A" -> "Aisle Seat"
+    "MS" -> "Middle Seat"
+    "CP" -> "Cabin / Coupe Berth"
+    else -> slot.berthType.ifBlank { "Assigned Berth" }
+  }
+  val positionLabel = when (code) {
+    "SL", "SU" -> "Side bay (single window)"
+    "WS", "W" -> "Window side"
+    "AS", "A" -> "Aisle side"
+    "MS" -> "Center seat"
+    "LB", "MB", "UB", "L", "M", "U" -> "Main bay"
+    else -> if (coachClass == CoachClass.CC || coachClass == CoachClass.EC) "Chair car row" else "Compartment"
+  }
+  val powerHint = when (code) {
+    "SL", "SU", "WS", "W" -> "Window wall socket nearby"
+    "AS", "A" -> "Shared bay / under-seat socket"
+    else -> "Bay pillar socket (near window)"
+  }
+  val denom = totalBerths.coerceAtLeast(1)
+  val ratio = slot.number.toFloat() / denom.toFloat()
+  val doorProximity = if (ratio <= 0.18f || ratio >= 0.82f) {
+    "Near coach door & washroom"
+  } else {
+    "Mid-coach (quieter)"
+  }
+  return MySeatGuide(
+    berthFullName = berthFullName,
+    positionLabel = positionLabel,
+    powerHint = powerHint,
+    doorProximity = doorProximity,
+  )
 }
 
 /** Authentic vector side-profile silhouette for Indian Railways locos (aero VB nose / WAP-7 pantograph) and passenger coaches. */

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Train
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -47,6 +48,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +67,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.railradar.android.core.designsystem.DelaySignalBadge
@@ -73,6 +78,7 @@ import com.railradar.android.core.designsystem.StationCodeChip
 import com.railradar.android.core.designsystem.TactileFilterPill
 import com.railradar.android.core.designsystem.TelemetryNumericStyle
 import com.railradar.android.core.links.OfficialRailApps
+import com.railradar.android.core.pnr.PnrTextParser
 import com.railradar.android.core.share.ShareCardExporter
 import com.railradar.android.domain.model.PhotoCategory
 import com.railradar.android.domain.model.PnrLookupSource
@@ -99,6 +105,26 @@ fun ExploreScreen(
   val coroutineScope = rememberCoroutineScope()
   var stationPickerTarget by remember { mutableStateOf<String?>(null) }
   var showOfficialServicesSheet by remember { mutableStateOf(false) }
+  var showSmsImportDialog by remember { mutableStateOf(false) }
+  var smsImportText by remember { mutableStateOf("") }
+  var revealedPnrs by remember { mutableStateOf<Set<String>>(emptySet()) }
+  val lifecycleOwner = LocalLifecycleOwner.current
+  var clipboardPnr by remember { mutableStateOf<String?>(null) }
+  var dismissedClipboardPnr by remember { mutableStateOf<String?>(null) }
+
+  DisposableEffect(lifecycleOwner, context) {
+    fun scanClipboard() {
+      val detected = PnrTextParser.extractPnr(OfficialRailApps.peekClipboardText(context))
+      clipboardPnr = if (detected != null && detected != dismissedClipboardPnr) detected else null
+    }
+    scanClipboard()
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) scanClipboard()
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
   val apiConfigured = state.customApiEndpoint.isNotBlank()
   val apiHost = remember(state.customApiEndpoint) {
     runCatching { java.net.URI(state.customApiEndpoint.trim()).host.orEmpty() }.getOrDefault("")
@@ -237,6 +263,46 @@ fun ExploreScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
               ) {
                 Text("10-digit PNR tracker (real-time + offline cache)", style = MaterialTheme.typography.titleSmall)
+                if (clipboardPnr != null && clipboardPnr != state.pnrInput) {
+                  val clipPnr = clipboardPnr!!
+                  Surface(
+                    onClick = { viewModel.onPnrInputChanged(clipPnr) },
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .testTag("pnr_clipboard_chip"),
+                  ) {
+                    Row(
+                      modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                      Text(
+                        text = "Use copied PNR ${PnrTextParser.maskPnr(clipPnr)}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f),
+                      )
+                      IconButton(
+                        onClick = {
+                          dismissedClipboardPnr = clipPnr
+                          clipboardPnr = null
+                        },
+                      ) {
+                        Icon(
+                          Icons.Outlined.Close,
+                          contentDescription = "Dismiss copied PNR",
+                          modifier = Modifier.size(16.dp),
+                          tint = MaterialTheme.colorScheme.primary,
+                        )
+                      }
+                    }
+                  }
+                }
                 OutlinedTextField(
                   value = state.pnrInput,
                   onValueChange = viewModel::onPnrInputChanged,
@@ -250,6 +316,31 @@ fun ExploreScreen(
                     .fillMaxWidth()
                     .testTag("pnr_input"),
                 )
+                state.pnrNotice?.let { notice ->
+                  Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = ext.statusOnTime.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, ext.statusOnTime.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth(),
+                  ) {
+                    Row(
+                      modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      Text(
+                        text = notice,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.statusOnTime,
+                        modifier = Modifier.weight(1f),
+                      )
+                      IconButton(onClick = viewModel::clearPnrNotice) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Dismiss notice", modifier = Modifier.size(14.dp), tint = ext.statusOnTime)
+                      }
+                    }
+                  }
+                }
                 if (state.pnrIsLoading) {
                   LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
@@ -262,6 +353,18 @@ fun ExploreScreen(
                     .testTag("check_pnr_button"),
                 ) {
                   Text(if (state.pnrIsLoading) "Checking live PNR…" else "Check live PNR status")
+                }
+                OutlinedButton(
+                  onClick = {
+                    smsImportText = OfficialRailApps.peekClipboardText(context).orEmpty()
+                    showSmsImportDialog = true
+                  },
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .testTag("pnr_import_sms_button"),
+                ) {
+                  Text("Import IRCTC SMS / Ticket Text", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Row(
                   modifier = Modifier.fillMaxWidth(),
@@ -393,6 +496,7 @@ fun ExploreScreen(
                   modifier = Modifier.padding(14.dp),
                   verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                  val isRevealed = pnr.pnrNumber in revealedPnrs
                   Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -401,15 +505,17 @@ fun ExploreScreen(
                     Row(
                       horizontalArrangement = Arrangement.spacedBy(6.dp),
                       verticalAlignment = Alignment.CenterVertically,
+                      modifier = Modifier.weight(1f),
                     ) {
                       Text(
-                        text = "PNR ${pnr.pnrNumber}",
+                        text = if (isRevealed) "PNR ${pnr.pnrNumber}" else "PNR ${PnrTextParser.maskPnr(pnr.pnrNumber)}",
                         style = TelemetryNumericStyle.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.primary,
                       )
                       val pnrBadgeColor = when (pnr.source) {
                         PnrLookupSource.LIVE_API -> ext.statusOnTime
                         PnrLookupSource.CACHED -> MaterialTheme.colorScheme.primary
+                        PnrLookupSource.IMPORTED_SMS -> Color(0xFF38BDF8)
                         PnrLookupSource.DEMO -> ext.statusMinorDelay
                       }
                       Text(
@@ -422,13 +528,21 @@ fun ExploreScreen(
                           .padding(horizontal = 6.dp, vertical = 2.dp),
                       )
                     }
-                    if (pnr.chartStatus.isNotBlank()) {
-                      Text(
-                        text = pnr.chartStatus,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ext.onSurfaceMuted,
-                      )
+                    TextButton(
+                      onClick = {
+                        revealedPnrs = if (isRevealed) revealedPnrs - pnr.pnrNumber else revealedPnrs + pnr.pnrNumber
+                      },
+                      modifier = Modifier.testTag("pnr_toggle_mask_${pnr.pnrNumber}"),
+                    ) {
+                      Text(if (isRevealed) "Hide" else "Show", style = MaterialTheme.typography.labelSmall)
                     }
+                  }
+                  if (pnr.chartStatus.isNotBlank()) {
+                    Text(
+                      text = pnr.chartStatus,
+                      style = MaterialTheme.typography.labelSmall,
+                      color = ext.onSurfaceMuted,
+                    )
                   }
                   Text("${pnr.trainNumber} · ${pnr.trainName}", style = MaterialTheme.typography.titleSmall)
                   Row(
@@ -1479,6 +1593,48 @@ fun ExploreScreen(
     com.railradar.android.feature.links.OfficialRailServicesSheet(
       prefillPnrNumber = state.pnrInput.ifBlank { null },
       onDismiss = { showOfficialServicesSheet = false },
+    )
+  }
+
+  if (showSmsImportDialog) {
+    AlertDialog(
+      onDismissRequest = { showSmsImportDialog = false },
+      title = { Text("Import IRCTC SMS / Ticket") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            text = "Paste an official IRCTC booking SMS or confirmation text. Parsed strictly on-device with zero network or CAPTCHA access.",
+            style = MaterialTheme.typography.bodySmall,
+            color = ext.onSurfaceMuted,
+          )
+          OutlinedTextField(
+            value = smsImportText,
+            onValueChange = { smsImportText = it },
+            label = { Text("IRCTC SMS / Ticket Text") },
+            minLines = 3,
+            maxLines = 6,
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("sms_import_input"),
+          )
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            viewModel.importPnrFromText(smsImportText)
+            showSmsImportDialog = false
+          },
+          modifier = Modifier.testTag("sms_import_confirm_button"),
+        ) {
+          Text("Parse & Save")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showSmsImportDialog = false }) {
+          Text("Cancel")
+        }
+      },
     )
   }
 }

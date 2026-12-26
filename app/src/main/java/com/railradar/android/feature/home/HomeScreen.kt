@@ -1,7 +1,12 @@
 package com.railradar.android.feature.home
 
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.speech.RecognizerIntent
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -50,6 +55,7 @@ import androidx.compose.material.icons.outlined.EventSeat
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
@@ -76,6 +82,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -100,11 +107,16 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.railradar.android.R
 import com.railradar.android.core.designsystem.LocalRailRadarColors
 import com.railradar.android.core.designsystem.RailRadarColors
 import com.railradar.android.core.designsystem.TelemetryNumericStyle
+import com.railradar.android.core.links.OfficialRailApps
+import com.railradar.android.core.pnr.PnrTextParser
 import com.railradar.android.domain.model.NtesExceptionCategory
 import com.railradar.android.feature.explore.ExploreSection
 
@@ -122,10 +134,27 @@ fun HomeScreen(
   onOpenPassport: () -> Unit,
   onOpenRadarSettings: () -> Unit,
   modifier: Modifier = Modifier,
+  onOpenPnrWithCode: (String) -> Unit = { onNavigateToExplore(ExploreSection.PNR) },
 ) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
   val ext = LocalRailRadarColors.current
   val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
+  var clipboardPnr by remember { mutableStateOf<String?>(null) }
+  var dismissedClipboardPnr by remember { mutableStateOf<String?>(null) }
+
+  DisposableEffect(lifecycleOwner, context) {
+    fun scanClipboard() {
+      val detected = PnrTextParser.extractPnr(OfficialRailApps.peekClipboardText(context))
+      clipboardPnr = if (detected != null && detected != dismissedClipboardPnr) detected else null
+    }
+    scanClipboard()
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) scanClipboard()
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
 
   Column(
     modifier = modifier
@@ -168,6 +197,57 @@ fun HomeScreen(
                 contentDescription = "Dismiss status notice",
                 modifier = Modifier.size(16.dp),
                 tint = ext.onSurfaceMuted,
+              )
+            }
+          }
+        }
+      }
+    }
+
+    AnimatedVisibility(visible = clipboardPnr != null) {
+      clipboardPnr?.let { pnr ->
+        Surface(
+          onClick = { onOpenPnrWithCode(pnr) },
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .testTag("home_clipboard_pnr_chip"),
+          shape = RoundedCornerShape(12.dp),
+          color = TransitCobaltContainer,
+          border = BorderStroke(1.dp, TransitCobalt.copy(alpha = 0.55f)),
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.ConfirmationNumber,
+              contentDescription = null,
+              tint = Color(0xFF93C5FD),
+              modifier = Modifier.size(18.dp),
+            )
+            Text(
+              text = "Check copied PNR ${PnrTextParser.maskPnr(pnr)}?",
+              style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+              color = Color(0xFFE0F2FE),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f),
+            )
+            IconButton(
+              onClick = {
+                dismissedClipboardPnr = pnr
+                clipboardPnr = null
+              },
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.Close,
+                contentDescription = "Dismiss copied PNR chip",
+                modifier = Modifier.size(16.dp),
+                tint = Color(0xFF93C5FD),
               )
             }
           }
@@ -901,6 +981,24 @@ private fun LiveTrainSearchCard(
   onSelectSuggestion: (String) -> Unit,
 ) {
   val ext = LocalRailRadarColors.current
+  val context = LocalContext.current
+  val voiceLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.StartActivityForResult(),
+  ) { result ->
+    if (result.resultCode == Activity.RESULT_OK) {
+      val spoken = result.data
+        ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+        ?.firstOrNull()
+        .orEmpty()
+      val normalized = extractVoiceSearchQuery(spoken)
+      if (normalized.isNotBlank()) {
+        onQueryChanged(normalized)
+        if (normalized.length == 5 && normalized.all(Char::isDigit)) {
+          onSelectSuggestion(normalized)
+        }
+      }
+    }
+  }
   Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Surface(
       modifier = Modifier.fillMaxWidth(),
@@ -938,6 +1036,27 @@ private fun LiveTrainSearchCard(
             modifier = Modifier
               .fillMaxWidth()
               .testTag("home_live_train_input"),
+          )
+        }
+
+        IconButton(
+          onClick = {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+              putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+              putExtra(RecognizerIntent.EXTRA_PROMPT, "Say train number or name (e.g. 12951 or Rajdhani)")
+            }
+            val started = runCatching { voiceLauncher.launch(intent) }.isSuccess
+            if (!started) {
+              Toast.makeText(context, "Voice search is not available on this device", Toast.LENGTH_SHORT).show()
+            }
+          },
+          modifier = Modifier.testTag("home_voice_search_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Mic,
+            contentDescription = "Voice search train",
+            tint = ext.onSurfaceMuted,
+            modifier = Modifier.size(20.dp),
           )
         }
 

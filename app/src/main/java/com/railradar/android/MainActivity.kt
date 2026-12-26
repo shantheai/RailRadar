@@ -71,6 +71,7 @@ import com.railradar.android.core.designsystem.RailRadarTheme
 import com.railradar.android.domain.model.GeoPoint
 import com.railradar.android.domain.repository.UserPreferencesState
 import com.railradar.android.feature.explore.ExploreScreen
+import com.railradar.android.feature.explore.ExploreSection
 import com.railradar.android.feature.explore.ExploreViewModel
 import com.railradar.android.feature.home.HomeScreen
 import com.railradar.android.feature.home.HomeViewModel
@@ -356,6 +357,11 @@ private fun RailRadarRoot(
                 onOpenRadarSettings = {
                   navigateTab(RadarRoute)
                   radarViewModel.openSettings(true)
+                },
+                onOpenPnrWithCode = { pnr ->
+                  exploreViewModel.onPnrInputChanged(pnr)
+                  exploreViewModel.selectSection(ExploreSection.PNR)
+                  navigateTab(ExploreRoute)
                 },
               )
             }

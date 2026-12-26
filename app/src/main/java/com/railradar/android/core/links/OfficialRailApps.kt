@@ -66,6 +66,19 @@ object OfficialRailApps {
     }.getOrDefault(false)
   }
 
+  /**
+   * Safely peeks plain text from the primary clipboard while the app is resumed
+   * (capped to 1,000 chars). Returns `null` on restricted/empty/non-text clips.
+   */
+  fun peekClipboardText(context: Context): String? {
+    return runCatching {
+      val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+      val clip = cm.primaryClip ?: return null
+      if (clip.itemCount <= 0) return null
+      clip.getItemAt(0)?.coerceToText(context)?.toString()?.trim()?.take(1_000)?.takeIf { it.isNotEmpty() }
+    }.getOrNull()
+  }
+
   fun openNtes(
     context: Context,
     trainNumber: String? = null,
@@ -84,19 +97,21 @@ object OfficialRailApps {
 
   fun openIrctcPnr(context: Context, pnrNumber: String? = null) {
     val cleanPnr = pnrNumber?.filter(Char::isDigit)?.takeIf { it.length == 10 }
+    val masked = cleanPnr?.let(com.railradar.android.core.pnr.PnrTextParser::maskPnr)
     val copied = cleanPnr != null && copyToClipboard(context, "IRCTC PNR", cleanPnr)
     if (launchPackage(context, PKG_IRCTC)) {
-      if (copied) showToast(context, "Copied PNR $cleanPnr — paste in IRCTC Rail Connect")
+      if (copied) showToast(context, "Copied PNR $masked — paste in IRCTC Rail Connect")
     } else {
-      if (copied) showToast(context, "Copied PNR $cleanPnr — paste on indianrail.gov.in")
+      if (copied) showToast(context, "Copied PNR $masked — paste on indianrail.gov.in")
       openUrl(context, URL_PNR_WEB)
     }
   }
 
   fun openIndianRailPnrWeb(context: Context, pnrNumber: String? = null) {
     val cleanPnr = pnrNumber?.filter(Char::isDigit)?.takeIf { it.length == 10 }
+    val masked = cleanPnr?.let(com.railradar.android.core.pnr.PnrTextParser::maskPnr)
     if (cleanPnr != null && copyToClipboard(context, "IRCTC PNR", cleanPnr)) {
-      showToast(context, "Copied PNR $cleanPnr — paste on official PNR page")
+      showToast(context, "Copied PNR $masked — paste on official PNR page")
     }
     openUrl(context, URL_PNR_WEB)
   }
@@ -156,11 +171,12 @@ object OfficialRailApps {
 
   fun openECatering(context: Context, pnrNumber: String? = null) {
     val cleanPnr = pnrNumber?.filter(Char::isDigit)?.takeIf { it.length == 10 }
+    val masked = cleanPnr?.let(com.railradar.android.core.pnr.PnrTextParser::maskPnr)
     val copied = cleanPnr != null && copyToClipboard(context, "IRCTC PNR", cleanPnr)
     if (launchPackage(context, PKG_FOOD_ON_TRACK)) {
-      if (copied) showToast(context, "Copied PNR $cleanPnr — paste in Food on Track")
+      if (copied) showToast(context, "Copied PNR $masked — paste in Food on Track")
     } else {
-      if (copied) showToast(context, "Copied PNR $cleanPnr — opening IRCTC eCatering")
+      if (copied) showToast(context, "Copied PNR $masked — opening IRCTC eCatering")
       openUrl(context, URL_ECATERING_WEB)
     }
   }
